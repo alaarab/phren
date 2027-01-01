@@ -1,26 +1,23 @@
-// Top-level sections (Home, Agents, Projects, ...) shown in the titlebar. Each
-// section mounts once into its own container and stays mounted while hidden,
-// so open chats keep their sockets and drafts.
+// Top-level sections (Home, Projects, Memory, ...) opened from the list on the
+// left. Each section mounts once into its own container and stays mounted while
+// hidden, so open chats keep their sockets and drafts.
 //
-// registerSection(id, { label, order, group?, groupLabel?, icon?, mount(el, ctx) -> { show?(), hide?(), focus?() } })
+// registerSection(id, { label, order, place?, parent?, icon?, badge?, mount(el, ctx) -> { show?(), hide?(), focus?() } })
 //
-// Sections that share a `group` get one pill (labelled by `groupLabel`) and a
-// row of sub-tabs beside it while the group is open; the pill reopens the
-// group's last section. An `icon` section (Settings) is a button at the end of
-// the titlebar instead of a pill.
+// `place` is where its row stands: "list" (the default), "more" (folded under
+// More), "agents" (the heading of the agent list), "foot" (an icon at the
+// bottom) or "none" (no row: it is opened from `parent`, whose row it marks).
 
 import { el } from "../dom.js";
 
 const sections = new Map();
 let current = null;
-let pillsEl = null;
-let subEl = null;
-let iconEl = null;
+let places = null; // { list, more, agents, foot } -> the element its rows stand in
 let hostEl = null;
 const changeListeners = new Set();
-const lastInGroup = new Map(); // group -> section id
 
-const groupOf = (id) => sections.get(id)?.group ?? id;
+/** The section whose row stands for `id`: its parent when it has no row of its own. */
+const rowOf = (id) => { const def = sections.get(id); return def?.place === "none" ? def.parent ?? id : id; };
 
 // Back and forward through the sections you visited, like a browser.
 const trail = [];
@@ -51,25 +48,15 @@ function remember(id) {
 }
 
 export function registerSection(id, def) {
-  sections.set(id, { id, order: 100, ...def, el: null, handle: null });
-  if (pillsEl) renderPills();
+  sections.set(id, { id, order: 100, place: "list", ...def, el: null, handle: null });
+  if (places) renderRows();
 }
 
-export function installSections(pills, host, { sub = null, icons = null } = {}) {
-  pillsEl = pills;
-  subEl = sub;
-  iconEl = icons;
+/** `rows` are the elements the rows stand in: { list, more, agents, foot }; `more` is a <details> with a nav inside. */
+export function installSections(rows, host) {
+  places = rows;
   hostEl = host;
-  renderPills();
-  window.addEventListener("resize", () => {
-    if (window.innerWidth <= 760) revealActiveSection();
-  });
-  // Every part of the titlebar can grow: a badge, "2 need you", the usage rings, a group's pages.
-  const bar = pills.closest(".titlebar");
-  if (bar) {
-    const room = new ResizeObserver(() => fitTitlebar(bar, pills.parentElement));
-    for (const part of [bar, ...bar.children, ...pills.parentElement.children]) room.observe(part);
-  }
+  renderRows();
   window.addEventListener("hashchange", () => {
     const id = location.hash.replace(/^#\/?/, "");
     if (sections.has(id) && id !== current) showSection(id);
@@ -97,10 +84,8 @@ export function showSection(id, ctx = {}) {
   }
   current = id;
   if (location.hash !== `#/${id}`) history.replaceState(null, "", `#/${id}`);
-  lastInGroup.set(groupOf(id), id);
   remember(id);
   markSelected();
-  revealActiveSection();
   for (const fn of changeListeners) fn(id);
   return def.handle;
 }
@@ -124,7 +109,7 @@ export function currentSection() { return current; }
 
 export function onSectionChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); }
 
-/** The section ids in titlebar order. */
+/** The section ids in the order of the list. */
 export function sectionIds() {
   return [...sections.values()].sort((a, b) => a.order - b.order).map((s) => s.id);
 }
@@ -132,17 +117,8 @@ export function sectionIds() {
 /** A section's own label , for the palette. */
 export function sectionLabel(id) { return sections.get(id)?.label ?? id; }
 
-/** Groups in titlebar order: [{ key, label, ids }]. */
-function groups() {
-  const out = new Map();
-  for (const id of sectionIds()) {
-    const def = sections.get(id);
-    const key = groupOf(id);
-    if (!out.has(key)) out.set(key, { key, label: def.groupLabel ?? def.label, icon: def.icon, ids: [] });
-    out.get(key).ids.push(id);
-  }
-  return [...out.values()];
-}
+/** The sections that have a row, in order: what ⌘1 to ⌘9 count. */
+const rowIds = () => sectionIds().filter((id) => sections.get(id).place !== "none");
 
 const PREFETCH_HOVER_MS = 120;
 let hoverTimer = null;
@@ -159,113 +135,88 @@ export function prefetchSection(id) {
   sectionHandle(id)?.prefetch?.();
 }
 
-/** Open the titlebar's pill at `index` (0-based), as a click would; false when there is none. */
+/** Open the section of the row at `index` (0-based), as a click would; false when there is none. */
 export function showPillAt(index) {
-  const group = groups()[index];
-  if (!group) return false;
-  showSection(lastInGroup.get(group.key) ?? group.ids[0]);
+  const id = rowIds()[index];
+  if (!id) return false;
+  showSection(id);
   return true;
 }
 
-/** "⌘3" on a Mac, "Ctrl+3" elsewhere: the shortcut for the pill at `index`, or "" past nine. */
+/** "⌘3" on a Mac, "Ctrl+3" elsewhere: the shortcut for the row at `index`, or "" past nine. */
 export function pillShortcut(index, mac = /Mac/.test(globalThis.navigator?.platform ?? "")) {
   return index < 9 ? `${mac ? "\u2318" : "Ctrl+"}${index + 1}` : "";
 }
 
-function renderPills() {
-  pillsEl.replaceChildren();
-  iconEl?.replaceChildren();
-  pillsEl.setAttribute("role", "tablist");
-  for (const [index, group] of groups().entries()) {
-    const b = document.createElement("button");
-    const shortcut = pillShortcut(index);
-    b.className = group.icon ? "section-pill icon" : "section-pill";
-    b.dataset.group = group.key;
-    // A one-section pill keeps its section id, so it can be found by it.
-    if (group.ids.length === 1) b.dataset.section = group.ids[0];
-    if (group.icon) {
-      b.innerHTML = group.icon;
-      b.setAttribute("aria-label", group.label);
-    } else {
-      b.setAttribute("role", "tab");
-      b.setAttribute("aria-label", group.label);
-      const paths = {
-        home: "M2 7 8 2l6 5v7H9v-4H7v4H2Z",
-        agents: "M3 4h10v9H3ZM6 1v3M10 1v3M5 7h1M10 7h1M6 10h4",
-        review: "M3 2h10v12H3ZM5 6l2 2 4-4M5 11h6",
-        work: "M1 4h5l2 2h7v8H1Z",
-        fleet: "M2 2h12v8H2ZM5 14h6M8 10v4",
-      };
-      const icon = el("span", "section-symbol");
-      icon.setAttribute("aria-hidden", "true");
-      icon.innerHTML = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="${paths[group.key] ?? paths.work}"/></svg>`;
-      b.append(icon, el("span", "section-name", group.label));
-    }
-    b.title = shortcut ? `${group.label} (${shortcut})` : group.label;
-    if (shortcut) b.setAttribute("aria-keyshortcuts", shortcut.replace("\u2318", "Meta+").replace("Ctrl+", "Control+"));
-    if (group.ids.some((id) => sections.get(id).badge)) {
-      const badge = document.createElement("span");
-      badge.className = "section-badge";
-      badge.hidden = true;
-      b.append(badge);
-    }
-    b.addEventListener("click", () => showSection(lastInGroup.get(group.key) ?? group.ids[0]));
-    // Resting on a pill starts the section's first read, so the click lands on data already coming.
-    b.addEventListener("pointerenter", () => {
-      clearTimeout(hoverTimer);
-      hoverTimer = setTimeout(() => prefetchSection(lastInGroup.get(group.key) ?? group.ids[0]), PREFETCH_HOVER_MS);
-    });
-    b.addEventListener("pointerleave", () => clearTimeout(hoverTimer));
-    (group.icon && iconEl ? iconEl : pillsEl).append(b);
+function makeRow(id, index) {
+  const def = sections.get(id);
+  const row = el("button", def.place === "foot" ? "section-pill icon" : "section-pill");
+  const shortcut = pillShortcut(index);
+  row.type = "button";
+  row.dataset.section = id;
+  row.setAttribute("aria-label", def.label);
+  row.title = shortcut ? `${def.label} (${shortcut})` : def.label;
+  if (shortcut) row.setAttribute("aria-keyshortcuts", shortcut.replace("\u2318", "Meta+").replace("Ctrl+", "Control+"));
+  if (def.icon) {
+    const icon = el("span", "section-symbol");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = def.icon;
+    row.append(icon);
   }
+  if (def.place !== "foot") {
+    const note = el("span", "section-note");
+    note.hidden = true;
+    row.append(el("span", "section-name", def.label), note);
+  }
+  if (def.badge) {
+    const badge = el("span", "section-badge");
+    badge.hidden = true;
+    row.append(badge);
+  }
+  row.addEventListener("click", () => showSection(id));
+  // Resting on a row starts the section's first read, so the click lands on data already coming.
+  row.addEventListener("pointerenter", () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => prefetchSection(id), PREFETCH_HOVER_MS);
+  });
+  row.addEventListener("pointerleave", () => clearTimeout(hoverTimer));
+  return row;
+}
+
+function renderRows() {
+  const into = { list: [], more: [], agents: [], foot: [] };
+  for (const [index, id] of rowIds().entries()) into[sections.get(id).place]?.push(makeRow(id, index));
+  const more = places.more?.querySelector("nav");
+  places.list.replaceChildren(...into.list);
+  more?.replaceChildren(...into.more);
+  if (places.more) places.more.hidden = !into.more.length;
+  places.agents?.replaceChildren(...into.agents);
+  places.foot?.replaceChildren(...into.foot);
   markSelected();
 }
 
-/** Give the navigation room before it has to scroll: shorter status and padding first, then icons for the closed sections. */
-function fitTitlebar(bar, nav) {
-  bar.classList.remove("tight", "tighter");
-  for (const step of ["tight", "tighter"]) {
-    if (nav.scrollWidth <= nav.clientWidth) break;
-    bar.classList.add(step);
-  }
-  revealActiveSection();
-}
-
-// Group pages share the navigation scroller with the main pills. Reveal the
-// specific page when present; otherwise reveal the selected main pill.
-function revealActiveSection() {
-  const active = subEl?.querySelector(".section-sub.selected") ?? pillsEl?.querySelector(".section-pill.selected");
-  active?.scrollIntoView({ block: "nearest", inline: "nearest" });
-}
+const eachRow = () => Object.values(places ?? {}).flatMap((place) => [...(place?.querySelectorAll(".section-pill") ?? [])]);
 
 function markSelected() {
-  const open = current ? groupOf(current) : null;
-  for (const b of document.querySelectorAll(".section-pill[data-group]")) {
-    const on = b.dataset.group === open;
-    b.classList.toggle("selected", on);
-    b.setAttribute("aria-selected", String(on));
+  const open = current ? rowOf(current) : null;
+  for (const row of eachRow()) {
+    const on = row.dataset.section === open;
+    row.classList.toggle("selected", on);
+    if (on) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
   }
-  if (!subEl) return;
-  const group = groups().find((g) => g.key === open);
-  subEl.replaceChildren();
-  subEl.hidden = !group || group.ids.length < 2;
-  if (subEl.hidden) return;
-  for (const id of group.ids) {
-    const b = document.createElement("button");
-    b.className = `section-sub${id === current ? " selected" : ""}`;
-    b.dataset.section = id;
-    b.textContent = sections.get(id).label;
-    b.addEventListener("click", () => showSection(id));
-    subEl.append(b);
-  }
+  // The open page's row is never out of sight.
+  if (open && places?.more && sections.get(open)?.place === "more") places.more.open = true;
 }
 
-/** Set a pill's count badge (0 hides it). */
-export function setSectionBadge(id, count) {
-  const badge = document.querySelector(`.section-pill[data-group="${groupOf(id)}"] .section-badge`);
-  if (!badge) return;
-  const text = count ? String(count) : "";
-  if (badge.textContent === text && badge.hidden === !count) return;
-  badge.hidden = !count;
-  badge.textContent = text;
+function setRowText(id, name, text) {
+  const node = eachRow().find((row) => row.dataset.section === id)?.querySelector(name);
+  if (!node || (node.textContent === text && node.hidden === !text)) return;
+  node.hidden = !text;
+  node.textContent = text;
 }
+
+/** Set a row's count badge (0 hides it). */
+export function setSectionBadge(id, count) { setRowText(id, ".section-badge", count ? String(count) : ""); }
+
+/** Set the quiet note at the end of a row, such as the next schedule's time ("" hides it). */
+export function setSectionNote(id, text) { setRowText(id, ".section-note", text ?? ""); }

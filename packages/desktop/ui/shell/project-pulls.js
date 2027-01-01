@@ -4,7 +4,8 @@
 //  - every 5 minutes while Home is visible and the window has focus, every 15
 //    while it is visible without focus, never while hidden;
 //  - only projects with a session active in the last 7 days or an open request
-//    last time ("hot"); the others at most every 30 minutes;
+//    last time ("hot"); the others at most every 30 minutes, and first a minute
+//    after the start;
 //  - not from a computer that is stressed or low on battery (like hover prefetch);
 //  - at most 2 requests at once per computer and 4 in all, through the same
 //    hookGet pool as every other read;
@@ -20,6 +21,8 @@ export const CADENCE_FOCUSED_MS = 300_000;
 export const CADENCE_BLURRED_MS = 900_000;
 export const COLD_MS = 1_800_000;
 export const ACTIVE_MS = 7 * 86_400_000;
+/** When, after the first round, the projects nobody works in are read. */
+export const REST_MS = 60_000;
 /** A read older than this is dropped from the card. */
 export const DROP_MS = 1_200_000;
 export const SKIP_MS = 600_000;
@@ -130,6 +133,7 @@ export function createPullsFeed({
   const limit = createLimiter();
   let running = null;
   let lastRound = 0;
+  let firstAt = null; // when the first round began
   let settled = true;
   const failedComputers = new Set();
   // A read still queued when the page is hidden never goes out.
@@ -160,6 +164,8 @@ export function createPullsFeed({
 
   async function round(force) {
     settled = false;
+    firstAt ??= now();
+    const resting = now() - firstAt < REST_MS;
     // Start with every known repository, including computers still queued.
     const hosts = computers();
     const entries = new Map();
@@ -191,6 +197,8 @@ export function createPullsFeed({
         const prev = cache.get(k);
         const hot = active(computer, repo.name) || prev?.hadPulls === true;
         const ttl = force ? 0 : hot ? hotTtl : Math.max(hotTtl, COLD_MS);
+        // A start reads only projects somebody works in; the others follow after REST_MS.
+        if (!force && !hot && resting) return;
         if (!force && planRead(prev, now(), ttl) !== "fetch") return;
         attempted++;
         try {
@@ -219,7 +227,8 @@ export function createPullsFeed({
     },
     busy: () => !settled,
     lastRound: () => lastRound,
-    cadence,
+    /** Milliseconds until the next round is due: sooner while projects still wait for their first read. */
+    nextIn: () => (firstAt !== null && now() - firstAt < REST_MS ? REST_MS - (now() - firstAt) : cadence()),
   };
 }
 

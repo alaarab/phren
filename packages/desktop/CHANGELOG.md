@@ -14,6 +14,12 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Changed
 
+- **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
+- **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
+- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
+- **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
+- **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
+- **In a window under 1200 px** the Changes panel no longer opens over the chat by itself. **Changes** opens it, and a press outside closes it.
 - **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
 - **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 

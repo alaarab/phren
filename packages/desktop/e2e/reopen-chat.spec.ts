@@ -156,7 +156,7 @@ test("a chat whose computer has dropped off still reopens from its last-seen row
   await expect(active(page)).toHaveText("Far chat");
   await page.keyboard.press("ControlOrMeta+W");
   await h.peerHook!.close();
-  await expect(page.locator("#sidebar .sb-cstate", { hasText: /not found|offline|unreachable/i })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("#conn-count")).toContainText("1/2", { timeout: 30_000 });
   await page.keyboard.press("ControlOrMeta+Shift+O");
   await expect(active(page)).toHaveText("Far chat");
   await expect(page.locator(".pt-toast")).toHaveCount(0);

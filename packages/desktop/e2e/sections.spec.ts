@@ -123,9 +123,9 @@ test("a computer that does not answer holds up neither Conductor nor Review nor 
   await page.route("**/hosts/Devbox/v1/**", (_route: Route) => {});
   await open(page, "conductor");
   await expect(page.locator(".conductor-row")).toHaveCount(1, { timeout: 4000 });
-  await page.locator('.section-pill[data-section="review"]').click();
+  await page.evaluate(() => { location.hash = "#/review"; });
   await expect(page.locator(".review-row")).toHaveCount(1, { timeout: 4000 });
-  await page.locator('button[data-mode="trains"]').click();
+  await page.evaluate(() => { location.hash = "#/trains"; });
   await expect(page.locator(".trains-pr")).toHaveCount(1, { timeout: 4000 });
   await page.evaluate(() => { location.hash = "#/schedules"; });
   await expect(page.locator(".sch-row").first()).toBeVisible({ timeout: 4000 });
@@ -137,11 +137,10 @@ test("Trains keeps its rows and an open confirmation through identical polls", a
       returned: { state: "done", at: iso(70), prs: [{ repo: "you/phren", branch: "fix", url: "https://git.example.com/you/phren/pull/7" }] } })] } }),
     "GET /v1/authority": () => ({ json: { source: "store", projects: [{ project: "phren", go: [], ask: ["merge"] }] } }),
   } });
-  await open(page, "review");
-  await page.locator('button[data-mode="trains"]').click();
+  await open(page, "trains");
   await page.locator(".trains-pr").getByRole("button", { name: "Merge" }).click();
   await page.locator(".trains-inline").getByRole("button", { name: "Cancel" }).focus();
-  await watch(page, ".review-trains");
+  await watch(page, ".section-trains");
   await nextPoll(page, "/v1/authority");
   expect(await churn(page)).toBe(0);
   await expect(page.locator(".trains-inline").getByRole("button", { name: "Cancel" })).toBeFocused();

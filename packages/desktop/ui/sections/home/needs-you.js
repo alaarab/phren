@@ -151,9 +151,29 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     const badge = waitBadge(el("span", "home-age"), row.child.statusSince);
     if (badge) {
       const age = button.querySelector(".home-age");
+      const why = button.querySelector(".home-why");
+      if (why?.textContent === "Blocked") why.remove(); // the wait says it
       if (age) age.replaceWith(badge); else button.querySelector(".home-row-meta")?.append(badge);
     }
     const waiting = row.child.agentStatus === "waiting" && !row.child.approvalPending && row.child.target;
+    const info = approvals.approval(row.key);
+    if (info) {
+      const acts = el("div", "home-acts");
+      for (const [decision, text] of [["approve", "Approve"], ["deny", "Deny"]]) {
+        const act = el("button", `home-act ${decision}`, text);
+        act.type = "button";
+        act.setAttribute("aria-label", `${text}: ${info.summary}`);
+        act.addEventListener("click", async () => {
+          for (const other of acts.children) other.disabled = true;
+          // Refused when another approval replaced the one this row showed.
+          if (!await approvals.answerKey(row.key, decision, undefined, info.actionId)) for (const other of acts.children) other.disabled = false;
+        });
+        acts.append(act);
+      }
+      const item = el("div", "home-item ask");
+      item.append(button, acts);
+      return item;
+    }
     if (!waiting) return button;
     const wrap = el("div", "home-reply-row");
     wrap.append(button, replyBox(row));
@@ -189,7 +209,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     if (selected >= rows.length) selected = Math.max(0, rows.length - 1);
     const choices = snoozeChoices().map((choice) => choice.label); // "Until 9:00" turns into "tomorrow" during the day
     fill("needs", rows.map((row, index) => cacheOf("needs").get(row.key, JSON.stringify([rowSig(row), index === selected,
-      approvals.approval(row.key)?.summary, replyKey(row), replyNotes.get(replyKey(row)), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
+      approvals.approval(row.key)?.summary, approvals.approval(row.key)?.actionId, replyKey(row), replyNotes.get(replyKey(row)), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
     renderSnoozed();
     const keys = block("needs").querySelector(".home-keys");
     if (keys.hidden !== !rows.length) keys.hidden = !rows.length;

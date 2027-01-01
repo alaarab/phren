@@ -48,7 +48,7 @@ for (const width of [360, 390, 420]) {
         // The section clips its own overflow, so the document never scrolls: the page body must not either.
         const body = document.querySelector(".settings-body")!;
         if (body.scrollWidth > body.clientWidth) out.push(`.settings-body scrolls ${body.scrollWidth}/${body.clientWidth}`);
-        if (body.getBoundingClientRect().width < innerWidth - 1) out.push(`.settings-body only ${body.getBoundingClientRect().width} wide`);
+        if (body.getBoundingClientRect().width < innerWidth - document.querySelector("#list")!.getBoundingClientRect().width - 1) out.push(`.settings-body only ${body.getBoundingClientRect().width} wide`);
         return { scroll: doc.scrollWidth, inner: innerWidth, out };
       });
       expect(report.scroll, `${name} document width`).toBeLessThanOrEqual(report.inner);

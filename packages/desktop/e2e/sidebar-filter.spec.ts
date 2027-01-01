@@ -19,9 +19,13 @@ test.beforeEach(async () => { h = await startHarness("sidebar-filter", { overvie
 test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
 
 async function openAgents(page: Page) {
+  // These rows are the detailed ones, grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator(".sb-row")).toHaveCount(4);
+  await page.locator("#list-filter").click();
+  await expect(filter(page)).toBeFocused();
 }
 
 const filter = (page: Page) => page.locator(".sb-filter-input");
@@ -63,6 +67,7 @@ test("pinned rows obey the filter, and the filter is not remembered across a rel
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator(".sb-header-text").first()).toHaveText("Pinned");
+  await page.locator("#list-filter").click();
   await filter(page).fill("login");
   await expect(page.locator(".sb-header-text")).not.toContainText(["Pinned"]);
   await expect(titles(page)).toHaveText(["Fix login redirect"]);
@@ -89,9 +94,10 @@ test("the shortcut focuses the filter from anywhere and is listed in Settings â€
   await expect(page.getByText("Filter the sessions sidebar")).toBeVisible();
 });
 
-test("in a window under 1440 px the shortcut expands the icon strip to reach the filter", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await openAgents(page);
+test("in a window under 900 px the shortcut expands the icon strip to reach the filter", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 800 });
+  await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator("#sidebar")).toHaveClass(/compact/);
   await expect(filter(page)).toBeHidden();
   await page.keyboard.press("ControlOrMeta+Shift+E");

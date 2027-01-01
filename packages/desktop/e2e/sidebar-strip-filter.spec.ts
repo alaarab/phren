@@ -19,7 +19,7 @@ const button = (page: Page) => page.locator("#sidebar .sb-strip-filter");
 const input = (page: Page) => page.locator(".sb-filter-input");
 
 async function openStrip(page: Page) {
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 860, height: 800 });
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator("#sidebar")).toHaveClass(/compact/);

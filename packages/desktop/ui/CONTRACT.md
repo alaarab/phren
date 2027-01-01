@@ -16,20 +16,25 @@ so changes redraw the cards while identical status frames preserve typed answers
 
 # Shell (phase 1)
 
-`index.html` holds only the titlebar (`#section-pills`, `#needs-pill`,
-`#conn-count`) and `#sections`. `app.js` registers sections and wires keys,
-badge and notifications; nothing else lives there.
+`index.html` holds the list on the left (`aside#list`) and `#sections`. `app.js`
+registers sections and wires keys, badge and notifications; nothing else lives there.
 
-The titlebar navigation (`.section-nav`) shrinks and scrolls horizontally within
-its own container, including the current group’s page tabs. Below 761 px, main
-pills show icons with full titles and accessible names; needs-you shows its count
-and computers shows online/total, retaining full accessible labels. The wordmark
-and duplicate Home count hide at that width. Status and Settings stay outside
-the scrolling navigation. Section changes and compact-window resizes reveal the
-active page tab (or main pill) with nearest inline scrolling. The computers
-fraction has screen-reader text “computers online” at every width, rendered by
-`shell/titlebar.js` without relying on an accessible name on a generic span.
-At 1280 px the labels and spacing are unchanged.
+The list, from the top: search (the palette), New and the strip toggle; the pages
+(`#section-pills`); More (`#list-more`, closed until opened or until a page in it
+is shown); the agents (`#sidebar`, with `#list-filter` for the filter and the
+grouping); the foot with one mark per computer (`#conn-count`, opens Computers),
+the usage rings and Settings (`#section-icons`). `shell/list.js` owns the strip
+below 900 px. The computers marks have screen-reader text "n/m computers
+online", rendered by `shell/titlebar.js`. `shell/host-color.js` gives each
+computer its colour everywhere.
+
+The agents group by project by default (`sidebar.js`, `buildProjectModel`):
+projects keep a stable order, idle agents and quiet projects fold when the list
+passes 14 rows. Status and computer grouping keep the detailed rows.
+
+`shell/checked.js` is the one record of finished work the person has checked
+(per viewer, `checked.has/return/run/add/subscribe`). Home and the Finished work
+page both use it, and share `returnFiles`, so one diff is read once.
 
 Agents at 760 px and below (`NARROW_QUERY` in `sections/agents.js`, the media
 query in `theme.css`): the layout bar folds Mirror tab / Shell / Split / Zoom into a
@@ -38,9 +43,11 @@ Home/End move; Escape, Tab or an outside press close it, Escape returning focus 
 trigger). A `.layout-panel` button (`aria-expanded`) opens and closes the right panel,
 which overlays the centre below the layout bar, starts closed, is remembered per chat
 tab (`doc.panelOpen`), takes focus on open, and closes on Escape, on a press outside it
-or on its toggle. Crossing the breakpoint closes the menu; narrowing closes the panel,
-widening restores the panel's wide state. Wider windows are unchanged: `.layout-more`
-and `.layout-panel` are hidden and `.layout-actions` is `display: contents`.
+or on its toggle. The same holds for the panel up to 1199 px (`OVERLAY_QUERY`), where it
+also floats over the chat. Crossing 760 px closes the menu; going under 1200 px closes the
+panel, and above it the panel takes its wide state again. Above 760 px `.layout-more`
+is hidden, `.layout-panel` reads "Changes" while the panel is closed, and
+`.layout-actions` is `display: contents`.
 
 The chat header and composer compact by the chat pane's own width (`.session-doc` is
 an inline-size container named `chat`; `@container chat` at 460, 340 and 290 px in
@@ -120,16 +127,16 @@ Phren on Devbox").
 
 ## Sections (`shell/sections.js`)
 
-Titlebar pills, in `order`. A section mounts once, on first show, and stays
+Rows of the list, in `order`, each in its `place`: `list` (default), `more`, `agents`, `foot` or `none` (no row; `parent` names the row that is marked instead). A section mounts once, on first show, and stays
 mounted while hidden. The URL hash is `#/<id>`.
 
 ```js
 registerSection(id, { label, order, badge?: true, mount(el, ctx) -> { show?(), hide?(), focus?(), ... } })
 showSection(id)            // returns the section's handle
 sectionHandle(id)          // the handle, mounting the section hidden if needed
-showPillAt(index)          // open the titlebar pill at index (0-based) as a click would; false past the last. app.js binds ⌘1–⌘9 / Ctrl+1–9 to it
+showPillAt(index)          // open the row at index (0-based) as a click would; false past the last. app.js binds ⌘1–⌘9 / Ctrl+1–9 to it
 pillShortcut(index)        // "⌘3" / "Ctrl+3", shown in each pill's tooltip and aria-keyshortcuts; "" past nine
-prefetchSection(id)        // read a section ahead (titlebar pill hover, 120 ms): only sections registered with readAhead: true are mounted hidden and their prefetch() called. shell/read-ahead.js readAhead(read) gives a section { prefetch(), show() } that skips the show() read when a read ahead for the same online computers is under 5 s old
+prefetchSection(id)        // read a section ahead (row hover, 120 ms): only sections registered with readAhead: true are mounted hidden and their prefetch() called. shell/read-ahead.js readAhead(read) gives a section { prefetch(), show() } that skips the show() read when a read ahead for the same online computers is under 5 s old
 setSectionBadge(id, count) // amber count on the pill; 0 hides it
 onSectionChange(fn)
 ```
@@ -208,7 +215,6 @@ when needed. `sections/settings/ui.js` also re-exports `el` for settings pages.
 - `shell/needs-notify.js`: `startNeedsNotify(window.phrenDesktop, { enabled, openSession })`, started by `app.js`: a native notification for each row that newly needs you (`needsNotice`), carrying its session key. Approval notifications follow `approvals.subscribe` and remember session plus actionId across status reconnects and offline flaps until the approval clears on an online overview or the cached session disappears; plain waiting deduplicates by session. The first overview establishes a silent baseline, including its approvals when their action IDs arrive. Clicking one opens that session including cached offline rows (`phren:open-session`, shared with the tray). On macOS a plain wait (`agentStatus` `waiting`, no approval) takes a typed reply (`hasReply`), whose notification options carry `binding: { target, id, sessionId, conversationId }`, a copy captured at display time and echoed unchanged through Electron as `phren:reply`. `sendReply(key, text, { expected: binding })` checks that every target field and the row identity still match, including cached offline rows, then posts `/v1/prompt` to the captured target. Missing native bindings or replacement conversations are refused with a notice; a gone session or a refused prompt is its own notification. `redact.js` exports browser-safe `redactString(value)`, shared with daemon tracing through `#redact`, and `redactNotice(value)` which adds credential assignments and long encoded secrets to the existing bearer, known API key and private key redaction before notification truncation. The redacted body adds the row's `lastReply` (what the agent said last; overview rows from Hook 0.3.45 on) on a second line, Home shows it under Needs you and Since you left rows, and the Agents sidebar under a detailed row that needs you (not an approval). `needsNotice` and `sendReply` are exported for `src/ui-needs-notify.test.ts`.
 - `shell/away.js`: `startAway()`, started by `app.js`, and the shared `away` tracker. Away begins when Home is not shown or the window is hidden or unfocused. Every online overview is observed for working → non-working turns. Settled CI checks (`noteChecks`) and shared usage polls (`observeUsage`, through `quotaBackTransitions`) are collected without extra reads or notification preference gates. Returning after `MIN_AWAY_MS` publishes `{ since, back, rows, checks, events }` to Home's Finished block; `events` contains only quota recoveries. Checks come first; turns and recoveries follow newest first. Each collection retains at most 20 entries during absence; quota baselines/cooldowns use the transition helper's pruning. Recoveries wrap their account/reset title to two lines and show an underlined Usage tag; the whole row opens account usage. Hand-offs appear only as the existing session row's subtitle and tag, without separate away items or hand-off tracking state. Dismiss clears the summary without replaying unchanged usage data. `createAway({ now })` and `endedTurns` are covered by `src/ui-away.test.ts`; `startAway()` returns a cleanup function.
 
-- `shell/warm.js`: `startWarm({ sections, mount, settleMs })`, started by `app.js`. After the first overview with an online computer and a 3 s settle, mounts Projects hidden through `sectionHandle` during idle time, so its first reads happen before the first visit. Tested in `src/ui-warm.test.ts`.
 - `shell/skeleton.js`: `skeleton({ count, itemClass, widths, wrapClass, label })` → a `role=status` `aria-busy` wrapper of placeholder items reusing the section's own item class (`pj-card`, `mem-row`), one `.skel` bar per width (a list of lists varies them per item). Styles in `theme.css` (`.skel`, `.skel-wrap`), still under reduced motion.
 - `shell/hook-drift.js`: `hookDrift(merged.computers)` → `{ newest, behind }` from each online computer's overview `phren.version` (no Hook calls), `compareVersions`, `hookVersion`, `updateCommand(version)` (`npx --yes @phren/cli@<v> bridge update`). Home's Computers rows show `Hook <version>`; one behind the newest gets an "update to <newest>" chip that copies the command, and Settings › Computers marks its version the same way. Exported for `src/ui-hook-drift.test.ts`.
 - `shell/update-chip.js`: `startUpdateChip(window.phrenDesktop, beforeEl)`, started by `app.js`. The shell's updater (`electron/updates.js`) sends `phren:update` `{ version, current, notes, action }` when a newer release is available (`download`, a build that cannot update itself) or downloaded (`restart`); `notes` are the release body's lines (`noteLines`), which the release workflow takes from `packages/desktop/CHANGELOG.md`. The chip opens What's new; its button sends `phren:update-action`, and Later hides that version (localStorage `phren.desktop.update-skipped`). With no window the shell falls back to a dialog. `updateView` and `noteLines` are exported for `src/ui-update-chip.test.ts`.
@@ -647,7 +653,7 @@ by `src/ui-quota-back.test.ts`.
 Rings show the limiting window. An exhausted window draws a full danger-coloured
 ring labeled "Exhausted" with that window’s reset, regardless of its reported percentage.
 
-`shell/usage-rings.js` exports `openUsage()`, which opens the existing titlebar
+`shell/usage-rings.js` exports `openUsage()`, which opens the
 usage popover even without account rings. Both the `usage` app action
 (Cmd/Ctrl+Alt+U; Ctrl+Shift+U is reserved for Linux Unicode input) and
 “Show account usage” in the palette call it. Escape closes the dialog and
@@ -667,7 +673,7 @@ The usage popover uses viewport-fixed positioning, clamped to 16 px horizontal
 gutters and at most the viewport width minus 32 px. Below 600 px it fills that
 width; account names, window names and values wrap. Ring clicks retain the
 ring group's right anchor and normal 320 px size on wide windows. Keyboard
-and palette opens have no anchor and center under the titlebar. Positioning
+and palette opens have no anchor and center at the top of the window. Positioning
 refreshes on resize and usage renders; closing removes the resize listener.
 
 ### Home running low
@@ -790,9 +796,9 @@ wraps on narrow screens. Covered by `src/ui-home-jobs.test.ts`.
 
 `shell/project-today.js` (`todayGroups`, `TODAY_ROWS`) groups what a project did on the local day for the `Today` block at the top of its page (`sections/projects/today.js`): chats (the page's own session rows whose `lastChangedAt` is today, each opening the chat in Agents), pull requests (the git host data the Code block already loaded: the checkout's `current` request and the open list, counted when `updated` is today, with a Merged pill when `state` says so; the host reports no opened/merged instant) and memory (the project's findings through `savedToday`, so the UTC-date handling and dedupe are Home's). Findings come from `loadFindings` in `sections/home/saved-today.js`, the same five-minute cache Home uses, so a project page view costs at most one `GET /v1/projects/:project/memory` (none while cached) and no per-request pull reads. Five rows per group; `Show all N` expands; empty groups are hidden and the whole block is hidden when nothing happened today. A finding opens Memory through `openSaved`.
 
-### Home Saved today
+### Saved today (Memory)
 
-`sections/home/saved-today.js` renders after Up next and hides when nothing was saved today (or shows "Couldn't read what was saved today." when every read failed). Findings come from `GET /v1/projects/:project/memory`, read once per store and project from the preferred computer ("This computer" first), kept five minutes, at most two in flight per computer, one burst at a time; they are fetched when Home is shown (stale or missing) or when a computer first comes online (missing only, debounced), never on a timer. The Hook writes a finding's `created` as a UTC date, so `shell/saved-today.js` counts a finding as today when its date is one of the one or two UTC dates the local day spans (`utcDatesOfDay`); findings have no time of day and read "today". Items seen from several computers collapse by store, project and id. Eight rows show; `Show all N` expands; the day rolls over at local midnight. A finding opens Memory with the project selected and its text filter (`memorySearchFor`, Memory has no id target). Exported for `src/ui-saved-today.test.ts`.
+`sections/home/saved-today.js` renders in Memory's `details.mem-today`, reads nothing until that is opened, and hides when nothing was saved today (or shows "Couldn't read what was saved today." when every read failed). Findings come from `GET /v1/projects/:project/memory`, read once per store and project from the preferred computer ("This computer" first), kept five minutes, at most two in flight per computer, one burst at a time; they are fetched when it is shown open (stale or missing) or when a computer first comes online (missing only, debounced), never on a timer. The Hook writes a finding's `created` as a UTC date, so `shell/saved-today.js` counts a finding as today when its date is one of the one or two UTC dates the local day spans (`utcDatesOfDay`); findings have no time of day and read "today". Items seen from several computers collapse by store, project and id. Eight rows show; `Show all N` expands; the day rolls over at local midnight. A finding opens Memory with the project selected and its text filter (`memorySearchFor`, Memory has no id target). Exported for `src/ui-saved-today.test.ts`.
 ### Home Working stop
 
 `sections/home/working.js` owns keyed online working rows with separate chat and

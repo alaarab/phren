@@ -1,5 +1,5 @@
 import { el } from "../../dom.js";
-import { rowShell, setText } from "./rows.js";
+import { hostMark, rowShell, setText } from "./rows.js";
 import { showSection } from "../../shell/sections.js";
 import { clockLabel, promptLine, untilLabel, upNext } from "../../shell/up-next.js";
 import { runSchedule } from "../../shell/schedule-run.js";
@@ -29,7 +29,8 @@ export function createUpNext({ block, scheduleLists, state }) {
       project.title = schedule.project;
       meta.append(project);
     }
-    const host = el("span", "home-host home-upnext-label", entry.computer);
+    const host = hostMark(entry.computer);
+    host.className += " home-upnext-label";
     host.title = entry.computer;
     meta.append(host);
     const when = el("span", "home-upnext-when");
@@ -129,7 +130,8 @@ export function createUpNext({ block, scheduleLists, state }) {
         if (schedule.harness) labels.push(el("span", "home-tag", harnessLabel(schedule.harness)));
         for (const [kind, text] of [["project", schedule.project], ["host", entry.computer]]) {
           if (!text) continue;
-          const label = el("span", `home-${kind} home-upnext-label`, text);
+          const label = kind === "host" ? hostMark(text) : el("span", `home-${kind}`, text);
+          label.className += " home-upnext-label";
           label.title = text;
           labels.push(label);
         }

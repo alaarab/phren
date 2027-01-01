@@ -50,7 +50,7 @@ async function snoozeFix(page: Page, choice = "1h") {
 
 test("snoozing a waiting chat hides its row and lowers every needs-you count; Wake now brings it back", async ({ page }) => {
   await openHome(page);
-  await expect(page.locator("#needs-pill")).toHaveText("4 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("4");
   await expect(needs(page).locator(".count")).toHaveText("4");
   await expect(needs(page).locator(".home-snoozed")).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("snooze-before.png") });
@@ -62,7 +62,7 @@ test("snoozing a waiting chat hides its row and lowers every needs-you count; Wa
   await row.locator('[data-snooze="1h"]').click();
 
   await expect(needs(page).locator(".home-row", { hasText: "Fix login" })).toHaveCount(0);
-  await expect(page.locator("#needs-pill")).toHaveText("3 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("3");
   await expect(needs(page).locator(".count")).toHaveText("3");
   await expect(page).toHaveTitle("(3) Home \u2014 Phren");
   // The sidebar still lists the chat under Needs you, marked as snoozed.
@@ -81,29 +81,29 @@ test("snoozing a waiting chat hides its row and lowers every needs-you count; Wa
   // It survives a reload (per-viewer storage) and the sidebar's own needs-you group is untouched.
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".section-pill", { hasText: "Home" }).click();
-  await expect(page.locator("#needs-pill")).toHaveText("3 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("3");
   await expect(needs(page).locator(".home-snoozed-label")).toHaveText("Snoozed (1)");
 
   await needs(page).locator(".home-snoozed summary").click();
   await needs(page).locator(".home-snoozed-wake").click();
   await expect(needs(page).locator(".home-reply-row", { hasText: "Fix login" })).toBeVisible();
-  await expect(page.locator("#needs-pill")).toHaveText("4 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("4");
   await expect(needs(page).locator(".home-snoozed")).toBeHidden();
 });
 
 test("a new message on a snoozed chat brings it back at once", async ({ page }) => {
   await openHome(page);
   await snoozeFix(page);
-  await expect(page.locator("#needs-pill")).toHaveText("3 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("3");
   // The same frame again changes nothing. Frames arrive in order, so once an unrelated change in the
   // next one has drawn, the identical frame before it has been handled too.
   h!.hook.pushOverview(frame());
   h!.hook.pushOverview(frame({}, { lastReply: "Which section first? (edited)" }));
   await expect(rowOf(page, "Review the docs")).toContainText("(edited)");
-  await expect(page.locator("#needs-pill")).toHaveText("3 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("3");
   // A new reply from the agent is a new need.
   h!.hook.pushOverview(frame({ lastReply: "Actually, CI failed. Should I fix it?", lastChangedAt: "2026-10-16T09:30:00.000Z" }));
-  await expect(page.locator("#needs-pill")).toHaveText("4 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("4");
   await expect(needs(page).locator(".home-reply-row", { hasText: "Fix login" })).toContainText("CI failed");
   await expect(needs(page).locator(".home-snoozed")).toBeHidden();
 });
@@ -128,7 +128,7 @@ test("approvals and blocked agents have no Snooze, and the menu works from the k
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter"); // 15 minutes
   await expect(needs(page).locator(".home-row", { hasText: "Review the docs" })).toHaveCount(0);
-  await expect(page.locator("#needs-pill")).toHaveText("3 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("3");
   await expect(needs(page).locator(".home-snoozed-label")).toHaveText("Snoozed (1)");
 });
 

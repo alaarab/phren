@@ -160,18 +160,19 @@ it("centers keyboard usage under the titlebar and repositions on resize", async 
   expect(events.has("resize")).toBe(false);
 });
 
-it("keeps the wide ring anchor and clamps either edge on narrow windows", async () => {
+it("opens upward from the rings at the foot of the list and stays inside narrow windows", async () => {
   const { popover, viewport, events, handle, host } = await usagePopover({ accounts: [{ id: "a", name: "Claude", harness: "claude", windows: [] }], computers: ["Mini"] });
   const dismiss = () => events.get("keydown")!({ key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });
   dismiss();
-  host.bounds = { left: 1160, right: 1200, width: 40, bottom: 29 };
+  host.bounds = { left: 180, right: 220, width: 40, top: 770, bottom: 790 };
   host.children[0].children[0].listeners.get("click")!({ stopPropagation() {} });
-  expect(popover.style.left).toBe("880px");
-  expect(popover.style.top).toBe("39px");
+  expect(popover.style.left).toBe("180px");
+  expect(popover.style.top).toBe("auto");
+  expect(popover.style.bottom).toBe(`${viewport.innerHeight - 760}px`);
   viewport.innerWidth = 420;
   popover.bounds.width = 388;
-  for (const right of [292, 800]) {
-    host.bounds.right = right;
+  for (const left of [4, 180]) {
+    host.bounds.left = left;
     events.get("resize")!({});
     expect(popover.style.left).toBe("16px");
   }

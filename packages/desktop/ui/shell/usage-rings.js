@@ -252,12 +252,12 @@ export function mountUsageRings(el) {
     const gutter = 16;
     const width = pop.getBoundingClientRect().width;
     const anchor = el.getBoundingClientRect();
-    const titlebar = document.querySelector(".titlebar")?.getBoundingClientRect();
-    const desired = anchored ? anchor.right - width : (window.innerWidth - width) / 2;
+    const desired = anchored ? anchor.left : (window.innerWidth - width) / 2;
     pop.style.left = `${Math.max(gutter, Math.min(desired, window.innerWidth - width - gutter))}px`;
-    const top = (anchored ? anchor.bottom : titlebar?.bottom ?? anchor.bottom) + 10;
-    pop.style.top = `${top}px`;
-    pop.style.setProperty("--usage-top", `${top}px`);
+    // The rings stand at the foot of the list: the sheet opens upward from there, or near the top from a key.
+    pop.style.top = anchored ? "auto" : "50px";
+    pop.style.bottom = anchored ? `${window.innerHeight - anchor.top + 10}px` : "auto";
+    pop.style.setProperty("--usage-top", "50px");
   }
 
   const openPopover = (anchor = null) => {

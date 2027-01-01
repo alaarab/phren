@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness;
 let unlink: () => void;
@@ -10,7 +10,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await h?.close(); unlink(); });
 
 const computers = Array.from({ length: 6 }, (_, i) => ({
-  computer: String(i), state: "online", overview: overviewFrame([]),
+  computer: String(i), state: "online", overview: overviewFrame([chatRow(`chat-${i}`, `Chat ${i}`, "idle", { label: `project-${i}`, project: `project-${i}`, cwd: `/Users/you/project-${i}`, lastChangedAt: new Date().toISOString() })]),
 }));
 test.beforeEach(async ({ page }) => {
   await page.routeWebSocket("**/api/overview", (ws) => {
@@ -19,7 +19,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/hosts/*/v1/**", (route) => route.fulfill({ json: {} }));
 });
 
-test("Home, Review and Conductor share six reads and Review previews only three pending returns", async ({ page }) => {
+test("Home, Finished work and Conductor share six reads, and the changes of the five returns Home shows are read once", async ({ page }) => {
   let reads = 0;
   let diffs = 0;
   const target = { server: "default", workspace: "1", tab: "1", pane: "1", source: "codex", session: "1" };
@@ -41,13 +41,12 @@ test("Home, Review and Conductor share six reads and Review previews only three 
   await expect(finished).not.toContainText("Nothing finished yet");
   await expect(finished).toContainText("Return 0");
   const pill = (section: string) => page.locator(`.section-pill[data-section="${section}"]`);
-  await pill("review").hover();
-  await pill("review").click();
-  await expect.poll(() => diffs).toBe(3);
+  await page.evaluate(() => { location.hash = "#/review"; });
+  await expect(page.locator(".review-row").first()).toBeVisible();
   await page.waitForTimeout(300);
-  expect(diffs).toBe(3);
+  expect(diffs).toBe(5);
   await page.locator(".review-row").filter({ hasText: "Return 7" }).first().click();
-  await expect.poll(() => diffs).toBe(4);
+  await expect.poll(() => diffs).toBe(6);
   await page.evaluate(() => { location.hash = "#/conductor"; });
   await expect(page.locator(".conductor-row").first()).toBeVisible();
   await pill("home").click();

@@ -49,7 +49,7 @@ test("a muted chat that turns waiting sends no notification and no badge count; 
   h!.hook.pushOverview(frame("waiting", "waiting"));
   await expect.poll(() => notes(page)).toEqual([expect.stringContaining("Bravo chat")]);
   // Both show in the sidebar's and Home's needs-you, but only Bravo counts on the dock icon.
-  await expect(page.locator("#needs-pill")).toHaveText("2 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("2");
   await expect.poll(() => lastBadge(page)).toBe(1);
   await page.locator(".section-pill", { hasText: "Home" }).click();
   await expect(page.locator('[data-block="needs"] .home-row')).toHaveCount(2);

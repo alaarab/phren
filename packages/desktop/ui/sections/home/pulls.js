@@ -78,7 +78,9 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
   let result = { pulls: [], loading: false, failed: false, unread: 0, unreadComputers: 0 };
   let expanded = false;
   let timer = null;
-  const order = stableOrder();
+  let order = stableOrder();
+  /** Read everything now; a refresh somebody asked for also sorts anew. */
+  const reread = () => feed.read({ force: true }).then(() => { order = stableOrder(); render(); });
   const feed = createPullsFeed({
     computers, active, ready,
     onUpdate(update) {
@@ -98,7 +100,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     const refresh = el("button", "home-pulls-refresh", "Refresh");
     refresh.type = "button";
     refresh.title = "Read every project's requests now";
-    refresh.addEventListener("click", () => { void feed.read({ force: true }); render(); });
+    refresh.addEventListener("click", () => { void reread(); render(); });
     node.append(note, refresh);
     footer = { node, note, refresh };
     return footer;
@@ -142,8 +144,9 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     const scope = block("pulls");
     if (!scope) return;
     const rows = order(inboxRows(result.pulls), (item) => item.key);
-    // A failed refresh must still rank stale answers below current ones.
-    rows.sort((a, b) => Number(a.stale) - Number(b.stale));
+    // Rows keep their place only within their group: one that needs you never lands below the rest,
+    // and a failed refresh still ranks stale answers below current ones.
+    rows.sort((a, b) => Number(a.stale) - Number(b.stale) || a.rank - b.rank);
     const words = inboxWords(rows.length ? rows : [{ terms: hostTerms(null) }]);
     const loadingOnly = result.loading && !rows.length;
     const hidden = !(rows.length || loadingOnly || result.failed);
@@ -176,7 +179,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
   function schedule() {
     clearTimeout(timer);
     // Past the cadence a project is read at, so the round finds it due: 5 minutes focused, 15 without focus.
-    timer = setTimeout(() => { void feed.read().then(() => { if (timer !== null) schedule(); }); }, feed.cadence() + 1000);
+    timer = setTimeout(() => { void feed.read().then(() => { if (timer !== null) schedule(); }); }, feed.nextIn() + 1000);
   }
   const onVisibility = () => { if (isVisible() && document.visibilityState !== "hidden") void feed.read(); };
   const onFocus = () => { if (isVisible()) { void feed.read(); schedule(); } };
@@ -186,7 +189,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     /** Home's online computers changed (or Home opened): read what is missing or stale. */
     update() { if (isVisible()) void feed.read(); },
     /** One forced round; resolves when it ends. */
-    reload() { return feed.read({ force: true }); },
+    reload() { return reread(); },
     show() {
       document.addEventListener("visibilitychange", onVisibility);
       globalThis.window?.addEventListener?.("focus", onFocus);

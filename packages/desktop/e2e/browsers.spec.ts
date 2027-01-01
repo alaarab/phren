@@ -42,8 +42,8 @@ test("watch, drive, release on tab change, and seek recording handoffs", async (
     });
   });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
-  await page.locator('.section-pill[data-group="fleet"]').click();
-  await page.locator('.section-sub[data-section="browsers"]').click();
+  await page.locator("#list-more > summary").click();
+  await page.locator('.section-pill[data-section="browsers"]').click();
   await expect(page.locator(".br-badge")).toHaveText("Needs you");
   await page.locator(".br-row").first().click();
   await expect(page.locator(".br-help")).toContainText("Checkout agent needs you: Sign in to continue");

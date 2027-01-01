@@ -1,7 +1,7 @@
 import { schedules } from "../shell/resources.js";
 import { createPaint } from "./refresh.js";
+import { countOf } from "../text.js";
 import { readWork } from "./home/work.js";
-import { createSavedToday } from "./home/saved-today.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { approvals } from "../shell/approvals.js";
 import { followUsage } from "../shell/usage-rings.js";
@@ -14,12 +14,12 @@ import { createFinished } from "./home/finished.js";
 import { createChecks } from "./home/checks.js";
 import { createPulls } from "./home/pulls.js";
 import { computerReady } from "../shell/transcript-prefetch.js";
-import { sectionHandle, showSection } from "../shell/sections.js";
+import { sectionHandle, setSectionNote, showSection } from "../shell/sections.js";
 import { sessionsForProject } from "../shell/project-today.js";
 import { createUpNext } from "./home/up-next.js";
 import { updatedLabel, UPDATED_TICK_MS } from "./home/updated.js";
-import { createComputers } from "./home/computers.js";
-import { createConductor } from "./home/conductor.js";
+import { pauseAllAgents } from "../shell/pause-all.js";
+import { createQuiet } from "./home/quiet.js";
 
 const RETURN_POLL_MS = 30_000;
 // index.html loads home.css before first paint (Home is the first screen); this covers other hosts.
@@ -42,51 +42,49 @@ export function mountHome(root, { openSession, openPulls } = {}) {
         <span class="home-updated" role="status"></span>
         <button class="home-refresh" type="button" title="Refresh Home" aria-label="Refresh Home">\u21bb</button>
       </div>
-      <section class="home-block" data-block="conductor">
-        <div class="home-list" data-conductor></div>
-      </section>
-      <section class="home-block" data-block="needs">
-        <h2 class="section-label">Needs you <span class="count"></span></h2>
-        <p class="home-keys">Up/Down select &middot; <kbd>Enter</kbd> approve &middot; <kbd>P</kbd> allow for this project &middot; <kbd>D</kbd> deny &middot; <kbd>O</kbd> open</p>
-        <div class="home-list"></div>
-        <details class="home-snoozed" hidden>
-          <summary class="home-snoozed-label">Snoozed (0)</summary>
-          <div class="home-snoozed-list"></div>
-        </details>
-      </section>
-      <section class="home-block" data-block="finished">
-        <h2 class="section-label">Finished <span class="count"></span><span class="home-away-for"></span></h2>
-        <button class="home-away-dismiss" type="button" hidden>Dismiss</button>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="low" hidden>
-        <h2 class="section-label">Running low <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="working">
-        <h2 class="section-label">Working <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="checks" hidden>
-        <h2 class="section-label">Checks <span class="count"></span></h2>
-        <div class="home-checks"></div>
-      </section>
-      <section class="home-block" data-block="pulls" hidden>
-        <h2 class="section-label"><span class="pulls-title">Pull requests</span> <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="upnext" hidden>
-        <h2 class="section-label">Up next <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="saved-today" hidden>
-        <h2 class="section-label">Saved today <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
-      <section class="home-block" data-block="computers">
-        <h2 class="section-label">Computers <span class="count"></span></h2>
-        <div class="home-list"></div>
-      </section>
+      <div class="home-cols">
+        <div class="home-col">
+          <section class="home-block" data-block="needs">
+            <h2 class="section-label">Needs you <span class="count"></span><span class="home-keys"><kbd>\u2191\u2193</kbd> select <kbd>Enter</kbd> approve <kbd>P</kbd> allow for this project <kbd>D</kbd> deny <kbd>O</kbd> open</span></h2>
+            <div class="home-list"></div>
+            <details class="home-snoozed" hidden>
+              <summary class="home-snoozed-label">Snoozed (0)</summary>
+              <div class="home-snoozed-list"></div>
+            </details>
+          </section>
+          <section class="home-block" data-block="finished">
+            <h2 class="section-label">Finished, please check <span class="count"></span><span class="home-away-for"></span>
+              <span class="home-head-acts"><button class="home-away-dismiss" type="button" hidden>Dismiss</button><button class="home-all-good" type="button" hidden>All look good</button></span></h2>
+            <div class="home-list"></div>
+          </section>
+          <section class="home-block" data-block="low" hidden>
+            <h2 class="section-label">Running low <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+        </div>
+        <div class="home-col">
+          <section class="home-block" data-block="working">
+            <h2 class="section-label">Working <span class="count"></span><span class="home-head-acts"><button class="home-pause-all" type="button">Pause all\u2026</button></span></h2>
+            <div class="home-list"></div>
+          </section>
+          <section class="home-block" data-block="checks" hidden>
+            <h2 class="section-label">Checks <span class="count"></span></h2>
+            <div class="home-checks"></div>
+          </section>
+          <section class="home-block" data-block="pulls" hidden>
+            <h2 class="section-label"><span class="pulls-title">Pull requests</span> <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+          <section class="home-block" data-block="upnext" hidden>
+            <h2 class="section-label">Next <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+          <section class="home-block" data-block="quiet" hidden>
+            <h2 class="section-label">Quiet <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+        </div>
+      </div>
     </div>`;
   const block = (name) => root.querySelector(`[data-block="${name}"]`);
 
@@ -106,17 +104,16 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const working = createWorking(shared);
   const needs = createNeeds({ ...shared, isVisible: () => visible });
   const low = createRunningLow(shared);
-  const finished = createFinished({ ...shared, openPrs, receipts, runs });
+  const finished = createFinished({ ...shared, openPrs, receipts, runs, isVisible: () => visible });
   const checks = createChecks({ block, openPrs });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
   const paint = createPaint(paintWork);
-  // Requests and saved memory answer project by project for several seconds:
+  // Requests answer project by project for several seconds:
   // collect them, and show the rest as soon as the round is complete.
   const slowPaint = createPaint(() => {
     if (!visible) return;
     pulls.render();
-    savedToday.render();
   }, 1500);
   const pulls = createPulls({
     changed: (loading) => {
@@ -130,9 +127,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     ready: (computer) => computerReady(computer, state.merged),
   });
   const renderUpNext = createUpNext({ block, scheduleLists, state });
-  const savedToday = createSavedToday({ block, state, changed: slowPaint.schedule });
-  const renderComputers = createComputers(shared);
-  const renderConductor = createConductor({ root, state, receipts, open });
+  const renderQuiet = createQuiet(shared);
   const unsubscribeAway = finished.subscribe();
   const { onKeydown } = needs;
 
@@ -153,17 +148,17 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     if (!visible) return;
     finished.renderReturns();
     renderUpNext();
-    renderConductor();
+    // The list says how many jobs are out, where the conductor's page is.
+    let out = 0;
+    for (const list of receipts.values()) for (const { receipt } of list) if (!receipt?.returned && ["working", "waiting", "blocked"].includes(receipt?.worker?.state)) out++;
+    setSectionNote?.("conductor", out ? `${countOf(out, "job")} out` : "");
   }
   async function pollReceipts(force = false) {
     const mine = ++generation;
     const current = () => mine === generation;
     const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
     const ok = await readWork(online, { receipts, runs, scheduleLists, force, current, changed: paint.schedule });
-    if (current() && visible) {
-      finished.seed(online);
-      paint.schedule();
-    }
+    if (current() && visible) paint.schedule();
     return ok;
   }
 
@@ -186,7 +181,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     refreshBtn.setAttribute("aria-busy", "true");
     let ok = true;
     try {
-      const results = await Promise.all([pollReceipts(true), pulls.reload(), savedToday.reload()]);
+      const results = await Promise.all([pollReceipts(true), pulls.reload()]);
       ok = results[0] !== false;
     } catch { ok = false; }
     loading = false;
@@ -196,6 +191,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     if (ok) markUpdated();
     else void import("../chat/talk.js").then(({ toast }) => toast("Refresh failed", { tone: "danger", ms: 3000 })).catch(() => {});
   }
+  root.querySelector(".home-pause-all").addEventListener("click", () => pauseAllAgents());
   refreshBtn.addEventListener("click", () => { void reload(); });
 
   function startPolling() {
@@ -220,7 +216,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   }
 
   function render() {
-    renderConductor();
     needs.render();
     finished.renderAway();
     low.render();
@@ -229,8 +224,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     pulls.render();
     finished.renderReturns();
     renderUpNext();
-    savedToday.render();
-    renderComputers();
+    renderQuiet();
   }
 
   // Poll when online computers change while visible; show() reads on every visit.
@@ -254,7 +248,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       if (left) { left = false; render(); }
       startUpdatedTicks();
       startPolling();
-      savedToday.show();
       checks.follow();
       pulls.show();
       stopUsage = followUsage(low.update);
@@ -270,7 +263,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       left = true;
       stopUpdatedTicks();
       stopPolling();
-      savedToday.hide();
       checks.unfollow();
       pulls.hide();
       stopUsage?.();
@@ -284,7 +276,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       visible = false;
       stopUpdatedTicks();
       stopPolling();
-      savedToday.hide();
       checks.unfollow();
       pulls.hide();
       stopUsage?.();

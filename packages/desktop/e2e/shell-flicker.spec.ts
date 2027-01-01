@@ -31,26 +31,36 @@ const sidebarRow = (page: Page, title: string) => page.locator(".sb-row", { hasT
 
 async function openAt(page: Page, section: string, merged: object = frame()) {
   await holdOverview(page);
+  // These rows are the detailed ones, grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(`${h.url}#/${section}`, { waitUntil: "load" });
   await push(page, merged);
   await expect(page.locator(section === "home" ? '[data-block="working"] .home-row' : ".sb-row").first()).toBeVisible();
 }
 
-test("a frame that says nothing new leaves Home, the sidebar and the titlebar untouched", async ({ page }) => {
+test("a frame that says nothing new leaves Home and the list untouched", async ({ page }) => {
   await openAt(page, "home");
   await page.waitForTimeout(500); // Home's own first reads land
   await push(page, frame());
-  expect(await changes(page, frame(), ".home, #sidebar, .titlebar")).toEqual([]);
-  // A resource reading redraws its computer's line and nothing else.
-  const load = await changes(page, frame({}, 4), ".home, #sidebar, .titlebar");
-  expect(load.length).toBeGreaterThan(0);
-  expect(load.filter((line) => !line.startsWith("computers:"))).toEqual([]);
-  await expect(page.locator(".home-load-text")).toHaveText("load 4.0 / 8 cores");
+  expect(await changes(page, frame(), ".home, #list")).toEqual([]);
+  // A resource reading is news for the Computers page only.
+  expect(await changes(page, frame({}, 4), ".home, #list")).toEqual([]);
   // One chat's news redraws that chat, not its neighbours.
   await page.evaluate(() => { for (const row of document.querySelectorAll('[data-block="working"] .home-row')) (row as unknown as { mine: boolean }).mine = true; });
   await push(page, frame({ build: { currentStep: "Linking" } }));
   await expect(page.locator('[data-block="working"]')).toContainText("Linking");
   expect(await page.evaluate(() => [...document.querySelectorAll('[data-block="working"] .home-row')].map((row) => (row as unknown as { mine?: boolean }).mine === true))).toEqual([false, true]);
+});
+
+test("on Computers a load reading shows, and redraws nothing outside that page", async ({ page }) => {
+  await holdOverview(page);
+  await page.goto(`${h.url}#/computers`, { waitUntil: "load" });
+  await push(page, frame());
+  await expect(page.locator(".home-computer")).toHaveCount(1);
+  const load = await changes(page, frame({}, 4), "#list, .home");
+  expect(load.length).toBeGreaterThan(0);
+  expect(load.filter((line) => !line.startsWith("computers:"))).toEqual([]);
+  await expect(page.locator(".home-load-text")).toHaveText("load 4.0 / 8 cores");
 });
 
 test("ages keep moving on rows nothing else has changed on", async ({ page }) => {
@@ -81,7 +91,7 @@ test("Home is not redrawn while another section is open, and is current when you
   await page.locator('.section-pill[data-section="agents"]').click();
   const news = frame({ build: { title: "Build the app again" }, old: { agentStatus: "waiting" } });
   expect(await changes(page, news, ".home")).toEqual([]);
-  await page.locator('.section-pill[data-group="home"]').click();
+  await page.locator('.section-pill[data-section="home"]').click();
   await expect(page.locator('[data-block="working"]')).toContainText("Build the app again");
   await expect(page.locator('[data-block="needs"] .count')).toHaveText("3");
 });
@@ -102,7 +112,7 @@ test("an open row menu and a half-typed name survive the row's own updates", asy
   await expect(row.locator(".sb-rename")).toHaveValue("Release bui");
   await expect(row.locator(".sb-rename")).toBeFocused();
   // The menu acts on the row as it is now, and opens without the old field next time.
-  await page.locator(".section-sub, .wordmark").first().click();
+  await page.locator(".wordmark").first().click();
   await row.hover();
   await row.locator(".sb-more").click();
   await expect(row.locator(".sb-menu")).toBeVisible();
@@ -151,15 +161,12 @@ test("a sidebar row answers the approval its status stream names", async ({ page
   await expect(row.locator(".sb-act.approve")).toHaveCount(0);
 });
 
-test("the conductor card follows a computer coming online, and nothing is claimed empty before that", async ({ page }) => {
+test("nothing is claimed empty before a computer has answered", async ({ page }) => {
   await holdOverview(page);
   await page.goto(h.url, { waitUntil: "load" });
   await push(page, { computers: [{ computer: NAME, state: "connecting" }] });
-  const start = page.locator(".home-conductor .home-btn");
-  await expect(start).toBeDisabled();
   await expect(page.locator('[data-block="needs"] .home-empty')).toHaveText("Reading your computers…");
   await push(page, mergedOf([{ name: NAME, children: [] }]));
-  await expect(start).toBeEnabled();
   await expect(page.locator('[data-block="needs"] .home-empty')).toHaveText("Nothing needs you.");
 });
 
@@ -200,13 +207,16 @@ test("pull request numbers are not read again while the sidebar is off screen", 
   });
   const quiet = frame({ build: { agentStatus: "idle", lastChangedAt: at(6000) }, tests: { agentStatus: "idle", lastChangedAt: at(6000) }, wait: { lastChangedAt: at(6000) }, ask: { lastChangedAt: at(6000) }, old: { lastChangedAt: at(6000) } });
   await holdOverview(page);
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(`${h.url}#/settings`, { waitUntil: "load" });
+  await page.evaluate(() => document.body.classList.add("sidebar-hidden"));
   await push(page, quiet);
   await page.waitForTimeout(300);
   const first = sidebarReads;
   for (let i = 0; i < 3; i++) { await page.clock.fastForward(61_000); await push(page, quiet); await page.waitForTimeout(100); }
   expect(sidebarReads).toBe(first);
-  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.evaluate(() => document.body.classList.remove("sidebar-hidden"));
+  await push(page, quiet);
   await expect.poll(() => sidebarReads).toBeGreaterThan(first);
   await expect(sidebarRow(page, "Build the app").locator(".sb-pr")).toHaveText("#7");
 });

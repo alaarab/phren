@@ -36,7 +36,7 @@ class Node {
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); hooks.doc = null; });
 it.each(["tmux", "tmux-login", "default"])("opens the returned pane on %s through the known-pane console path", (server) => {
   vi.stubGlobal("window", { innerWidth: 1280, addEventListener: vi.fn() });
-  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), addEventListener: vi.fn() });
+  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), getElementById: () => new Node(), addEventListener: vi.fn() });
   vi.stubGlobal("localStorage", { getItem: () => null });
   const agents = mountAgents(new Node());
   agents.openPane("Studio", { server, workspace: "s7", tab: "w19", pane: "p42" });
@@ -47,7 +47,7 @@ it.each(["tmux", "tmux-login", "default"])("opens the returned pane on %s throug
 
 it("a file from a replaced session cannot switch the chat back or insert a selection", () => {
   vi.stubGlobal("window", { innerWidth: 1280, addEventListener: vi.fn() });
-  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), querySelector: () => null, addEventListener: vi.fn() });
+  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), querySelector: () => null, getElementById: () => new Node(), addEventListener: vi.fn() });
   vi.stubGlobal("localStorage", { getItem: () => null });
   const agents = mountAgents(new Node());
   const first = { id: "tab", target: { server: "default", pane: "1", session: "first" } };

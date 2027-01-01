@@ -314,13 +314,10 @@ function reopenChat() {
 function focusFilter() {
   document.body.classList.remove("sidebar-hidden");
   const find = () => document.querySelector("#sidebar .sb-filter-input");
-  if (!find() || find().offsetParent === null) {
-    showSection("agents");
-    // Below 1440 px the sidebar is the icon strip; the filter needs it expanded.
-    if (document.querySelector("#sidebar.compact")) document.querySelector(".doc-sidebar-toggle")?.click();
-  }
+  // shell/list.js widens the list when it is narrow and opens its tools.
+  document.getElementById("sidebar").dispatchEvent(new CustomEvent("phren:focus-filter"));
   const input = find();
-  if (!input || input.offsetParent === null) return flash("Open the Agents section to filter sessions.");
+  if (!input || input.offsetParent === null) return undefined;
   input.focus();
   input.select();
 }
@@ -607,8 +604,8 @@ const STYLE = `
 .keys-item-meta { margin-top: 2px; font: 12px "JetBrains Mono", ui-monospace, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .keys-item mark { background: transparent; color: var(--accent); font-weight: 600; }
 .keys-empty { padding: 8px 12px; color: var(--muted); font: 13px system-ui; }
-#sidebar .sb-row.sb-active { background: var(--surface); }
-body.sidebar-hidden #sidebar { display: none; }
+.list.on-agents #sidebar .sb-row.sb-active { background: var(--raised); }
+body.sidebar-hidden #list { display: none; }
 @media (prefers-reduced-motion: reduce) { .keys-hint { transition: none; } }
 `;
 
@@ -619,9 +616,9 @@ export async function installKeys(actions) {
   style.id = "keys-style";
   style.textContent = STYLE;
   document.head.append(style);
-  // The strip's filter button works before the bindings load (and if they never do).
+  // The filter buttons work before the bindings load (and if they never do).
   const sidebar = document.getElementById("sidebar");
-  sidebar.addEventListener("phren:focus-filter", () => focusFilter());
+  sidebar.addEventListener("phren:focus-filter", () => { const input = sidebar.querySelector(".sb-filter-input"); input?.focus(); input?.select(); });
   await load();
   registerBuiltins();
   // Capture phase, so Monaco and inputs do not swallow the prefix first.

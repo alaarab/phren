@@ -105,12 +105,10 @@ test("the packaged app opens, shows a chat and Studio, and quits cleanly", async
       (process.getBuiltinModule("node:os") as any).networkInterfaces = () => ({ tailscale0: [{ address: "100.64.0.9", netmask: "255.255.255.255", family: "IPv4", internal: false }] });
       (session.fromPartition("phren-studio") as any).resolveHost = async () => ({ endpoints: [{ address: "100.64.0.1", family: "ipv4" }] });
     });
-    await page.locator('.section-pill[data-group="fleet"]').click();
-    await page.locator('.section-sub[data-section="studio"]').click();
+    await page.locator('.section-pill[data-section="studio"]').click();
     await page.getByRole("button", { name: "Open Settings" }).click();
     await page.getByLabel("Address").fill(`${NAME}:${port}`);
-    await page.locator('.section-pill[data-group="fleet"]').click();
-    await page.locator('.section-sub[data-section="studio"]').click();
+    await page.locator('.section-pill[data-section="studio"]').click();
     const studioView = () => app.evaluate(async ({ BrowserWindow }) => {
       const [win] = BrowserWindow.getAllWindows();
       const view: any = win.contentView.children.find((one: any) => one.webContents && one.webContents !== win.webContents);

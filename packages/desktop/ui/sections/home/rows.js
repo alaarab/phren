@@ -1,6 +1,7 @@
 import { el, placeChildren } from "../../dom.js";
 import { projectOf, sessions } from "../../shell/store.js";
 import { decorateHomeHandoff } from "../../shell/handoff-view.js";
+import { hostColor } from "../../shell/host-color.js";
 import { handoffRow } from "../../shell/handoff.js";
 import { stalledMinutes, stallLabel } from "../../shell/stalls.js";
 
@@ -80,6 +81,13 @@ export const READING = "Reading your computers\u2026";
 /** Set an element's text only when it differs. */
 export function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
+/** A computer's name in its colour. */
+export function hostMark(name) {
+  const mark = el("span", "home-host", name);
+  mark.style?.setProperty?.("--host-color", hostColor(name));
+  return mark;
+}
+
 export function homeRows({ state, open, block }) {
   /** Everything `sessionRow` draws or opens, including the ages that move by themselves. */
   function rowSig(row) {
@@ -94,7 +102,7 @@ export function homeRows({ state, open, block }) {
     const child = row.child;
     shell.title.textContent = child.title || child.label || projectOf(child);
     const metaEl = el("span", "home-row-meta");
-    metaEl.append(el("span", "home-project", projectOf(child)), el("span", "home-host", row.computer));
+    metaEl.append(el("span", "home-project", projectOf(child)), hostMark(row.computer));
     if (child.approvalPending || child.agentStatus === "blocked") metaEl.append(el("span", "home-why", child.approvalPending ? "Approval" : "Blocked"));
     const stalled = stalledMinutes(child);
     if (stalled !== null) metaEl.append(el("span", "home-stalled", stallLabel(stalled)));
