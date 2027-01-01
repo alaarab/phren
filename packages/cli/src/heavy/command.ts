@@ -1,3 +1,4 @@
+import { superviseGroup } from "../process-group.js";
 import { readWorkerBudget } from "./worker-cap.js";
 import { monitorIdle } from "./idle.js";
 import { prepareCommand } from "../process-launch.js";
@@ -86,16 +87,22 @@ export async function runHeavy(args: string[]): Promise<number> {
       const run = prepareCommand(command[0], command.slice(1));
       const child = spawn(run.command, run.args, {
         windowsVerbatimArguments: run.windowsVerbatimArguments,
+        detached: process.platform !== "win32",
         stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"],
         env: { ...process.env, PHREN_HEAVY_POOL: pool },
       });
       child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
       child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.
-      const forward = (signal: NodeJS.Signals) => () => { try { child.kill(signal); } catch { /* Gone. */ } };
+      const group = superviseGroup(child, 5_000);
+      const forward = (signal: NodeJS.Signals) => () => group.stop(signal);
       const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
       for (const [signal, handler] of handlers) process.on(signal, handler);
-      const done = (code: number) => { for (const [signal, handler] of handlers) process.off(signal, handler); resolve(code); };
+      const done = async (code: number) => {
+        await group.finished();
+        for (const [signal, handler] of handlers) process.off(signal, handler);
+        resolve(code);
+      };
       child.once("error", error => { say(`${command[0]}: ${error.message}`); done(127); });
       child.once("exit", (code, signal) => done(code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1, SIGKILL: 9 } as Record<string, number>)[signal] ?? 1) : 1)));
     });

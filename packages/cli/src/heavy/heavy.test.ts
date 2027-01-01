@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -320,6 +321,35 @@ describe("a busy queue lock", () => {
   });
 });
 
+it.skipIf(process.platform === "win32")("holds the slot through cancellation of a resistant grandchild", async () => {
+  temp = makeTempDir("heavy-group-");
+  const root = temp.path, ready = path.join(root, "ready");
+  fs.mkdirSync(path.join(root, "phren"));
+  fs.writeFileSync(path.join(root, "phren", "budget.yaml"), "minFreeGB: 0.001\nmaxLoadPerCore: 100000\n");
+  const grandchild = `
+    process.on("SIGTERM", () => {});
+    setTimeout(() => process.exit(0), 20000);
+    require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+  `;
+  const wrapper = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" });`;
+  const command = new URL("./command.ts", import.meta.url).href;
+  const supervisor = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { runHeavy } from ${JSON.stringify(command)};
+    process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(wrapper)}]);
+  `], { env: { ...process.env, PHREN_SLOTS_DIR: root, XDG_CONFIG_HOME: root }, stdio: "ignore", timeout: 15_000 });
+  let pid: number | undefined;
+  try {
+    pid = await vi.waitFor(() => Number(fs.readFileSync(ready, "utf8")), { timeout: 5_000 });
+    supervisor.kill("SIGTERM");
+    await vi.waitFor(() => expect(supervisor.exitCode).toBe(143), { timeout: 8_000 });
+    const next = await pool().take("next", { timeoutMs: 0 });
+    try { expect(() => process.kill(pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })); }
+    finally { next.release(); }
+  } finally {
+    supervisor.kill("SIGKILL");
+    if (pid) try { process.kill(pid, "SIGKILL"); } catch { /* Gone. */ }
+  }
+}, 15_000);
 it("phren heavy runs the command, returns its exit code and frees the slot", async () => {
   temp = makeTempDir("heavy-command-");
   vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
