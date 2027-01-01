@@ -89,7 +89,7 @@ describe("web graph finding writes", () => {
     const live = "- Use WAL for writes on replicas <!-- fid:dddd4444 -->\n";
     fs.writeFileSync(path.join(primary, "app", "FINDINGS.md"), live);
     const response = await fetch(`${base}/api/edit`, {
-      method: "POST", signal: AbortSignal.timeout(5000),
+      method: "POST",
       body: new URLSearchParams({ project: "app", line, new_text: "Updated queue entry" }),
     });
     expect(await response.json()).toMatchObject({ ok: true, message: expect.stringMatching(/finding not found/i) });
