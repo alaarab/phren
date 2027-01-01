@@ -124,7 +124,7 @@ describe("loadComputers", () => {
   });
 });
 
-const CONTROL_PATH = /^ControlPath=\/tmp\/phren-desktop-\d+\/[0-9a-f]{24}-(\d)$/;
+const CONTROL_PATH = new RegExp(`^ControlPath=/tmp/phren-desktop-\\d+/[0-9a-f]{24}-${process.pid}-(\\d)$`);
 
 function controlPath(args: string[]): string {
   const option = args.find(arg => arg.startsWith("ControlPath="));

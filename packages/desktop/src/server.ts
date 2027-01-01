@@ -44,6 +44,8 @@ const HEARTBEAT_MS = 20_000;
 /** Terminal output on its way to a page that acknowledges what it has drawn: the
  * program pauses above the first and carries on below the second (characters). */
 const TERM_HIGH_WATER = 512 * 1024;
+/** The close code of a terminal whose connection broke, as the page's terminal.js reads it. */
+const TERM_LOST = 4255;
 const TERM_LOW_WATER = 64 * 1024;
 const VENDOR_PREFIXES = ["/vendor/xterm/", "/vendor/addon-fit/", "/vendor/addon-webgl/", "/vendor/monaco/", "/vendor/kit/"];
 
@@ -527,8 +529,9 @@ export const startServer: StartServer = async (o) => {
       undrawn += data.length;
       if (!paused && undrawn > TERM_HIGH_WATER) { paused = true; term.pause?.(); }
     });
-    term.onExit(() => {
-      if (ws.readyState === WebSocket.OPEN) ws.close(1000);
+    term.onExit((code) => {
+      // ssh's own 255: the connection is gone, not the shell's end, so the page connects again.
+      if (ws.readyState === WebSocket.OPEN) ws.close(code === 255 && !computer.local ? TERM_LOST : 1000);
     });
     ws.on("message", (data, isBinary) => {
       // Binary frames are always input; text frames are control JSON only and

@@ -19,6 +19,7 @@ import { buildWatchCard } from "./watch-card.js";
 import { phrenNotes, phrenNotesTitle } from "./phren-notes.js";
 import { copyPicture, offerCopyPicture } from "./copy-picture.js";
 import { openTabMenu } from "../shell/tab-menu.js";
+import { colorInto, commandInto, outputFamily } from "./code-color.js";
 
 let styleLinked = false;
 function ensureStyle() {
@@ -836,6 +837,7 @@ export function createTimelineView(container, ctx = {}) {
   /** One call and its output, in full, inside an expanded pill or run. */
   function toolDetailRows(messages) {
     const wrap = h("div", "ct-tool-detail");
+    const calls = new Map(); // what each output answers, by call id
     for (const message of messages) {
       const presentation = message.isToolResult ? null : kit.ToolPresentationCache.value(message);
       if (message.isChange) {
@@ -850,7 +852,15 @@ export function createTimelineView(container, ctx = {}) {
       wrap.append(h("div", "ct-detail-label", message.isToolResult ? "Output" : (presentation?.title ?? "Input")));
       const body = presentation && !message.isToolResult ? presentation.body : kit.ToolPresentation.unwrap(message.text);
       const pre = h("pre", "ct-pre");
-      pre.textContent = body === "" ? (message.isToolResult ? "No output" : "No input") : new kit.ToolOutputPreview(body, 12, 2_000).text;
+      const shown = body === "" ? (message.isToolResult ? "No output" : "No input") : new kit.ToolOutputPreview(body, 12, 2_000).text;
+      const shell = presentation?.title === "Shell";
+      if (!message.isToolResult) calls.set(message.toolCallID, { command: shell ? body : "", path: presentation?.path ?? "" });
+      if (body === "") pre.textContent = shown;
+      else if (shell) commandInto(pre, shown);
+      else {
+        const call = calls.get(message.toolCallID) ?? {};
+        colorInto(pre, shown, message.isToolResult ? outputFamily(body, call.command, call.path) : "");
+      }
       wrap.append(pre);
       if (presentation && presentation.path && ctx.openFile) {
         const open = h("button", "ct-link-btn", `Open ${presentation.path.split("/").pop()}`);

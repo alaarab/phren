@@ -196,13 +196,22 @@ function computerDesc(co, sessions) { return { id: `c:${co.computer}`, kind: "co
 function buildModel(sb) {
   const merged = sb.merged || {};
   const all = sessions(merged, { includeOffline: true });
-  const rows = filterSessionRows(all, sb.filter);
+  const found = filterSessionRows(all, sb.filter);
+  // The conductor has its own place above every group, as on the phone; grouping and pins do not move it.
+  const conductors = found.filter((row) => row.child.role === "conductor").sort(newestFirst);
+  if (!conductors.length) return buildGroups(sb, merged, all, found);
+  const active = document.getElementById("sidebar")?.dataset?.active;
+  return [...conductors.map((row) => ({ ...rowDesc(sb, row), conductor: true, call: callOf(sb, row, active) })),
+    ...buildGroups(sb, merged, all, found.filter((row) => row.child.role !== "conductor"), true)];
+}
+
+function buildGroups(sb, merged, all, rows, above = false) {
   const filtering = filterWords(sb.filter).length > 0;
   const computers = merged.computers || [];
   const desired = [];
 
   // A filter that keeps nothing says so; computers are not sessions and stay out of its way.
-  if (filtering && !rows.length) return [{ id: "nomatch", kind: "nomatch" }];
+  if (filtering && !rows.length) return above ? [] : [{ id: "nomatch", kind: "nomatch" }];
 
   if (sb.mode === "computer") {
     for (const co of computers) {
@@ -580,6 +589,7 @@ function rowSig(sb, desc) {
   const c = desc.child;
   return [hostColor(desc.computer), c.label, c.target.source, desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
     JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, c.watching ? `${c.watching.ref}|${c.watching.wakes}` : "", desc.pr, sb.rows, sb.mode,
+    desc.conductor ? `c|${c.currentStep ?? ""}|${c.activity ?? ""}|${c.activityVerb ?? ""}|${c.backgroundTasks ?? ""}` : "",
     isPinned(sb, desc.computer, c) ? "p" : "", desc.call ?? "", desc.folded ? "f" : "", desc.call === "needs" ? callWords(desc) : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
@@ -631,7 +641,8 @@ function updateRow(sb, node, desc) {
   // One line by project: the computer and the branch are on the hover.
   node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 "), backgroundLabel(desc.child)].filter(Boolean).join("\n") : name;
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
-  node.classList.toggle("sb-calls", Boolean(desc.call));
+  node.classList.toggle("sb-calls", Boolean(desc.call) && !desc.conductor);
+  node.classList.toggle("sb-conductor", Boolean(desc.conductor));
   placeChildren(node, [...rowContent(sb, node, desc), node.__term, node.__actions, node.__menu]);
 }
 
@@ -655,6 +666,7 @@ function keptMark(node, key, make) {
 }
 
 function rowContent(sb, node, desc) {
+  if (desc.conductor) return conductorRowContent(sb, node, desc);
   if (sb.mode === "project") return lineRowContent(sb, node, desc);
   if (sb.rows === "compact") return compactRowContent(sb, node, desc);
 
@@ -712,6 +724,40 @@ function rowContent(sb, node, desc) {
     main.append(reply);
   }
   out.push(main);
+  return out;
+}
+
+const CROWN = '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M2 5.2l3 2.5L8 3l3 4.7 3-2.5-1.2 6.3H3.2z"/><rect x="3.2" y="12.4" width="9.6" height="1.5" rx=".6"/></svg>';
+
+/** The conductor: a crown with its state, its name, and what it does or last said. */
+function conductorRowContent(sb, node, desc) {
+  const { computer, child } = desc;
+  const kind = kindOf(child);
+  const out = [];
+  node.__age = null;
+  if (kind === "needs" || kind === "working") out.push(el("span", "sb-bar " + kind));
+  out.push(keptMark(node, `crown|${kind}`, () => {
+    const ring = el("span", "sb-ring sb-crown " + kind);
+    ring.innerHTML = CROWN;
+    ring.setAttribute("role", "img");
+    ring.setAttribute("aria-label", STATE_WORDS[kind] ?? kind);
+    return ring;
+  }));
+  const two = el("span", "sb-two"), first = el("span", "sb-call");
+  const chip = el("span", "sb-computer", computer);
+  chip.style.setProperty("--host-color", hostColor(computer));
+  const stalled = stalledMinutes(child);
+  first.append(el("span", "sb-conductor-name", "Conductor"), chip);
+  for (const mark of [watchMark(child), muted.has(keyOf(computer, child)) ? mutedMark("sb-muted") : null, snoozeMark(desc), draftMark(sb, computer, child)]) if (mark) first.append(mark);
+  first.append(stalled !== null
+    ? ageMark(node, "sb-stalled", (c) => stallLabel(stalledMinutes(c) ?? stalled))
+    : ageMark(node, "sb-cage", (c) => age((kind === "needs" && c.statusSince) || c.lastChangedAt, "")));
+  const words = desc.call === "needs" || desc.call === "error" ? callWords(desc)
+    : (kind === "working" && (child.currentStep || child.activity || child.activityVerb || backgroundLabel(child))) || (child.lastReply ?? "").trim().split("\n")[0] || child.title || STATE_WORDS[kind];
+  const why = el("span", `sb-why ${desc.call ?? ""}`, words);
+  why.title = words;
+  two.append(first, why);
+  out.push(two);
   return out;
 }
 

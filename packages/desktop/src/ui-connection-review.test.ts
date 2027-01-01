@@ -55,7 +55,7 @@ describe("connection replacement", () => {
     const queued = sshArgs(old, "phren-hook v1 pipe");
     expect(readFileSync(pinFile, "utf8")).toBe(`box ${current.hostKey}\n[box]:2222 ${current.hostKey}\n`);
     expect(option(queued, "UserKnownHostsFile")).not.toBe(pinFile);
-    expect(path.basename(pinFile)).toBe(`known_hosts-${path.basename(option(args, "ControlPath")).replace(/-\d+$/, "")}`);
+    expect(path.basename(pinFile)).toBe(`known_hosts-${path.basename(option(args, "ControlPath")).replace(/-\d+-\d+$/, "")}`);
     expect(statSync(pinFile).mode & 0o777).toBe(0o600);
     const alias = sshArgs({ ...current, name: "Alias" }, "x", { slot: 2 });
     expect(option(alias, "UserKnownHostsFile")).toBe(pinFile);

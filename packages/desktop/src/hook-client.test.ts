@@ -98,3 +98,55 @@ it.each([false, true])("cancels a Hook request and releases SSH resources (activ
   if (active) expect(ssh.kill).toHaveBeenCalled();
   else expect(ssh.spawn).not.toHaveBeenCalled();
 });
+
+describe("pipes to another computer", () => {
+  /** A Hook behind the pipe: answers each request on its own stdout, closing like the real one when told to. */
+  function hookBehindPipe(headers: string) {
+    const pipes: Array<{ requests: number; kill: ReturnType<typeof vi.fn> }> = [];
+    ssh.spawn.mockImplementation(() => {
+      const pipe = { requests: 0, kill: vi.fn() };
+      pipes.push(pipe);
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: pipe.kill });
+      child.stdin.on("data", () => { pipe.requests += 1; child.stdout.write(`HTTP/1.1 200 OK\r\nContent-Length: 2\r\n${headers}\r\n{}`); });
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    });
+    for (const channel of held.splice(0)) channel.release();
+    return pipes;
+  }
+  const ask = async () => {
+    const answer = hookRequest(computer, "GET", "/v1/overview");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await answer).body.toString()).toBe("{}");
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  it("carries the next request on the pipe that is open, and closes it before the Hook would", async () => {
+    const pipes = hookBehindPipe("Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n");
+    await ask(); await ask();
+    expect(pipes.map(p => p.requests)).toEqual([2]);
+    await vi.advanceTimersByTimeAsync(3_900);
+    expect(pipes[0].kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(pipes[0].kill).toHaveBeenCalled();
+    await ask();
+    expect(pipes.map(p => p.requests)).toEqual([2, 1]);
+    await vi.advanceTimersByTimeAsync(5_000);
+  });
+
+  it("gives requests at the same time a pipe each and keeps at most eight", async () => {
+    const pipes = hookBehindPipe("Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n");
+    await Promise.all(Array.from({ length: 10 }, ask));
+    expect(pipes).toHaveLength(10);
+    expect(pipes.filter(p => p.kill.mock.calls.length)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+  });
+
+  it("keeps no pipe the Hook closes or does not vouch for", async () => {
+    for (const headers of ["Connection: close\r\n", ""]) {
+      const pipes = hookBehindPipe(headers);
+      await ask(); await ask();
+      expect(pipes.map(p => p.requests)).toEqual([1, 1]);
+    }
+  });
+});

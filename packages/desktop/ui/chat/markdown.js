@@ -1,5 +1,6 @@
 import { audioPath, audioCard } from "./audio.js";
 import { el as h } from "../dom.js";
+import { colorInto, familyOf } from "./code-color.js";
 // A small, safe Markdown renderer for the chat transcript. `parseMarkdown`
 // is pure and returns a node-description tree (no DOM), so it runs under Node
 // in src/ui-markdown.test.ts; the render helpers below build DOM nodes from it
@@ -447,7 +448,8 @@ function codeBlock(node) {
   const copy = h("button", "ct-md-copy", "Copy");
   copy.type = "button";
   const pre = h("pre");
-  const code = h("code", null, node.text);
+  const code = h("code");
+  colorInto(code, node.text, familyOf(node.language));
   copy.addEventListener("click", () => {
     // Read at the click: a block still arriving has grown since it was drawn.
     const value = code.textContent;
@@ -554,7 +556,7 @@ export function createMarkdownView(el, { onBlock, audio } = {}) {
       // A code block that only grew keeps its element, its scroll position and its Copy button.
       const grew = drawn[same];
       if (grew && same < nodes.length && grew.node.type === "code" && nodes[same].type === "code" && grew.node.language === nodes[same].language) {
-        grew.el.querySelector("pre code").textContent = nodes[same].text;
+        colorInto(grew.el.querySelector("pre code"), nodes[same].text, familyOf(nodes[same].language));
         grew.key = keys[same]; grew.node = nodes[same];
         same++;
       }

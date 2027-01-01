@@ -8,12 +8,16 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- The conductor has its own place at the top of the agent list, with what it does now.
+- Commands in the chat stand one step per line in colour, and their output and code blocks are coloured by language.
 - **Accounts.** Sign in to GitHub, GitLab and gitboy in **Settings › Accounts**, or where you work. Git shows which account opens or merges a request, and asks again when it changes. Phren asks once what an unknown server is. Your paired phone says yes before an account is added or removed.
 - **Copy a picture from a chat**: right-click it and choose **Copy picture**, or use the button in the large view.
 - **Review a pull request with comments on its lines** from the project’s Pull requests tab, and send them as one review: Comment, Approve or Ask for changes. Drafts wait on that computer until you send them, also after a restart. If the branch moved, you look at the new commit first. If sending stops halfway, **Send the rest** sends only what is missing. Your phone confirms every review before it goes out, so a paired phone is needed to send one.
 
 ### Changed
 
+- Result and History show what they had last at once when you open a chat again, and read the new state behind it.
+- Requests to another computer share its open connections, so most answers arrive several times sooner.
 - **One press of Enter sends, also while the agent works.** No question first: your message is in the chat right away and the cursor stays in the box. A message the agent has not read yet has a small clock; click it, or right-click the message, for **Send now**, **Edit** and **Cancel**. To hold a message until the turn ends, right-click Send and choose **After this turn**.
 - **Background shows only what runs now**, with its time, and goes away when nothing does. Finished work was counted as running before, and a second list stood at the top of the chat.
 - **The notes Phren gives an agent read as words**, with the project each came from, no longer as raw text with tags.
@@ -23,6 +27,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- Quitting a second copy of the app no longer cuts the terminals and connections of the first.
+- A terminal whose connection breaks comes back by itself; one that ended opens again with one press.
 - A chat with short last messages fills the window with earlier ones, no longer leaving half of it empty.
 - **Switch** under Running low on Home stands beside the text, not on top of it.
 
