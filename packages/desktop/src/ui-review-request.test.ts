@@ -23,8 +23,9 @@ describe("what a review offers and says", () => {
   });
   it("asks for the sentence GitHub wants with a request for changes", () => {
     const wanting = { ...look, changesNeedWords: true }, asked = { ...draft, verdict: "changes", notes: [note] };
-    expect(sendWords(asked, wanting, { kind: "github" })).toMatchObject({ disabled: true, why: "GitHub wants a sentence with it: say what should change." });
+    expect(sendWords(asked, wanting, { kind: "github" })).toMatchObject({ disabled: true, ask: "What should change?", why: "GitHub wants a sentence here when you ask for changes." });
     expect(sendWords({ ...asked, body: "See below." }, wanting, { kind: "github" }).disabled).toBe(false);
+    expect(sendWords(asked, look, { kind: "gitlab" })).toMatchObject({ disabled: false, ask: "A word about it, if you like" });
   });
   it("calls the list's button by what waits", () => {
     expect([reviewLabel(0, false), reviewLabel(2, false), reviewLabel(0, true)]).toEqual(["Review", "Go on", "View"]);

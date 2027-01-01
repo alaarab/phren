@@ -64,7 +64,7 @@ async function comment(page: Page, line: number, text: string) {
 }
 
 test("comments on lines wait as drafts, survive a restart, and go out as one review with one press", async ({ page }) => {
-  const made = hook(), { state } = made;
+  const made = hook({ changesNeedWords: true }), { state } = made;
   await open(page, made);
   await expect(row(page, 97).getByRole("button", { name: "View" })).toBeVisible();
   await row(page, 96).getByRole("button", { name: "Review" }).click();
@@ -74,6 +74,8 @@ test("comments on lines wait as drafts, survive a restart, and go out as one rev
   await comment(page, 18, "Add a test for the last minute of the day.");
   await page.getByLabel("Ask for changes").check();
   await expect.poll(() => state.draft).toMatchObject({ verdict: "changes", headSha: A, notes: [{ line: 17 }, { line: 18 }] });
+  await expect(page.getByPlaceholder("What should change?")).toBeVisible();
+  await expect(page.locator(".rv-go")).toBeDisabled();
   await shot(page, "review-write");
   expect(state.sends).toEqual([]);
 
@@ -83,6 +85,10 @@ test("comments on lines wait as drafts, survive a restart, and go out as one rev
   await row(page, 96).getByRole("button", { name: "Go on" }).click();
   await expect(page.locator(".rv-note:not(.theirs)")).toHaveCount(2);
   await expect(page.getByLabel("Ask for changes")).toBeChecked();
+  const mark = page.locator('.chg-file[data-path="test/tides.ts"] .rv-tick');
+  await expect(mark).toHaveText("Mark read");
+  await mark.click();
+  await expect(mark).toHaveText("✓ Read");
   await page.getByLabel("The review's own text").fill("Nearly there.");
   await page.locator(".rv-go").click();
   await expect(page.locator(".rv-card")).toContainText("Review sent to @mistfern");

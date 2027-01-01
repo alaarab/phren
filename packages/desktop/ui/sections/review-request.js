@@ -21,9 +21,9 @@ export function sendWords(draft, look, host) {
   const title = `Review · ${waiting ? countOf(waiting, "comment") : "no comments"}`;
   const asksWords = draft.verdict === "changes" && look.changesNeedWords && !draft.body.trim() && !draft.notes.some((note) => note.line === null && !note.sent);
   const empty = !waiting && !draft.body.trim() && draft.verdict === "comment" && !partly;
-  return { title, button: partly ? "Send the rest" : draft.verdict === "approve" && !waiting && !draft.body.trim() ? "Approve" : "Send review", disabled: empty || asksWords,
+  return { title, ask: draft.verdict === "changes" && look.changesNeedWords ? "What should change?" : "A word about it, if you like", button: partly ? "Send the rest" : draft.verdict === "approve" && !waiting && !draft.body.trim() ? "Approve" : "Send review", disabled: empty || asksWords,
     why: look.own ? `This ${words(host).request.long} is yours, so somebody else has to approve it. Your comments go out as one review.`
-      : asksWords ? `${words(host).name} wants a sentence with it: say what should change.`
+      : asksWords ? `${words(host).name} wants a sentence here when you ask for changes.`
       : draft.verdict === "approve" ? "Approving does not merge it." : "" };
 }
 
@@ -74,7 +74,7 @@ export function openReview(container, place, { onClose, onCount }) {
   container.append(root);
 
   // Fields stay the same elements over every redraw, so nothing typed is lost.
-  const body = el("textarea"); body.rows = 2; body.maxLength = 20_000; body.placeholder = "A word about it, if you like"; body.setAttribute("aria-label", "The review's own text");
+  const body = el("textarea"); body.rows = 2; body.maxLength = 20_000; body.setAttribute("aria-label", "The review's own text");
   body.addEventListener("input", () => { state.draft.body = body.value; clearTimeout(bodyTimer); bodyTimer = setTimeout(() => void save(), 700); drawSend(); });
   const field = el("textarea"); field.rows = 3; field.maxLength = 10_000;
   field.addEventListener("input", () => { if (state.edit) { state.edit.text = field.value; root.querySelector(".rv-save").disabled = !field.value.trim(); } });
@@ -196,12 +196,12 @@ export function openReview(container, place, { onClose, onCount }) {
     name.setAttribute("aria-expanded", String(open));
     name.append(el("span", "chg-file-chev", "›"), el("span", "", file.oldPath ? `${file.oldPath} → ${file.path}` : file.path));
     const stat = el("span", "chg-stat"); stat.append(el("span", "chg-adds", `+${file.additions}`), el("span", "chg-dels", `−${file.deletions}`));
-    const seen = state.seen.has(file.path), tick = press(seen ? "✓ Read" : "Read", "rv-tick", () => {
+    const seen = state.seen.has(file.path), tick = press(seen ? "✓ Read" : "Mark read", "rv-tick", () => {
       if (seen) state.seen.delete(file.path); else { state.seen.add(file.path); state.open.delete(file.path); }
       try { localStorage.setItem(seenKey(state.look.headSha), JSON.stringify([...state.seen])); } catch { /* a mark only */ }
       draw();
     });
-    tick.setAttribute("aria-pressed", String(seen)); tick.title = "Mark this file as read";
+    tick.setAttribute("aria-pressed", String(seen)); tick.title = seen ? "Mark as not read" : "Mark this file as read";
     top.append(name, stat, tick); wrap.append(top);
     if (!open) return wrap;
     const diff = el("div", "chg-diff");
@@ -240,7 +240,7 @@ export function openReview(container, place, { onClose, onCount }) {
       }
       parts.push(set);
     }
-    body.disabled = busy;
+    body.disabled = busy; body.placeholder = text.ask;
     parts.push(body);
     if (text.why) parts.push(el("div", "rv-why", text.why));
     const go = press(busy ? "Sending…" : text.button, "rv-go", () => void send()); go.disabled = busy || text.disabled || !!state.edit; parts.push(go);
