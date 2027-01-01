@@ -151,6 +151,18 @@ describe("heavy-job slots", () => {
     expect(poolStatus("heavy", temp!.path)).toEqual([]);
     (await take("probe", { timeoutMs: 0 })).release();
   });
+  it("rejects a retry that expires during the admission decision", async () => {
+    const { take } = pool();
+    const first = await take("first");
+    let clock = Date.now();
+    const limits = { ...budget, get minFreeBytes() { clock += 1000; return budget.minFreeBytes; } };
+    let retry = false;
+    await expect(within(take("late", { timeoutMs: 600, now: () => clock,
+      sleep: async () => { first.release(); retry = true; },
+      limits: () => ({ slots: 1, budget: retry ? limits : budget }),
+    }))).rejects.toBeInstanceOf(QueueTimeout);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+  });
   it("gives up after the timeout and leaves no ticket behind", async () => {
     const { take } = pool();
     const held = await take("first");
@@ -347,6 +359,11 @@ it.skipIf(process.platform === "win32")("holds the slot through cancellation of 
     import { runHeavy } from ${JSON.stringify(command)};
     process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(wrapper)}]);
   `], { env: { ...process.env, PHREN_SLOTS_DIR: root, XDG_CONFIG_HOME: root }, stdio: "ignore", timeout: 15_000 });
+  const signal = process.kill;
+  const kill = vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+    if (target === pid && sig === "SIGKILL") return true;
+    return signal(target, sig);
+  });
   let pid: number | undefined;
   try {
     pid = await vi.waitFor(() => Number(fs.readFileSync(ready, "utf8")), { timeout: 5_000 });
@@ -356,8 +373,11 @@ it.skipIf(process.platform === "win32")("holds the slot through cancellation of 
     try { expect(() => process.kill(pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })); }
     finally { next.release(); }
   } finally {
-    supervisor.kill("SIGKILL");
-    if (pid) try { process.kill(pid, "SIGKILL"); } catch { /* Gone. */ }
+    // Only signal the owned child handle. The grandchild has its own 20 s deadline.
+    if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGKILL");
+    const calls = kill.mock.calls.slice();
+    kill.mockRestore();
+    expect(calls).not.toContainEqual([pid, "SIGKILL"]);
   }
 }, 15_000);
 it("phren heavy runs the command, returns its exit code and frees the slot", async () => {

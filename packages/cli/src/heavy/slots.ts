@@ -217,6 +217,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
           if (options.reserve) ticket.lease = { token: options.reserve, until: now() + 300_000, budget, pool: options.pool };
           ticket.state = "running";
           ticket.startedAt = now();
+          if (queued) remaining();
           write();
           if (prior) {
             const old = path.basename(prior.id) + ".json";
