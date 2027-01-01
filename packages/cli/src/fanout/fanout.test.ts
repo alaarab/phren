@@ -16,7 +16,7 @@ afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
 /** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
  * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
-async function startFakeWorker({ slowPs = false, full = false, descendant = false } = {}) {
+async function startFakeWorker({ slowPs = false, full = false, descendant = false, inherit = false } = {}) {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
   const computer = "11111111-1111-4111-8111-111111111111";
@@ -34,16 +34,17 @@ sleep 1
 PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "provider.cjs"), `
-    if (${descendant}) {
+    if (${descendant} || ${inherit}) {
       require("node:child_process").spawn(process.execPath, ["-e", \`
         process.on("SIGTERM", () => {});
         setTimeout(() => process.exit(0), 20000);
         require("node:fs").writeFileSync("descendant.pid", String(process.pid));
-      \`], { stdio: "ignore" });
+      \`], { stdio: ${inherit} ? "inherit" : "ignore" });
     } else process.on("SIGTERM", () => {});
     setTimeout(() => process.exit(0), 20000);
     if (${full}) setInterval(() => process.stdout.write("event"), 100);
     require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+    if (${inherit}) process.exit(17);
   `);
   const options = { store: root, provider: "codex" as const, model: "test", label: "worker", worktree: root, prompt: "brief", reason: "test" };
   const reservation = createJob(options, { CODEX_THREAD_ID: parent });
@@ -61,8 +62,8 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
       };
       syncBuiltinESMExports();
     }
-    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100 });
-  `], { env, stdio: "ignore" });
+    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100, drainMs: 250 });
+  `], { env, stdio: "ignore", timeout: 15_000, killSignal: "SIGKILL" });
   const closed = once(wrapper, "close");
   const cleanup = async () => {
     wrapper.kill("SIGKILL");
@@ -84,6 +85,17 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
     throw error;
   }
 }
+
+it.skipIf(process.platform === "win32")("finishes with the provider code while a descendant holds the pipes", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ inherit: true });
+  try {
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(17), { timeout: 3000 });
+    process.kill(-pid, 0);
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 17, survivingDescendants: true });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("17\n");
+    expect(await runningJobs(env.PHREN_PATH, env)).toEqual([]);
+  } finally { await cleanup(); }
+}, 12_000);
 
 it.skipIf(process.platform === "win32")("keeps a surviving process group in the running count", async () => {
   const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ descendant: true });

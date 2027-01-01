@@ -13,8 +13,8 @@ function procStat(pid: number) {
   return { zombie: fields[0] === "Z", group: Number(fields[2]), start: fields[19] };
 }
 
-// Windows retains the creator PID after a parent exits. Query only the
-// command and its children, even when the command itself is already gone.
+// Windows retains the creator PID, so this finds immediate children after
+// command exit but misses grandchildren once the intermediate process exits.
 function windowsProcesses(pid: number) {
   const rows = output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
     `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} OR ParentProcessId=${pid}' | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }`], 3000);
@@ -109,6 +109,18 @@ export function groupRemaining(pid: number, includeLeader = false, start?: strin
   catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? true : undefined; }
 }
 
+/** Inherited pipes can keep the wrapper alive after the command exits. */
+export function boundOutputDrain(child: ChildProcess, ms = 10_000, onTimeout?: () => void) {
+  child.once("exit", () => {
+    const timer = setTimeout(() => {
+      onTimeout?.();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, ms);
+    child.once("close", () => clearTimeout(timer));
+  });
+}
+
 /** For a child spawned detached on POSIX. The leader can exit before its
  * descendants, even when they no longer have any of its pipes open. */
 export function superviseGroup(child: ChildProcess, graceMs: number, onGroup?: (pid: number) => void | (() => void)) {
@@ -132,10 +144,10 @@ export function superviseGroup(child: ChildProcess, graceMs: number, onGroup?: (
       deadline = Date.now() + graceMs;
       escalation = setTimeout(() => send("SIGKILL"), graceMs);
     },
-    async finished() {
+    async finished(waitForDescendants = true) {
       // Give descendants time to finish normally. Cancellation during this
       // window still gets its own grace period and escalation.
-      if (group && !escalation) {
+      if (waitForDescendants && group && !escalation) {
         const end = Date.now() + graceMs;
         for (; !escalation && Date.now() < end && groupRemaining(group);) await sleep(100);
       }

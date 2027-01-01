@@ -82,10 +82,11 @@ type QueueTicket = Ticket & ProcessIdentity & { pgid?: number; groupStart?: stri
 
 function heldByOwner(ticket: QueueTicket, file: string, isAlive: (pid: number) => boolean): boolean {
   if (!Number.isSafeInteger(ticket.pid) || ticket.pid <= 0) return false;
-  const live = isAlive(ticket.pid);
-  const owner = identity(live ? ticket.pid : process.pid);
+  const present = isAlive(ticket.pid);
+  const owner = identity(present ? ticket.pid : process.pid);
   if (ticket.boot && owner.boot && ticket.boot !== owner.boot) return false;
-  if (live && ticket.start && owner.start && ticket.start !== owner.start) return false;
+  // A reused wrapper PID leaves the original command group orphaned.
+  const live = present && !(ticket.start && owner.start && ticket.start !== owner.start);
   if (live && !ticket.groupOnly && ticket.start && owner.start && ticket.boot && owner.boot) return true;
 
   // A killed wrapper cannot record exit. Its last heartbeat bounds both

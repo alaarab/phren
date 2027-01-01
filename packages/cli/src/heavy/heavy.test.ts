@@ -510,7 +510,7 @@ it("keeps live idle slots but reclaims a dead holder before admitting a waiter",
   next.release();
 });
 
-it.each(["normal", "killed"])("keeps the computer slot through %s wrapper exit", async mode => {
+it.each(["normal", "killed", "inherited pipes"])("keeps the computer slot through %s wrapper exit", async mode => {
   const { take } = pool();
   const root = temp!.path, ready = path.join(root, "ready"), finish = path.join(root, "finish");
   const command = new URL("./command.ts", import.meta.url).href;
@@ -522,12 +522,12 @@ it.each(["normal", "killed"])("keeps the computer slot through %s wrapper exit",
     }, 25);
     fs.writeFileSync(${JSON.stringify(ready)}, "");
   `;
-  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: "ignore" });
-    if (${mode === "normal"}) descendant.unref();`;
+  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ${mode === "inherited pipes"} ? "inherit" : "ignore" });
+    if (${mode !== "killed"}) descendant.unref();`;
   const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { runHeavy } from ${JSON.stringify(command)};
     process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(leader)}]);
-  `], { env: { ...process.env, PHREN_SLOTS_DIR: root }, stdio: "ignore", timeout: 12_000 });
+  `], { env: { ...process.env, PHREN_SLOTS_DIR: root }, stdio: "ignore", timeout: mode === "inherited pipes" ? 17_000 : 12_000 });
   try {
     await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), { timeout: 5000 });
     if (mode === "killed") {
@@ -538,8 +538,8 @@ it.each(["normal", "killed"])("keeps the computer slot through %s wrapper exit",
       }, { timeout: 2000 });
     }
     await expect(take("next", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
-    if (mode === "normal") {
-      await vi.waitFor(() => expect(wrapper.exitCode).toBe(0), { timeout: 7500 });
+    if (mode !== "killed") {
+      await vi.waitFor(() => expect(wrapper.exitCode).toBe(0), { timeout: mode === "inherited pipes" ? 11500 : 7500 });
       await expect(take("after grace", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
     }
     fs.writeFileSync(finish, "");
@@ -549,15 +549,18 @@ it.each(["normal", "killed"])("keeps the computer slot through %s wrapper exit",
   }
 }, 18000);
 
-it.each(["boot", "start"])("rejects a live pid with a mismatched %s even with surviving children", async field => {
+it.each(["boot", "start"])("checks surviving work on wrapper %s mismatch", async field => {
   const held = await pool().take("reused");
   const file = path.join(temp!.path, "heavy", held.id + ".json");
   const row = JSON.parse(fs.readFileSync(file, "utf8"));
   expect(row[field]).toBeTruthy();
   fs.writeFileSync(file, JSON.stringify({ ...row, [field]: "different", pgid: 42 }));
   const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(true);
-  try { expect(poolStatus("heavy", temp!.path)).toEqual([]); }
-  finally { probe.mockRestore(); held.release(); }
+  try {
+    expect(poolStatus("heavy", temp!.path)).toHaveLength(field === "boot" ? 0 : 1);
+    probe.mockReturnValue(false);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+  } finally { probe.mockRestore(); held.release(); }
 });
 
 it.each(["released", "open pipes"])("expires a daemon in both pools ten minutes after exit (%s) and reports the release", async mode => {

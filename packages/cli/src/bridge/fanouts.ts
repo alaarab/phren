@@ -54,6 +54,7 @@ export const manifestSchema = z.object({
   finishedAt: timestamp.optional(),
   status: z.enum(["queued", "running", "completed", "failed", "cancelled"]),
   exitCode: z.number().int().min(0).max(255).optional(),
+  survivingDescendants: z.literal(true).optional(),
   reason: z.string().max(4000).optional(),
   resumes: sessionId.optional(),
   schedule: z.object({ id: z.string().regex(/^[a-f0-9]{8}$/), project: z.string().min(1).max(200) }).optional(),

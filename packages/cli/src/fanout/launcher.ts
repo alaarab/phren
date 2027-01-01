@@ -1,4 +1,4 @@
-import { superviseGroup } from "../process-group.js";
+import { boundOutputDrain, groupRemaining, superviseGroup } from "../process-group.js";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
@@ -114,7 +114,7 @@ function writeLiveness(job: string, round: string, computer: string | null, chil
 /** `terminationGraceMs` is how long a cancelled worker has after SIGTERM before SIGKILL; tests shorten it so they
  * never race the real five seconds. */
 export async function launch(options: JobOptions, reservation = createJob(options),
-  timing: { terminationGraceMs?: number } = {}): Promise<number> {
+  timing: { terminationGraceMs?: number; drainMs?: number } = {}): Promise<number> {
   const terminationGraceMs = timing.terminationGraceMs ?? TERMINATION_GRACE_MS;
   const { job, manifest } = reservation, adapter = adapters[options.provider];
   const posix = process.platform !== "win32";
@@ -180,8 +180,10 @@ export async function launch(options: JobOptions, reservation = createJob(option
       persist(() => fs.writeSync(err, `${error.message}\n`));
       spawnFailed = true;
     });
+    boundOutputDrain(child, timing.drainMs, () => { manifest.survivingDescendants = true; });
     child.once("close", code => {
-      void group.finished().then(() => {
+      void group.finished(false).then(() => {
+        if (!manifest.survivingDescendants && child.pid && groupRemaining(child.pid)) manifest.survivingDescendants = true;
         childClosed = true;
         resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
       });
