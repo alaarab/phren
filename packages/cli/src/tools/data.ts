@@ -75,13 +75,15 @@ export function register(server: McpServer, ctx: McpContext): void {
           if (!date || !source) continue;
           // Materialization adds this attribution to legacy bullets without a source.
           const attribution = buildSourceComment({ source: "human", actor });
-          const entries = fs.readFileSync(source, "utf8").split("\n").filter(line => {
-            if (!line.startsWith("- ")) return false;
-            const key = parseFindingId(line) ?? line.trim();
-            if (seen.has(key) || seen.has(`${key} ${attribution}`)) return false;
-            seen.add(key);
-            return true;
-          });
+          const entries: string[] = [];
+          for (const line of fs.readFileSync(source, "utf8").split("\n")) {
+            if (!line.startsWith("- ")) continue;
+            const attributed = /<!--\s*source:.*?-->/.test(line) ? line.trimEnd() : `${line.trimEnd()} ${attribution}`;
+            const id = parseFindingId(line);
+            if (seen.has(id ?? attributed)) continue;
+            if (id) seen.add(id);
+            entries.push(attributed);
+          }
           if (entries.length) raw = `${raw ?? `# ${project} findings`}\n\n## ${date}\n\n${entries.join("\n")}\n`;
         }
       }
@@ -160,7 +162,17 @@ export function register(server: McpServer, ctx: McpContext): void {
           });
         }
 
-        const stagingRoot = fs.mkdtempSync(path.join(path.dirname(fs.realpathSync(phrenPath)), `.phren-import-${projectName}-`));
+        const store = fs.realpathSync(phrenPath);
+        const parent = path.dirname(store);
+        const stage = (dir: string) => fs.mkdtempSync(path.join(dir, `.phren-import-${projectName}-`));
+        // Prefer private recovery outside the store when atomic renames are possible.
+        let stagingRoot: string;
+        try {
+          stagingRoot = stage(fs.statSync(parent).dev === fs.statSync(store).dev ? parent : store);
+        } catch (error) {
+          if (!["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+          stagingRoot = stage(store);
+        }
         const stagedProjectDir = path.join(stagingRoot, projectName);
         const backupDir = path.join(stagingRoot, "previous");
         const replaced = new Map<string, boolean>();
@@ -210,7 +222,7 @@ export function register(server: McpServer, ctx: McpContext): void {
         };
 
         try {
-          // The store's parent may itself be a Git checkout.
+          // Keep recovery out of Git even in stores without a managed ignore file.
           fs.writeFileSync(path.join(stagingRoot, ".gitignore"), "*\n");
           fs.mkdirSync(stagedProjectDir, { recursive: true });
 

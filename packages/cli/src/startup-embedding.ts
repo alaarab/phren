@@ -58,7 +58,8 @@ export async function backgroundEmbedMissingDocs(
       if (cache.get(docPath, model, input)) continue;
       if (cache.get(docPath, model)) cache.delete(docPath);
       const vec = await resolved.embedText(input);
-      if (vec) {
+      // The index queue may have installed a newer vector during the request.
+      if (vec && !cache.get(docPath, model)) {
         cache.set(docPath, model, vec, input);
         count++;
         if (count % 10 === 0) await cache.flush();

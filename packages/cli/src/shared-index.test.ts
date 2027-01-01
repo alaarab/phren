@@ -9,6 +9,7 @@ import { makeTempDir, writeFile, grantAdmin, resetTestPhrenPath } from "./test-h
 import { writeProjectTopics } from "./project-topics.js";
 import {
   buildIndex,
+  updateFileInIndex,
   flushEmbeddingQueue,
   buildSourceDocKey,
   queryRows,
@@ -45,6 +46,40 @@ it("replaces an embedding when the indexed text changes at the same path", async
     }
   } finally {
     vi.restoreAllMocks();
+  }
+});
+
+it("keeps the index queue's newer vector when startup finishes last", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { getEmbeddingCache } = await import("./shared/embedding-cache.js");
+  const model = await import("./shared/ollama.js");
+  const root = makePhren();
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  makeProject(root, "alpha", { "reference/guide.md": "Deploy" });
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    vi.spyOn(model, "getEmbeddingModel").mockReturnValue("fixture");
+    vi.spyOn(model, "embedText").mockResolvedValue([0, 1]);
+    const cache = getEmbeddingCache(root);
+    let queued: number[] | null = null;
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", sleep: async () => {},
+      embedText: async text => {
+        if (!text.includes("Deploy")) return null;
+        writeFile(file, "Accounting");
+        updateFileInIndex(db, file, root);
+        await flushEmbeddingQueue();
+        queued = cache.get(file, "fixture");
+        return [1, 0];
+      },
+    });
+    expect(queued).toEqual([0, 1]);
+    expect(cache.get(file, "fixture")).toEqual([0, 1]);
+  } finally {
+    vi.restoreAllMocks();
+    db.close();
   }
 });
 

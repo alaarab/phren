@@ -18,6 +18,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
+import { parseFindingId } from "./metadata.js";
 import { callLlm } from "./dedup.js";
 import { bootstrapPhrenDotEnv } from "../phren-dotenv.js";
 import { readProjectTopics, topicReferencePath } from "../project-topics.js";
@@ -308,7 +309,13 @@ export function splitTopicFile(filePath: string, maxBullets = TOPIC_SPLIT_AT): s
     for (; overlap > 0; overlap--) {
       if (archived.slice(-overlap).every((section, i) => section === batch[i])) break;
     }
-    if (overlap < batch.length) atomicWriteText(olderPath, prior + batch.slice(overlap).join("\n\n") + "\n");
+    if (overlap === batch.length) return;
+    const key = (line: string) => parseFindingId(line) ?? line.trim();
+    const existing = new Set(prior.split("\n").filter(line => line.startsWith("- ")).map(key));
+    if (moved.slice(overlap).some(section => section.some(line => line.startsWith("- ") && existing.has(key(line))))) {
+      throw new Error(`Overlapping findings in ${olderPath}. Reconcile the two files before retrying the split.`);
+    }
+    atomicWriteText(olderPath, prior + batch.slice(overlap).join("\n\n") + "\n");
   });
   atomicWriteText(filePath, [...head, ...keep.flat()].join("\n").trimEnd() + "\n");
   return olderPath;

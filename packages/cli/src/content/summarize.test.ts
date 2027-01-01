@@ -149,9 +149,9 @@ describe("topic writes under another writer's lock", () => {
   });
 });
 
-it.each([false, true])("retries a failed split without duplicating IDs (new section=%s)", append => {
+it.each(["unchanged", "append", "edit"])("protects findings after an interrupted split (%s)", retry => {
   const file = path.join(tmp(), "api.md");
-  const original = topicDoc([["2026-01-01", ["- Old <!-- fid:aaaaaaaa -->"]], ["2026-02-01", ["- New <!-- fid:bbbbbbbb -->"]]]);
+  const original = topicDoc([["2026-01-01", ["- Old <!-- fid:aaaaaaaa -->", "- Removed <!-- fid:dddddddd -->"]], ["2026-02-01", ["- New <!-- fid:bbbbbbbb -->"]]]);
   fs.writeFileSync(file, original);
   const write = paths.atomicWriteText;
   const spy = vi.spyOn(paths, "atomicWriteText").mockImplementation((target, content) => {
@@ -163,8 +163,19 @@ it.each([false, true])("retries a failed split without duplicating IDs (new sect
   } finally {
     spy.mockRestore();
   }
-  if (append) fs.appendFileSync(file, "\n## Archived 2026-03-01\n\n- Latest <!-- fid:cccccccc -->\n");
-  const before = fs.readFileSync(file, "utf8");
+  expect(fs.readFileSync(file, "utf8")).toBe(original);
+  if (retry === "edit") {
+    const archive = path.join(path.dirname(file), "api.older.md");
+    const edited = fs.readFileSync(archive, "utf8").replace("- Removed <!-- fid:dddddddd -->\n", "");
+    fs.writeFileSync(archive, edited);
+    expect(() => splitTopicFile(file, 1)).toThrow(/overlap/i);
+    expect(fs.readFileSync(archive, "utf8")).toBe(edited);
+    expect(fs.readFileSync(file, "utf8")).toBe(original);
+    return;
+  }
+  const extra = retry === "append" ? "\n## Archived 2026-03-01\n\n- Latest <!-- fid:cccccccc -->\n" : "";
+  if (extra) fs.appendFileSync(file, extra);
+  const before = original + extra;
   const older = splitTopicFile(file, 1)!;
   const combined = fs.readFileSync(older, "utf8") + fs.readFileSync(file, "utf8");
   expect(combined.match(/fid:\w+/g)).toEqual(before.match(/fid:\w+/g));

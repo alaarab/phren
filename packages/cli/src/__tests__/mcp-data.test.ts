@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "fs";
+import fsCjs from "fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
 import { appendTeamJournal, materializeTeamFindings } from "../finding/journal.js";
@@ -54,6 +56,35 @@ describe("mcp-data: export/import round-trip", () => {
     tmp.cleanup();
   });
 
+  it.each(["read-only", "another device"])("stages inside the store when its parent is %s", async reason => {
+    const store = path.join(tmp.path, "store");
+    fs.mkdirSync(store);
+    register(server as any, makeCtx(store));
+    const storePath = fs.realpathSync(store);
+    const stat = fsCjs.statSync;
+    const device = vi.spyOn(fsCjs, "statSync").mockImplementation(((file, options) => {
+      const result = stat(file, options);
+      if (reason === "another device" && file === storePath && result) result.dev++;
+      return result;
+    }) as typeof stat);
+    const create = fsCjs.mkdtempSync;
+    const spy = vi.spyOn(fsCjs, "mkdtempSync").mockImplementation(prefix => {
+      if (reason === "read-only" && path.dirname(String(prefix)) === fs.realpathSync(tmp.path)) throw Object.assign(new Error("read-only parent"), { code: "EROFS" });
+      return create(prefix);
+    });
+    syncBuiltinESMExports();
+    try {
+      const data = JSON.stringify({ project: "demo", summary: "saved" });
+      expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+      expect(fs.readFileSync(path.join(store, "demo", "summary.md"), "utf8")).toBe("saved");
+      expect(path.dirname(String(spy.mock.calls.at(-1)![0]))).toBe(fs.realpathSync(store));
+    } finally {
+      device.mockRestore();
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it.each([false, true])("keeps intervening writes when import fails (overwrite=%s)", async overwrite => {
     const store = path.join(tmp.path, "store");
     fs.mkdirSync(store);
@@ -92,11 +123,12 @@ describe("mcp-data: export/import round-trip", () => {
     const raw = fs.readFileSync(path.join(team, "demo", "journal", entry.data), "utf8");
     const stableId = raw.match(/fid:([a-f0-9]+)/)![1];
     fs.appendFileSync(path.join(team, "demo", "journal", entry.data), "- Keep old backups\n");
+    writeFile(path.join(team, "demo", "journal", entry.data.replace("-tester.md", "-zoe.md")), "- Keep old backups\n");
     if (materialized) expect(materializeTeamFindings(team, "demo").ok).toBe(true);
     register(server as any, makeCtx(tmp.path));
     const backup = parseResult(await server.call("export_project", { project: "team/demo" }));
     expect(backup.ok).toBe(true);
-    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }, { text: "Keep old backups" }];
+    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }, { text: "Keep old backups", actor: "tester" }, { text: "Keep old backups", actor: "zoe" }];
     expect(backup.data.learnings).toMatchObject(expected);
     const data = JSON.stringify({ ...backup.data, project: "restored" });
     expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
