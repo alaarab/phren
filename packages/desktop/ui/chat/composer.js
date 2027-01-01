@@ -1,3 +1,4 @@
+import { AgentQueuedMessages } from "/vendor/kit/index.js";
 import { el as node } from "../dom.js";
 import { agentLabel } from "../harness.js";
 // Phren desktop chat composer. Plain browser ES module, no framework.
@@ -373,11 +374,13 @@ export function createComposer({ computer, target, provider, branch, project, on
   function trackSubmission(id, job) {
     if (job.key !== conversation || pendings.has(id)) return;
     setPending(id, job.text || "[image]", "pending");
+    pendings.get(id).job = job;
+    renderPending();
     void deliver(id, job);
   }
 
-  function startSubmission(id, text, sending, fromQueue = false) {
-    const job = { key: conversation, text, sending, paths: null, refusals: 1, uncertain: 0 };
+  function startSubmission(id, text, sending, fromQueue = false, paths = null) {
+    const job = { key: conversation, text, sending, paths, refusals: 1, uncertain: 0 };
     job.request = postSubmission(id, job);
     if (fromQueue || sending.some(a => a.pastedText) || pasteBecomesAttachment(text)) {
       submissions.set(id, job);
@@ -403,8 +406,31 @@ export function createComposer({ computer, target, provider, branch, project, on
       const attempt = enqueueAttempt;
       if (attempt && items.some(item => item.id === attempt.id && item.state !== "cancelled")) consumeQueuedDraft(attempt);
     },
-    editDraft: (text) => { input.value = [text, input.value].filter(part => part.trim()).join("\n\n"); onInput(); input.focus(); },
+    attachmentsOf: (message) => {
+      const names = heldEntries([message]).flatMap(entry => attachmentNames(entry));
+      return names.length ? names : null;
+    },
+    onAgentAction: (action, messages) => {
+      for (const entry of heldEntries(messages)) {
+        if (action === "send-now") entry.released = true; // shown as a sent bubble until its own row lands
+        else { entry.hidden = true; submissions.delete(entry.id); } // taken back: its receipt must not restore a second draft
+      }
+      renderPending(); updateGhost(); emitAll();
+    },
+    editDraft: (text, messages = []) => {
+      const entries = heldEntries(messages).filter(entry => entry.job?.sending.length);
+      if (entries.length) {
+        // The agent's text names the uploaded copies; bring back the words and the originals instead.
+        text = messages.map(message => heldEntries([message])[0]?.job?.text ?? AgentQueuedMessages.shownText(message.text)).filter(part => part.trim()).join("\n\n");
+        attachments.push(...entries.flatMap(entry => entry.job.sending).filter(att => !attachments.includes(att)));
+        savePastes(); renderAttachments();
+      }
+      input.value = [text, input.value].filter(part => part.trim()).join("\n\n"); onInput(); input.focus();
+    },
   });
+  const heldEntries = (messages) => [...pendings.values()].filter(entry => entry.heldBy && messages.some(message => message.id === entry.heldBy));
+  const attachmentNames = (entry) => (entry.job?.sending ?? []).map(att => att.name || "picture");
+  function emitAll() { for (const [id, entry] of pendings) emit(id, entry.text, entry.state, entry.reason); }
   card.append(attachmentsEl, slashEl, heldQueue.el, pendingEl, ghostEl, recall.el, input, draftError, notice, footer);
   function followSent() {
     globalThis.window?.dispatchEvent(new CustomEvent("phren:chat-send", { detail: { computer, target } }));
@@ -459,10 +485,13 @@ export function createComposer({ computer, target, provider, branch, project, on
     pendingEl.replaceChildren();
     let shown = 0;
     for (const [id, entry] of pendings) {
-      if (entry.hidden || entry.state === "delivered") continue;
+      // A bubble shows one that is on its way, the agent's own row one that waits there.
+      if (entry.hidden || entry.heldBy || entry.released || entry.state === "pending" || entry.state === "delivered") continue;
       shown++;
       const row = node("div", "pc-pending-row");
       row.append(node("span", "pc-pending-msg", entry.text || "[image]"));
+      const files = attachmentNames(entry);
+      if (files.length) row.append(node("span", "pc-pending-files", `Attached: ${files.join(", ")}`));
       row.append(node("span", `pc-pending-state ${entry.state}`, pendingLabel(entry)));
       if (entry.retry) {
         const again = node("button", "pc-pending-retry", "Retry");
@@ -470,10 +499,13 @@ export function createComposer({ computer, target, provider, branch, project, on
         again.addEventListener("click", () => entry.retry && entry.retry());
         row.append(again);
       }
-      const remove = node("button", "pc-pending-x", "\u00d7");
-      remove.title = "Remove";
-      remove.addEventListener("click", () => { cancelPending(id); });
-      row.append(remove);
+      // Hiding takes nothing back: while it certainly still goes, a × would read as Cancel and invite a second send.
+      if (entry.state !== "queued") {
+        const remove = node("button", "pc-pending-x", "\u00d7");
+        remove.title = entry.state === "unknown" ? "Hide. It may still have been sent." : "Remove";
+        remove.addEventListener("click", () => { cancelPending(id); });
+        row.append(remove);
+      }
       pendingEl.append(row);
     }
     pendingEl.hidden = shown === 0;
@@ -488,11 +520,12 @@ export function createComposer({ computer, target, provider, branch, project, on
 
   function setPending(id, text, state, reason) {
     const entry = pendings.get(id) || {
-      text, submittedAt: new Date().toISOString(), submittedAfterLine: submissionCursor(),
+      id, text, submittedAt: new Date().toISOString(), submittedAfterLine: submissionCursor(),
     };
     entry.text = text;
     entry.state = state;
     entry.reason = reason;
+    if (deliveryIsFinal(state)) entry.heldBy = null; // its outcome shows, whatever the agent still lists
     pendings.set(id, entry);
     renderPending();
     updateGhost();
@@ -686,8 +719,10 @@ export function createComposer({ computer, target, provider, branch, project, on
   async function uploadAll(list) {
     const paths = [];
     for (const att of list) {
-      const res = await hookPost(computer, "/v1/upload", uploadBody(target, att.name, att.base64));
-      if (res && typeof res.path === "string") paths.push(res.path);
+      // A retry after a partial failure sends only what is still missing.
+      att.uploaded ??= (await hookPost(computer, "/v1/upload", uploadBody(target, att.name, att.base64)))?.path;
+      if (typeof att.uploaded !== "string") { att.uploaded = undefined; throw new Error(`${att.name || "The attachment"} was not uploaded.`); }
+      paths.push(att.uploaded);
     }
     return paths;
   }
@@ -712,11 +747,13 @@ export function createComposer({ computer, target, provider, branch, project, on
   async function submitDraft(afterTurn) {
     if (!hasDraft() || submitting || attachments.some(att => !att.base64)) return;
     if (afterTurn) { await enqueueDraft(); return; }
+    const earlier = await settleEnqueue();
+    if (earlier === false) return;
     followSent();
     if (popover) closePopover();
     const text = input.value;
     const sending = attachments.slice();
-    const id = crypto.randomUUID();
+    const id = earlier?.id ?? crypto.randomUUID();
     promptHistory.record(text);
     try { localStorage.setItem(historyStore, JSON.stringify(promptHistory.list)); } catch { /* storage unavailable */ }
     input.value = "";
@@ -725,7 +762,27 @@ export function createComposer({ computer, target, provider, branch, project, on
     slashEl.hidden = true;
     renderAttachments();
     grow(); saveDraft(); updateSlash(); updateFooter(); updateGhost(); recall.update();
-    await startSubmission(id, text, sending);
+    await startSubmission(id, text, sending, false, earlier?.paths ?? null);
+  }
+
+  /** This draft was queued before and no answer came: the Hook may hold it. Take that one back first, and
+   * keep its id, so the Hook refuses a late arrival. Null: nothing to settle; false: do not send now. */
+  async function settleEnqueue() {
+    const attempt = enqueueAttempt;
+    if (!attempt || attempt.text !== input.value || attempt.files !== attachments.map(a => a.id).join(",")) return null;
+    const forget = () => { if (enqueueAttempts.get(conversation) === attempt) enqueueAttempts.delete(conversation); enqueueAttempt = null; };
+    submitting = true; updateFooter();
+    try {
+      await heldQueue.release(attempt.id, "");
+    } catch (error) {
+      if (error.status !== 404) { // 404: it never arrived
+        if (error.text !== undefined) forget(); // let go; the person has been told, so sending again is their choice
+        notice.textContent = error.message;
+        return false;
+      }
+    } finally { submitting = false; updateFooter(); }
+    forget(); notice.textContent = "";
+    return attempt;
   }
 
   function consumeQueuedDraft(attempt) {
@@ -905,9 +962,28 @@ export function createComposer({ computer, target, provider, branch, project, on
     if (!matched || entry.state !== "delivered") emit(id, entry.text, "delivered");
   }
 
+  /** What a row and a submission are compared by: the words, without picture labels and the attachment footer. */
+  const words = (text) => AgentQueuedMessages.normalizedText(text === "[image]" ? "" : text);
+  const sameWords = (entry, message) => words(message.text) === words(entry.text) && (words(entry.text) !== "" || entry.text === "[image]");
+
+  /** Pair the agent's queued rows with this composer's submissions, one to one: by id, else by words in order. */
+  function pairHeld(messages) {
+    const free = new Set(messages.filter(message => message.role === "user" && message.isQueued));
+    const open = new Set([...pendings.values()].filter(entry => !deliveryIsFinal(entry.state) && entry.submittedAfterLine !== null));
+    for (const entry of pendings.values()) entry.heldBy = null;
+    const pair = (match) => {
+      for (const entry of open) for (const message of free) if (match(entry, message)) {
+        entry.heldBy = message.id;
+        open.delete(entry); free.delete(message);
+        break;
+      }
+    };
+    pair((entry, message) => message.deliveryId === entry.id);
+    pair((entry, message) => message.deliveryId === null && message.line > entry.submittedAfterLine && sameWords(entry, message));
+    renderPending();
+  }
+
   function reconcileTranscript(messages, acknowledgementID = (id) => id) {
-    heldQueue.reconcile(messages);
-    const normalize = (text) => text.replace(/\s+/gu, " ").trim();
     // Sends before the initial backlog wait for its end, never its old user rows.
     for (const entry of pendings.values()) {
       if (entry.submittedAfterLine === null) entry.submittedAfterLine = submissionCursor();
@@ -923,9 +999,11 @@ export function createComposer({ computer, target, provider, branch, project, on
         settledRows.add(message.id);
         continue;
       }
+      // A row that names its submission settles that one only, never another with the same words.
+      const own = message.deliveryId !== null;
       for (const [id, entry] of pendings) {
-        if (entry.state === "failed" || entry.submittedAfterLine === null) continue;
-        if (message.line > entry.submittedAfterLine && normalize(entry.text) && normalize(message.text) === normalize(entry.text)) {
+        if (own ? id !== message.deliveryId : entry.state === "failed" || entry.submittedAfterLine === null) continue;
+        if (own || (message.line > entry.submittedAfterLine && sameWords(entry, message))) {
           settledRows.add(rowID);
           settledRows.add(message.id);
           removePending(id, true);
@@ -933,6 +1011,8 @@ export function createComposer({ computer, target, provider, branch, project, on
         }
       }
     }
+    pairHeld(messages);
+    heldQueue.reconcile(messages);
   }
 
   async function stop() {
@@ -1334,6 +1414,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     pendingEchoes() {
       return [...pendings].filter(([, entry]) => !entry.hidden).map(([id, entry]) => ({
         id, text: entry.text, images: [], submittedAt: entry.submittedAt, deliveryState: entry.state,
+        waits: !entry.released && (entry.state === "queued" || !!entry.heldBy), // it is in the list above the input
       }));
     },
     onDelivery(fn) {

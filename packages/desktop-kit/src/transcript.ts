@@ -460,7 +460,7 @@ function makeMessage(fields: { id: string; line: number; role: ChatRole; title: 
   return {
     id: fields.id, line: fields.line, role: fields.role, title: fields.title, text: fields.text,
     imageBlocks: fields.imageBlocks ?? [], resultImages: fields.resultImages ?? [], uploadImages: fields.uploadImages ?? [],
-    toolCallID: fields.toolCallID ?? null, timestamp: null, wasQueued: false, isQueued: false, queueKey: null,
+    toolCallID: fields.toolCallID ?? null, timestamp: null, wasQueued: false, isQueued: false, queueKey: null, deliveryId: null,
     isScheduled: false, isToolError: false, isNarration: false, isHookContext: false,
     isToolResult: fields.role === "tool" && fields.title === "Tool result",
     isChange: fields.role === "tool" && fields.title === "Changes",
@@ -901,6 +901,8 @@ export function readTranscriptRows(source: ChatSource, rows: TranscriptRow[], op
       message.isToolError = p.isToolError;
       message.isNarration = p.isNarration;
       if (p.role === "user") {
+        const deliveryId = str(raw.phrenDeliveryId);
+        if (deliveryId !== undefined && deliveryId.length > 0 && deliveryId.length <= 200) message.deliveryId = deliveryId;
         const queueKey = str(raw.phrenQueueKey);
         if (queueKey !== undefined && validQueueKey(queueKey)) message.queueKey = queueKey;
       }

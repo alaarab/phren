@@ -103,11 +103,12 @@ export class TurnQueue {
       return structuredClone(item);
     });
   }
-  change(target: Target, id: string, text?: string): Promise<TurnQueueItem> {
+  change(target: Target, id: string, text?: string, was?: (state: TurnQueueItem["state"]) => void): Promise<TurnQueueItem> {
     return this.run(async () => {
       const item = this.find(target, id);
       // One the Hook lost track of (it stopped while sending) can be let go, so the prompts behind it go on; not edited.
       if (item.state !== "queued" && !(text === undefined && item.state === "unknown")) throw new BridgeError(409, "Only a queued prompt can be edited or cancelled.");
+      was?.(item.state);
       const candidate = { ...item, ...(text === undefined ? { state: "cancelled" as const } : { text }), updatedAt: new Date().toISOString() };
       await atomicInPrivateDir(this.file, { items: this.items.map(row => row === item ? candidate : row), boundaries: this.boundaries });
       Object.assign(item, candidate);
@@ -232,7 +233,12 @@ export async function turnQueueRoute(queue: TurnQueue, route: string, data: unkn
   const input = z.object({ target: targetSchema, id: itemId.optional(), text: textSchema.optional() }).strict().parse(data);
   if (route === "/v1/prompt/after-turn/list") return { items: queue.list(input.target) };
   if (!input.id) throw new BridgeError(400, "Name the queued prompt by id.");
-  if (route === "/v1/prompt/after-turn/cancel") return { item: await queue.change(input.target, input.id) };
+  if (route === "/v1/prompt/after-turn/cancel") {
+    // `from` tells a client that wants to send the words another way whether they may already have been typed.
+    let from: TurnQueueItem["state"] | undefined;
+    const item = await queue.change(input.target, input.id, undefined, state => { from = state; });
+    return { item, from };
+  }
   if (route !== "/v1/prompt/after-turn" && route !== "/v1/prompt/after-turn/edit") throw new BridgeError(404, "Unknown prompt queue route.");
   if (input.text === undefined) throw new BridgeError(400, "Supply the queued prompt text.");
   return { item: route.endsWith("/edit") ? await queue.change(input.target, input.id, input.text) : await queue.enqueue(input.target, input.id, input.text) };

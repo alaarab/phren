@@ -67,7 +67,7 @@ export function createFindBar({ pane, root, before, focusComposer, partial = () 
   let composing = false;
   let observer = null;
 
-  const usable = () => pane.isConnected && pane.getClientRects().length > 0;
+  const usable = () => pane.isConnected && root.getClientRects().length > 0; // a chat whose subagent is open is hidden; that one has its own
   const handle = { isUsable: usable, open: show, close: hide, get isOpen() { return !!bar; }, destroy };
 
   function observe() {
