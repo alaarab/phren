@@ -12,14 +12,14 @@ import { claudeHoldsText } from "./claude-composer.js";
 import { claudeInputMatches, claudeSubagentView } from "./claude-suggestion.js";
 import type { DialogAnswer, DialogQuestion } from "./claude-question-dialog.js";
 import { claudeQuestionLeft } from "./claude-question-lifecycle.js";
-import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
+import { gitBranchDiff, gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
 import { previewWorktreeRemoval, removeWorktree, type WorktreeRemovalLiveSession } from "./git-worktree-remove.js";
 import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation, requestFields } from "./git-publish.js";
 import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
-import { gitApply, gitFile, sessionChanges } from "./git-review.js";
+import { gitApply, gitFile, lastTurn, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
 import { agentNotReady, terminalKind, terminalProvider } from "./terminal.js";
 import { AppServerRpcError } from "./codex-app-server.js";
@@ -29,7 +29,7 @@ import { PERMISSION_MODE_VALUES, refuseAgentOrigin, type PermissionModeSwitcher 
 import { ownerRequest } from "./request-origin.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
-import { codexQueueReady, idleClaudeDialog, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
+import { codexQueueReady, idleClaudeDialog, paneTurnRecord, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, type StartingTarget, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
@@ -1094,6 +1094,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
+    else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);
     else if (url.pathname === "/v1/git/checkout") result = await gitCheckout(cwd, data);
     else if (url.pathname === "/v1/git/fetch") result = await gitFetch(cwd);
     else if (url.pathname === "/v1/git/pull") result = await gitPull(cwd);
@@ -1103,7 +1104,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // This conversation's own recorded edits, in the repository the route resolved.
       const root = await gitRoot(cwd);
       if (!root) throw new BridgeError(409, "This pane is not in a Git repository.", { code: "git-not-repository" });
-      result = sessionChanges(root, await agentHooks.changes.history(`${target.source}:${target.session}`));
+      const history = await agentHooks.changes.history(`${target.source}:${target.session}`);
+      if (data.lastTurn === true) {
+        const record = await paneTurnRecord(target.server, pane, target.session), rows = lastTurn(history, record?.prompt?.at);
+        result = { ...sessionChanges(root, rows ?? []), turnStartedAt: rows ? record!.prompt!.at : null };
+      } else result = sessionChanges(root, history);
     }
     else throw new BridgeError(404, "Unknown Phren Hook route.");
   }

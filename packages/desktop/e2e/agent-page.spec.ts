@@ -27,10 +27,10 @@ test("every tool of the agent stands under one of four tabs, and each tab comes 
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await open(page, "Fix login");
   await expect(tab(page, "Result")).toHaveClass(/selected/);
-  await expect(page.locator(".chg-seg")).toHaveText(["Uncommitted", "This agent", "PRs"]);
-  await page.locator(".chg-seg", { hasText: "This agent" }).click();
+  await expect(page.locator(".chg-seg")).toHaveText([/^Not committed/, "PRs"]);
+  await page.locator(".chg-seg", { hasText: "PRs" }).click();
   await tab(page, "History").click();
-  await expect(page.locator(".chg-seg")).toHaveText(["Commits", "Branches", "Workers"]);
+  await expect(page.locator(".chg-seg")).toHaveText(["Commits", "This agent", "Branches", "Workers"]);
   await tab(page, "Files").click();
   await page.locator(".bench-files-switch .segment", { hasText: "Search" }).click();
   await expect(page.locator(".bench-search")).toBeVisible();
@@ -39,7 +39,7 @@ test("every tool of the agent stands under one of four tabs, and each tab comes 
   await tab(page, "Files").click();
   await expect(page.locator(".bench-search")).toBeVisible();
   await tab(page, "Result").click();
-  await expect(page.locator(".chg-seg.sel")).toHaveText("This agent");
+  await expect(page.locator(".chg-seg.sel")).toHaveText("PRs");
   // The chat's menu leads there too, when the panel is closed.
   await page.locator('#side [aria-label="Close the panel"]').click();
   await page.locator(".chat-more").click();

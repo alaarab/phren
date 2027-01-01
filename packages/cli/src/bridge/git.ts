@@ -133,27 +133,52 @@ async function repository(cwd: string): Promise<string> {
   return root;
 }
 
-/** The branch's own work since it left its base, read against the working tree.
+/** The commit where the branch left its base; null with no base to compare with.
  * The remote's copy of the base counts: a local one is often behind. */
-async function baseChanges(root: string, remote: string, base: string | null, untracked: number): Promise<GitStatus["base"]> {
+async function forkPoint(root: string, remote: string, base: string | null): Promise<string | null> {
   if (!base) return null;
   const refs = new Set((await git(root, "for-each-ref", "--format=%(refname)", `refs/remotes/${remote}/${base}`, `refs/heads/${base}`)).split("\n"));
   const ref = [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`].find(name => refs.has(name));
   if (!ref) return null;
-  try {
-    const fork = (await git(root, "merge-base", "HEAD", ref)).trim();
-    const [commits, out] = await Promise.all([
-      git(root, "rev-list", "--count", `${fork}..HEAD`),
-      git(root, ...NO_DIFF, "--numstat", "-z", fork, "--"),
-    ]);
-    const counts = [...parseNumstat(out).values()];
-    return { branch: base, commits: Number(commits), additions: untracked + counts.reduce((total, file) => total + file.additions, 0),
-      deletions: counts.reduce((total, file) => total + file.deletions, 0) };
-  } catch (error) {
+  try { return (await git(root, "merge-base", "HEAD", ref)).trim(); }
+  catch (error) {
     // No commit yet, or no common history: there is nothing to compare with.
     if (error instanceof BridgeError && ["1", "128"].includes(String(error.details?.exitCode))) return null;
     throw error;
   }
+}
+
+/** The branch's own work since it left its base, read against the working tree. */
+async function baseChanges(root: string, remote: string, base: string | null, untracked: number): Promise<GitStatus["base"]> {
+  const fork = await forkPoint(root, remote, base);
+  if (!fork) return null;
+  const [commits, out] = await Promise.all([
+    git(root, "rev-list", "--count", `${fork}..HEAD`),
+    git(root, ...NO_DIFF, "--numstat", "-z", fork, "--"),
+  ]);
+  const counts = [...parseNumstat(out).values()];
+  return { branch: base!, commits: Number(commits), additions: untracked + counts.reduce((total, file) => total + file.additions, 0),
+    deletions: counts.reduce((total, file) => total + file.deletions, 0) };
+}
+
+/** Everything the branch changed since it left its base, committed or not, in
+ * the shape a commit has. A new file nobody staged is listed without a patch. */
+export function gitBranchDiff(cwd: string): Promise<Json> {
+  return withGitReadDeadline(async () => {
+    const root = await repository(cwd), status = await readGitStatus(root);
+    const remote = status.upstream?.split("/")[0] || "origin";
+    const fork = await forkPoint(root, remote, status.defaultBranch ?? null);
+    if (!fork) return { base: null, files: [], totalFiles: 0, additions: 0, deletions: 0, truncated: false };
+    const [names, counts] = await Promise.all([
+      git(root, ...NO_DIFF, "-M", "--name-status", "-z", fork, "--"), git(root, ...NO_DIFF, "-M", "--numstat", "-z", fork, "--"),
+    ]);
+    const changed = await rangeFiles(root, [fork], names, counts, "branch");
+    const fresh = status.files.filter(file => file.status === "?");
+    const files = [...changed.files, ...fresh.slice(0, Math.max(0, MAX_SHOW_FILES - changed.files.length)).map(file => ({ ...file, sections: [] }))];
+    return { base: { branch: status.defaultBranch, sha: fork }, branch: status.branch, ...changed, files, totalFiles: changed.totalFiles + fresh.length,
+      additions: changed.additions + fresh.reduce((total, file) => total + file.additions, 0),
+      truncated: changed.truncated || status.truncated || files.length < changed.totalFiles + fresh.length };
+  });
 }
 
 /** Working-tree status, one record per section: a file edited in both the index
@@ -715,6 +740,38 @@ async function emptyTree(root: string): Promise<string> {
 
 const MAX_SHOW_FILES = 300, MAX_SHOW_PATCH = 1_000_000, MAX_FILE_PATCH = 200_000;
 
+/** Each file between `range` (one commit: up to the working tree) with its counts and patch, within one budget. */
+async function rangeFiles(root: string, range: string[], names: string, counts: string, kind: "commit" | "branch") {
+  const stats = parseNumstat(counts);
+  const tokens = names.split("\0");
+  const files: Json[] = [];
+  let totalFiles = 0, truncated = false, remaining = MAX_SHOW_PATCH, additions = 0, deletions = 0;
+  for (let index = 0; index < tokens.length; index++) {
+    const code = tokens[index]; if (!code) continue;
+    const renamed = /^[RC]/.test(code);
+    const oldPath = renamed ? tokens[++index] : undefined, file = tokens[++index];
+    if (!file) break;
+    totalFiles++;
+    const count = stats.get(file) ?? { additions: 0, deletions: 0, binary: false, countsComplete: false };
+    additions += count.additions; deletions += count.deletions;
+    if (files.length >= MAX_SHOW_FILES) { truncated = true; continue; }
+    const status = statusLetter(code);
+    let section: Json;
+    if (remaining <= 0 || count.binary) {
+      section = { id: `${kind}:${file}`, kind, binary: count.binary, loadState: "loaded", patch: "", truncated: !count.binary };
+      truncated ||= !count.binary;
+    } else {
+      const patch = await git(root, ...NO_DIFF, "-M", ...range, "--", ...[file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`));
+      const limit = Math.min(MAX_FILE_PATCH, remaining), clipped = patch.length > limit;
+      section = { id: `${kind}:${file}`, kind, binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped };
+      remaining -= Math.min(patch.length, limit); truncated ||= clipped;
+    }
+    files.push({ path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
+      binary: count.binary, countsComplete: count.countsComplete, sections: [section] });
+  }
+  return { files, totalFiles, additions, deletions, truncated };
+}
+
 /** One commit as the phone's commit screen shows it: message, author and
  * committer, parents and refs, and every file it changed against its first
  * parent (what GitHub shows for a merge) with counts and a bounded patch in
@@ -741,33 +798,7 @@ async function readGitShow(cwd: string, sha: unknown): Promise<Json> {
     git(root, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", ...range),
     git(root, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--numstat", ...range),
   ]);
-  const stats = parseNumstat(counts);
-  const tokens = names.split("\0");
-  const files: Json[] = [];
-  let totalFiles = 0, truncated = false, remaining = MAX_SHOW_PATCH, additions = 0, deletions = 0;
-  for (let index = 0; index < tokens.length; index++) {
-    const code = tokens[index]; if (!code) continue;
-    const renamed = /^[RC]/.test(code);
-    const oldPath = renamed ? tokens[++index] : undefined, file = tokens[++index];
-    if (!file) break;
-    totalFiles++;
-    const count = stats.get(file) ?? { additions: 0, deletions: 0, binary: false, countsComplete: false };
-    additions += count.additions; deletions += count.deletions;
-    if (files.length >= MAX_SHOW_FILES) { truncated = true; continue; }
-    const status = statusLetter(code);
-    let section: Json;
-    if (remaining <= 0 || count.binary) {
-      section = { id: `commit:${file}`, kind: "commit", binary: count.binary, loadState: "loaded", patch: "", truncated: !count.binary };
-      truncated ||= !count.binary;
-    } else {
-      const patch = await git(root, ...NO_DIFF, "-M", ...range, "--", ...[file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`));
-      const limit = Math.min(MAX_FILE_PATCH, remaining), clipped = patch.length > limit;
-      section = { id: `commit:${file}`, kind: "commit", binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped };
-      remaining -= Math.min(patch.length, limit); truncated ||= clipped;
-    }
-    files.push({ path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
-      binary: count.binary, countsComplete: count.countsComplete, sections: [section] });
-  }
+  const { files, totalFiles, additions, deletions, truncated } = await rangeFiles(root, range, names, counts, "commit");
   return { sha: full, short, subject, body: newline < 0 ? "" : body.slice(newline + 1).replace(/^\n+/, ""), author, authorEmail, date,
     committer, committed, parents, refs: refEntries(spec ?? "", await remotes(root)), files, totalFiles, additions, deletions, truncated };
 }

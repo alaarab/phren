@@ -265,18 +265,32 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       } : null,
     }),
     "POST /v1/git/worktrees": () => ok({ worktrees: [] }),
-    "POST /v1/git/session-changes": () => ok({
-      root: "/Users/you/phren", calls: 3, totalFiles: 2, others: 0, additions: 6, deletions: 2,
+    "POST /v1/git/branch-diff": () => ok({
+      base: { branch: "main", sha: SHA[1] }, branch, totalFiles: 3, additions: 10, deletions: 4, truncated: false,
       files: [
-        { path: APP, status: "M", added: 3, removed: 2, redacted: false, binary: false, edits: [
-          { toolUseId: "toolu_1", status: "M", added: 2, removed: 1, patch: HEADER + HUNK_ONE },
-          { toolUseId: "toolu_3", status: "M", added: 1, removed: 1, patch: HEADER + HUNK_TWO },
-        ] },
-        { path: README, status: "A", added: 3, removed: 0, redacted: false, binary: false, edits: [
-          { toolUseId: "toolu_2", status: "A", added: 3, removed: 0, patch: `diff --git a/${README} b/${README}\nnew file mode 100644\n--- /dev/null\n+++ b/${README}\n@@ -0,0 +1,3 @@\n+# phren\n+\n+Notes.\n` },
-        ] },
+        { path: APP, status: "M", additions: 3, deletions: 2, binary: false, countsComplete: true, sections: [{ id: `branch:${APP}`, kind: "branch", loadState: "loaded", patch: HEADER + HUNK_ONE + HUNK_TWO }] },
+        commitFiles[SHA[0]].files[0],
+        { path: README, status: "?", additions: 3, deletions: 0, binary: false, countsComplete: true, sections: [] },
       ],
     }),
+    "POST /v1/git/session-changes": (_req, body) => {
+      const all = {
+        root: "/Users/you/phren", calls: 3, totalFiles: 2, others: 0, additions: 6, deletions: 2,
+        files: [
+          { path: APP, status: "M", added: 3, removed: 2, redacted: false, binary: false, edits: [
+            { toolUseId: "toolu_1", status: "M", added: 2, removed: 1, patch: HEADER + HUNK_ONE },
+            { toolUseId: "toolu_3", status: "M", added: 1, removed: 1, patch: HEADER + HUNK_TWO },
+          ] },
+          { path: README, status: "A", added: 3, removed: 0, redacted: false, binary: false, edits: [
+            { toolUseId: "toolu_2", status: "A", added: 3, removed: 0, patch: `diff --git a/${README} b/${README}\nnew file mode 100644\n--- /dev/null\n+++ b/${README}\n@@ -0,0 +1,3 @@\n+# phren\n+\n+Notes.\n` },
+          ] },
+        ],
+      };
+      if (!((body ?? {}) as { lastTurn?: boolean }).lastTurn) return ok(all);
+      // The last turn holds the later edit of one file alone.
+      const [app] = all.files;
+      return ok({ ...all, turnStartedAt: ago(0), calls: 1, totalFiles: 1, additions: 1, deletions: 1, files: [{ ...app, added: 1, removed: 1, edits: app.edits.slice(1) }] });
+    },
   };
   return { routes, staged: () => stagedHunks, branch: () => branch, calls };
 }
