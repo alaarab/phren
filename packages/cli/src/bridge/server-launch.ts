@@ -270,14 +270,11 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
     try {
       for (;;) {
         await Promise.race([starting, new Promise(resolve => setTimeout(resolve, 250))]);
-        // A shell read begun before start completed can still describe the
-        // old shell, even if start has resolved by the time the snapshot arrives.
-        const settledBeforeRead = !!result;
         const processes = await terminal.processes?.(server, pane).catch(() => undefined);
         const state = await terminal.snapshot(server);
         const current = objects(state.panes).find(row => row.pane_id === pane);
         const shell = processes?.shellPid;
-        const atShell = processes !== undefined && shell !== undefined && processes.foregroundPids.length > 0 && processes.foregroundPids.every(pid => pid === shell);
+        const atShell = processes !== undefined && shell !== undefined && processes.foregroundPids.every(pid => pid === shell);
         if (processes && !atShell && current?.agent === "codex") ran = true;
         if (atShell) {
           const screen = await screenText();
@@ -285,7 +282,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
           if (ran || exitMessage) {
             // A screen or process observation cannot cancel a pending start.
             // Wait for it, then observe again: it might still launch Codex.
-            if (!settledBeforeRead) { await starting; continue; }
+            if (!result) { await starting; continue; }
             if (attempt === 0) break;
             const last = screen.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
             throw new BridgeError(409, `Codex exited at start: ${last || "process returned to its shell"}`);
