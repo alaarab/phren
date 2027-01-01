@@ -375,10 +375,20 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
 
   await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
   await (await gitMenu(page, "open")).click();
+  const form = page.locator(".chg-sheet");
+  await form.locator('[data-key="title"]').fill("Read the parser's own words");
+  await form.locator('[data-key="body"]').fill("Two lines.");
+  await form.locator('[data-key="base"]').fill("release/1");
+  await page.route("**/v1/git/pr", route => route.fulfill({ json: { ok: false, reason: "failed", message: "release/1 is not on GitHub." } }), { times: 1 });
+  await page.getByRole("button", { name: "Open as draft", exact: true }).click();
+  // Refused: the reason stands in the form and nothing typed is lost.
+  await expect(form.getByRole("alert")).toContainText("release/1 is not on GitHub.");
+  await expect(form.locator('[data-key="title"]')).toHaveValue("Read the parser's own words");
   await page.getByRole("button", { name: "Open as draft", exact: true }).click();
   await expect(page.locator(".chg-notice")).toContainText("Pull request opened");
   expect(git.calls.find((c) => c.route === "pr")?.body).toMatchObject({
-    draft: true, expectedRepository: "/Users/you/phren", head: "agent/parser",
+    draft: true, expectedRepository: "/Users/you/phren", expectedBranch: "agent/parser",
+    title: "Read the parser's own words", body: "Two lines.", base: "release/1",
   });
 });
 

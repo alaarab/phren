@@ -124,6 +124,8 @@ describe("GitLab and gitboy providers", () => {
       expect(await gitPullRequest(repo, true)).toMatchObject({ ok: true, url: mr.web_url, number: 12, draft: true });
       expect(host.seen.find(s => s.method === "POST")?.body).toEqual({ source_branch: "feature", target_branch: "main",
         title: "Draft: Cache the stats run", description: "One run serves every key.", remove_source_branch: true });
+      await gitPullRequest(repo, true, {}, { title: "Typed", body: "My words", base: "release/1" });
+      expect(host.seen.filter(s => s.method === "POST").at(-1)?.body).toMatchObject({ target_branch: "release/1", title: "Draft: Typed", description: "My words" });
       exists = true;
       expect(await gitPullRequest(repo, false)).toMatchObject({ ok: true, url: mr.web_url, existing: true });
     });
@@ -230,6 +232,8 @@ describe("GitLab and gitboy providers", () => {
       open = [{ ...pull, index: 5, head_branch: "other" }];
       await gitPullRequest(repo, true);
       expect(host.seen.filter(s => s.method === "POST").at(-1)?.body).toEqual({ head_branch: "feature", base_branch: "main", title: "Draft: Cache the stats run", body: "One run serves every key." });
+      await gitPullRequest(repo, false, {}, { title: "Typed", base: "release/1" });
+      expect(host.seen.filter(s => s.method === "POST").at(-1)?.body).toEqual({ head_branch: "feature", base_branch: "release/1", title: "Typed", body: "One run serves every key." });
       open = [pull];
       expect(await gitPullRequest(repo, false)).toMatchObject({ ok: true, number: 7, existing: true });
 

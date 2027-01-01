@@ -39,6 +39,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- Title, body and base typed in the form for a new pull or merge request are used. They were dropped without a word. When the host refuses, the form stays open with the reason and your text. An older Hook is not asked for them.
 - The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
 - Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
 - A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
