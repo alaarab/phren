@@ -1,28 +1,17 @@
 import { randomUUID } from "node:crypto";
+import type { Grant } from "./git-host-auth.js";
+import { oauthPost as post, tokens, unavailable, type Tokens } from "./git-oauth.js";
 import { BridgeError } from "./protocol.js";
 
 interface Device {
   code: string;
-  approved?: string;
+  approved?: Tokens;
   client: string;
   expires: number;
   next: number;
   interval: number;
 }
 const pending = new Map<string, Device>();
-const unavailable = () => new BridgeError(502, "GitLab sign-in is unavailable.");
-
-async function post(endpoint: string, fields: Record<string, string>) {
-  try {
-    const response = await fetch("https://gitlab.com/oauth/" + endpoint, {
-      method: "POST", body: new URLSearchParams(fields), redirect: "manual", signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok && response.status !== 400 && response.status !== 401 && response.status !== 403) throw unavailable();
-    const value = await response.json();
-    if (!value || (!response.ok && !value.error)) throw unavailable();
-    return value;
-  } catch { throw unavailable(); }
-}
 
 export async function startDevice() {
   const client = process.env.PHREN_GITLAB_CLIENT_ID?.trim();
@@ -39,7 +28,7 @@ export async function startDevice() {
   return { id, userCode: data.user_code, url: data.verification_uri, expires, interval };
 }
 
-export async function pollDevice(id: string, save: (token: string) => Promise<unknown>) {
+export async function pollDevice(id: string, save: (token: string, grant?: Grant) => Promise<unknown>) {
   const device = pending.get(id);
   if (!device || Date.now() >= device.expires) { pending.delete(id); return { state: "expired" }; }
   if (Date.now() < device.next) return { state: "pending", interval: device.interval };
@@ -55,11 +44,12 @@ export async function pollDevice(id: string, save: (token: string) => Promise<un
         pending.delete(id);
         return { state: data.error === "access_denied" ? "refused" : "expired" };
       }
-      if (data.error || typeof data.access_token !== "string" || !data.access_token) throw unavailable();
-      device.approved = data.access_token as string;
+      device.approved = data.error ? undefined : tokens(data);
+      if (!device.approved) throw unavailable();
     }
     try {
-      const account = await save(device.approved);
+      const { token, refresh, expires } = device.approved;
+      const account = await save(token, refresh && expires ? { id, client: device.client, refresh, expires } : undefined);
       pending.delete(id);
       return { state: "connected", account };
     } catch (error) {

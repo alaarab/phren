@@ -14,6 +14,7 @@ import { speechKeyFile, speechKeyStatus, writeSpeechKey } from "./speech-key.js"
 import { address } from "./git-discovery.js";
 import { gitHostsFile, listHostTokens, writeHostToken } from "./git-host-auth.js";
 import { gitCredentialCommand } from "./git-credential.js";
+import { tokenDestination } from "./git-host-http.js";
 import { hostInfo, PROVIDERS } from "./git-hosts.js";
 import { clearSpeechModel, clearSpeechVoice, DEFAULT_SPEECH_MODEL, FALLBACK_SPEECH_MODEL, resolveSpeechModel, resolveSpeechRegion, resolveSpeechVoice, SPEECH_REGIONS, speechModelId, speechRegion, speechVoiceFile, voiceId, writeSpeechModel, writeSpeechRegion, writeSpeechVoice } from "./speech-voice.js";
 import { AccountUsageReader, captureClaudeUsage, type AccountUsage } from "./usage.js";
@@ -155,7 +156,8 @@ export async function runBridge(args: string[], version: string): Promise<number
         const token = (await readSecret(`${kind === "gitlab" ? "GitLab" : "gitboy"} token for ${domain}: `)).trim();
         if (!token) throw new Error("No token given.");
         const host = hostInfo(kind, { domain: address(domain), webUrl: null, remote: null, source: "none" });
-        const identity = await PROVIDERS[kind].whoami!(process.cwd(), host, token, `https://${host.domain}/api/${kind === "gitlab" ? "v4" : "v1"}`);
+        const { api } = await tokenDestination(process.cwd(), host);
+        const identity = await PROVIDERS[kind].whoami!(process.cwd(), host, token, api!);
         const user = identity.user;
         const agent = identity.agent ?? identity.agent_token;
         await writeHostToken(domain, kind, token, user || undefined, undefined, !!agent);

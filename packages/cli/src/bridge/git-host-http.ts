@@ -53,7 +53,8 @@ export async function tokenDestination(root: string, host: { kind: string | null
 }
 
 export function hostRedactor(token?: string) {
-  const keys = Object.entries(process.env).filter(([key]) => /(?:_TOKEN|_PASSWORD|_SECRET|_KEY)$/i.test(key)).map(([, value]) => value);
+  // A short value is no key, and would be found inside commit ids and words.
+  const keys = Object.entries(process.env).filter(([key, value]) => /(?:_TOKEN|_PASSWORD|_SECRET|_KEY)$/i.test(key) && (value?.length ?? 0) >= 8).map(([, value]) => value);
   const secrets = [...new Set([token, ...keys].filter((value): value is string => !!value))].sort((a, b) => b.length - a.length);
   return (text: string) => {
     for (const secret of secrets) text = text.replaceAll(secret, "[redacted]");

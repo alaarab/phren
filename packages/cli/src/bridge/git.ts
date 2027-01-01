@@ -505,7 +505,7 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
         throw new CredentialsChanged();
       }
       const list = provider ? await listWithAccount(root, host, () => provider.list(root, branch, host))
-        : { ...unknownHost(host), ask: discovery?.ask ?? false };
+        : { ...unknownHost(host), ask: discovery?.ask ?? false, ...(discovery?.suggested ? { suggested: discovery.suggested } : {}) };
       // A sign-in or token change during the lookup: never cache what the old credentials returned.
       if (await credentialIdentity(host, true) !== credential) {
         pullsCache.invalidate(candidate => candidate === key);

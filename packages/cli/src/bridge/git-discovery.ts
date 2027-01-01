@@ -48,20 +48,27 @@ export async function hostChoice(domain: string): Promise<Choice | undefined> {
   return undefined;
 }
 
+// What each address said it is, so one address is called once while the Hook runs.
+const looked = new Map<string, HostKind | null>();
+
 /** Only probe when the owner opens requests. Never on a Git status read.
- * A login redirect, a generic Server header and a domain prefix prove nothing. */
-export async function discoverHost(domain: string) {
+ * A login redirect, a generic Server header and a domain prefix prove nothing,
+ * and a server's own word is a suggestion: the person says what it is. */
+export async function discoverHost(domain: string): Promise<{ kind: HostKind | null; ask: boolean; suggested?: HostKind }> {
   const saved = await hostChoice(domain);
   if (saved) return { kind: saved === "later" ? null : saved, ask: false };
-  if (asked.has(choiceFile(domain))) return { kind: null, ask: false };
+  const key = choiceFile(domain);
+  const answer = () => ({ kind: null, ask: !asked.has(key), ...(looked.get(key) ? { suggested: looked.get(key)! } : {}) });
+  if (asked.has(key) || looked.has(key)) return answer();
   const url = "https://" + address(domain) + "/";
   try {
     const res = await fetch(url, { method: "HEAD", redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(2500) });
     if (res.ok) {
       const kind = res.headers.has("x-github-enterprise-version") ? "github"
         : res.headers.has("x-gitlab-meta") ? "gitlab" : res.headers.has("x-gitboy-version") ? "gitboy" : null;
-      if (kind) { await chooseHost(domain, kind); return { kind, ask: false }; }
+      if (looked.size >= 1024) looked.delete(looked.keys().next().value!);
+      looked.set(key, kind);
     }
   } catch { /* Git still works without a web host. */ }
-  return { kind: null, ask: true };
+  return answer();
 }
