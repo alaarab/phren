@@ -556,3 +556,25 @@ test("a same-side refresh cannot stage a patch before the matching file is displ
   expect(git.calls.some(c => c.route === "apply")).toBe(false);
   expect(git.staged()).toBe(0);
 });
+
+for (const older of [false, true]) test(`Changes asks again after refreshing ${older ? "an unknown head" : "a changed head"}`, async ({ page }) => {
+  let next = false;
+  await page.route("**/v1/git/pulls", async (route) => {
+    const response = await route.fetch({ timeout: 10_000 });
+    const json = await response.json();
+    json.current.headSha = older ? undefined : (next ? "b" : "a").repeat(40);
+    json.current.title = next ? "Refreshed" : "Original";
+    await route.fulfill({ response, json });
+  });
+  await openSession(page);
+  const pulls = page.locator('.chg-seg[data-view="pulls"]');
+  await pulls.click();
+  await expect(page.locator(".chg-req")).toContainText("Original");
+  await page.locator(".chg-merge .merge").click();
+  await expect(page.locator(".chg-merge-ask")).toBeVisible();
+  next = true;
+  await page.locator('.chg-seg[data-view="changes"]').click();
+  await pulls.click();
+  await expect(page.locator(".chg-req")).toContainText("Refreshed");
+  await expect(page.locator(".chg-merge-ask")).toHaveCount(0);
+});

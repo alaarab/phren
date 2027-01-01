@@ -23,3 +23,8 @@ describe("mergeDecision", () => {
     expect(mergeDecision(arm, null)).toEqual({ stop: "the branch no longer has it open" });
   });
 });
+
+it("never carries a merge across a read without a head", () => {
+  expect(mergeDecision(arm, pull({ headSha: undefined }))).toHaveProperty("stop");
+  expect(mergeDecision({ number: 42 }, pull())).toHaveProperty("stop");
+});

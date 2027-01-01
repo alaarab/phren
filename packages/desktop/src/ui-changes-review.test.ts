@@ -95,3 +95,9 @@ it('shows destructive losses and the phone refusal for an open session', () => {
     '/repo/w','The branch fix stays','Uncommitted and untracked files are deleted with the checkout.','a.ts','1 untracked file','1 unpushed commit in a submodule is lost.','vendor · 1 unpushed commit','1 session is open in this checkout.','Agent · 1','Close the open sessions before removing this checkout.','The checkout folder is deleted. Its branch stays in the repository.',
   ]);
 });
+
+it("resolves Windows worktrees on the same drive, including relative paths", () => {
+  const rows = [{ id: "main", path: "D:/shop" }, { id: "worker", path: "worktrees/pay" }];
+  const session = { computer: "A", child: { cwd: "d:\\shop\\worktrees\\pay\\src" } };
+  expect([...openWorktreeSessions(rows, [session], "A", "D:\\shop")]).toEqual([["worker", session]]);
+});
