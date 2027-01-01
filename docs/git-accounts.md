@@ -8,12 +8,15 @@ Look for `gitAccounts: 1` in capabilities. Without it, use the original pulls an
 
 | Suffix | Body | Example reply |
 | --- | --- | --- |
-| list | `{}` | `{"gitlabDevice":false,"accounts":[{"id":"a1","domain":"gitlab.example","address":"gitlab.example","kind":"gitlab","user":"sam","source":"saved","state":"connected"}]}` |
-| add | `{"domain":"gitboy.test","kind":"gitboy","token":"<from password field>"}` | `{"account":{"id":"a2","domain":"gitboy.test","address":"gitboy.test","kind":"gitboy","user":"lee","source":"saved","state":"connected"}}` |
+| list | `{}` | `{"gitlabDevice":false,"phone":true,"accounts":[{"id":"a1","domain":"gitlab.example","address":"gitlab.example","kind":"gitlab","user":"sam","source":"saved","state":"connected"}]}` |
+| add | `{"domain":"gitboy.test","kind":"gitboy","token":"<from password field>"}` | `{"ok":true,"account":{"id":"a2","domain":"gitboy.test","address":"gitboy.test","kind":"gitboy","user":"lee","source":"saved","state":"connected"}}` |
 | check | `{"id":"a1"}` | `{"account":{"id":"a1","domain":"gitlab.example","address":"gitlab.example","kind":"gitlab","user":"sam","source":"saved","state":"sign-in-again"}}` |
 | remove | `{"id":"a2"}` | `{"ok":true}` |
 | host | `{"domain":"code.example","shown":true}` | `{"ok":true,"domain":"code.example","shown":true}` |
 | host | `{"domain":"code.example","kind":"later"}` | `{"ok":true,"domain":"code.example","kind":"later"}` |
+| phone | `{}` | `{"phone":true}` |
+| cancel | `{"press":"<uuid>"}` | `{"ok":true,"cancelled":true}` |
+| forget | `{"domain":"gitboy.test"}` | `{"ok":true}` |
 | device | `{}` | `{"id":"flow","url":"https://gitlab.com/oauth/device","userCode":"ABCD1234","expires":1800000000000,"interval":5}` |
 | poll | `{"id":"flow"}` | `{"state":"pending","interval":10}` |
 
@@ -24,6 +27,14 @@ When `PHREN_GITLAB_CLIENT_ID` names Phren's own public GitLab application, list 
 GitLab's access tokens from this flow last two hours. The Hook keeps the refresh token beside the access token and renews both shortly before they run out, on the next use. The account keeps its ID. When GitLab refuses the renewal the state is `sign-in-again`.
 
 glab is asked only about hosts named in its own configuration, and gets no token from the Hook's environment. `GITLAB_TOKEN` and `GL_TOKEN` belong to gitlab.com or the host in `GITLAB_HOST`. `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` belong to the host in `GH_HOST`. An account added by address uses the API address in `phren.<domain>.api` when the owner set one.
+
+## The phone's yes
+
+A desktop or a terminal cannot prove who pressed, so `add`, `remove`, `forget`, a finished `poll` and both `host-token` routes wait for the paired phone. The Hook writes the card from what it is about to do: the host, its kind and the account's name, never the key. Send `press`, a fresh UUID for each press. The answer is `{"ok":false,"reason":"confirm","confirm":{"title":"Add the GitLab account @sam for gitlab.example"}}` while the phone is asked and `working` once it said yes. A poll says it with `"state":"confirm"`. Send the same body with the same `press` again until another answer comes: it never makes a second card, and the result is kept five minutes for it. Two minutes without an answer end it.
+
+Other reasons are `denied`, `timeout`, `cancelled` (after `cancel` with the press), `changed` (something differs from the card, or another change of the same account took its place) and `no-phone`. Each comes with a `message`, and nothing was done. After the yes the key is checked with the host again. `phone` tells whether a phone is paired, so a page can switch its button off and say what to do. A request that carries the phone's own signature (`X-Phren-Owner-Proof`) needs no card.
+
+`phren bridge git-host set` and `remove` ask the paired phone through the Hook in the same way. Without a paired phone they work on that computer alone and say that no phone confirmed it.
 
 ## Requests
 
@@ -36,26 +47,13 @@ The private file `<bridge>/git-hosts.json` keeps the first compatible saved entr
 For legacy GitLab and gitboy logins without a recorded origin, the owner's global `phren.<domain>.api` sets the destination, otherwise the original HTTPS domain does. A port on a checkout URL alone cannot move a legacy credential. Explicitly pinned credentials require the exact saved origin. Reconnect those after changing the API address. Only a credential refusal or denied repository access permits trying the next login. A timeout, rate limit or server failure leaves the repository selection alone.
 
 
-### Posting feedback
+### Reviews
 
-Use `POST /v1/git/pr/feedback` with the existing pane target and the fields below.
-
-```json
-{
-  "expectedRepository": "/work/app",
-  "expectedRemote": "gitlab.example/team/app",
-  "expectedAccount": "a1",
-  "expectedHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "number": 7,
-  "action": "approve"
-}
-```
-
-The response is `{"ok":true,"number":7,"action":"approve"}`. Use `comment` with a body for a thread comment, `approve` with a head for approval or `requestChanges` with both. Only offer actions enabled in the table. The requestComment flag covers thread comments. The comment flag covers issue comments. GitLab approvals depend on the server edition and project rules. The Hook exposes gitboy issue comments and leaves request feedback out until a compatible endpoint is verified.
+Comments on lines, approval and a request for changes go out as one review through `/v1/projects/:project/git/review`, after the phone's yes. See the [API reference](api-reference.md).
 
 ### Compatibility examples
 
 - `POST /v1/git/pr` with the existing target, expectedRepository, expectedAccount and draft can return `{"ok":true,"url":"https://gitlab.example/team/app/-/merge_requests/7","number":7,"draft":false}` plus host and branch.
-- `POST /v1/git/pr/merge` with the same guards as feedback and a method can return `{"ok":true,"number":7,"method":"squash","state":"MERGED"}` plus host.
+- `POST /v1/git/pr/merge` with the same guards and a method can return `{"ok":true,"number":7,"method":"squash","state":"MERGED"}` plus host.
 - `POST /v1/issues/comment` with repo, number, body and expectedAccount can return `{"ok":true,"url":"https://gitlab.example/team/app/-/issues/7#note_5"}`. Existing owner proof rules still apply to issue writes.
 - `POST /v1/git/host-token` and `POST /v1/projects/:project/git/host-token` keep the same response, for example `{"ok":true,"domain":"gitlab.example","kind":"gitlab","user":"sam"}` plus host. Send expectedHost from apiHost, expectedRepository and token. For disconnect send an empty token and the displayed expectedAccount. The page can use the new accounts routes without having a pane or checkout.

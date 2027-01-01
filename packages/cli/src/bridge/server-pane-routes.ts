@@ -1,4 +1,3 @@
-import { gitFeedback } from "./git-feedback.js";
 import type { Asker } from "./git-account-change.js";
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
@@ -538,7 +537,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // discarding or force-removing work directly, past the agents' permission modes.
   // Keep the checkpoint list owner-only as well.
   const gitWrite = isGitWriteRoute(url.pathname);
-  if ((url.pathname === "/v1/git/host-token" || url.pathname === "/v1/git/pr/feedback") && (headers["x-phren-origin"] !== undefined || data.origin !== undefined)) throw new BridgeError(403, "Only the owner can perform this Git action.");
+  if (url.pathname === "/v1/git/host-token" && (headers["x-phren-origin"] !== undefined || data.origin !== undefined)) throw new BridgeError(403, "Only the owner can perform this Git action.");
   if (gitWrite) requireGitWrite(url.pathname, data.expectedRepository, headers, ctx.gitWrites);
   if (headers["x-phren-origin"] === "peer" && checkpointAction(url.pathname) === "list")
     throw new BridgeError(403, "Another computer can't read checkpoints here.");
@@ -1103,7 +1102,6 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       const asked = z.object({ number: z.number().int().positive(), on: z.boolean(), expectedRemote: z.string().min(1).max(1024) }).parse({ number: data.number, on: data.on, expectedRemote: data.expectedRemote });
       result = { ok: true, watch: await ctx.pullWatches.set(cwd, target, pane.terminal_id, { number: asked.number, on: asked.on, remote: asked.expectedRemote }) };
     }
-    else if (url.pathname === "/v1/git/pr/feedback") result = await gitFeedback(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data, asker);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
     else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);

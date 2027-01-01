@@ -8,7 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
-- **Accounts.** Sign in to GitHub, GitLab and gitboy in **Settings › Accounts**, or where you work. Git shows which account opens or merges a request, and asks again when it changes. Phren asks once what an unknown server is.
+- **Accounts.** Sign in to GitHub, GitLab and gitboy in **Settings › Accounts**, or where you work. Git shows which account opens or merges a request, and asks again when it changes. Phren asks once what an unknown server is. Your paired phone says yes before an account is added or removed.
 - **Review a pull request with comments on its lines** from the project’s Pull requests tab, and send them as one review: Comment, Approve or Ask for changes. Drafts wait on that computer until you send them, also after a restart. If the branch moved, you look at the new commit first. If sending stops halfway, **Send the rest** sends only what is missing. Your phone confirms every review before it goes out, so a paired phone is needed to send one.
 
 ## [0.3.0] - 2027-01-01

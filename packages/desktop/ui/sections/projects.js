@@ -1,4 +1,4 @@
-import { connectProjectHost } from "../project-host-token.js";
+import { saveProjectToken } from "../project-host-token.js";
 import { needsLogin, signIn } from "../git-signin.js";
 import { words } from "../git-words.js";
 import { capitalize } from "../git-review.js";
@@ -237,7 +237,7 @@ export function mountProjects(root) {
     login.dataset.key = key;
     const here = () => state.visible && at.here() && login.dataset.key === key && store.can(at.computer, "gitAccounts");
     login.replaceChildren(signIn({ computer: at.computer, suggested: data.suggested, project: at.project, repository: data.repository, here,
-      host: { ...host, saveToken: value => connectProjectHost(at.computer, at.project, host, data.directory, value) },
+      host: { ...host, saveToken: (value, press) => saveProjectToken(at.computer, at.project, host, data.directory, value, press) },
       cancel() { project.forge.dismissed = true; render(); },
       done() {
         project.forge = null;

@@ -177,28 +177,22 @@ it("disconnects and reconnects one gh login locally, without changing gh", async
   expect(await readFile(path.join(dir, "hosts.yml"), "utf8")).toBe(config);
 });
 
-it("pins comments and approvals to the reviewed account", async () => {
+it("writes as the reviewed account, and not at all once it is gone", async () => {
   const { execFileSync } = await import("node:child_process");
-  const { gitFeedback } = await import("./git-feedback.js");
+  const { detectHost } = await import("./git-hosts.js");
+  const { withWriteAccount } = await import("./git-selection.js");
+  const { currentAccount } = await import("./git-host-auth.js");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, timeout: 5000 });
   vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
   git("init", "-q", "-b", "topic");
   git("remote", "add", "origin", "https://gitlab.example/team/app.git");
-  const writes: string[][] = [];
-  vi.stubGlobal("fetch", async (url, init) => {
-    const token = new Headers(init.headers).get("private-token")!;
-    if (url.endsWith("/user")) return Response.json({ username: token.split("-")[1] });
-    writes.push([url.split("/").at(-1), token]);
-    return Response.json({});
-  });
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => Response.json({ username: new Headers(init.headers).get("private-token")!.split("-")[1] }));
   await accountRoute("add", { domain, kind, token: "secret-one" }, owner);
   const { account } = await accountRoute("add", { domain, kind, token: "secret-two" }, owner);
-  const data = { number: 7, expectedRemote: "gitlab.example/team/app", expectedAccount: account.id, expectedHeadSha: "a".repeat(40) };
-  await gitFeedback(dir, { ...data, action: "comment", body: "Nice" });
-  await gitFeedback(dir, { ...data, action: "approve" });
-  await accountRoute("remove", { id: account.id }, owner);
-  await expect(gitFeedback(dir, { ...data, action: "approve" })).rejects.toMatchObject({ status: 409 });
-  expect(writes).toEqual([["notes", "secret-two"], ["approve", "secret-two"]]);
+  const write = async () => withWriteAccount(dir, await detectHost(dir, "topic"), (account as { id: string }).id, async () => currentAccount.getStore()?.token);
+  expect(await write()).toBe("secret-two");
+  await accountRoute("remove", { id: (account as { id: string }).id }, owner);
+  await expect(write()).rejects.toMatchObject({ status: 409 });
 });
 
 it("posts form data to a fake GitLab, keeps the device code on the Hook and uses Bearer on success", async () => {

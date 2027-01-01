@@ -11,6 +11,47 @@ export const accounts = (computer, action, body = {}) => hookPost(computer, "/v1
 export const computers = () => (store.merged?.computers ?? [])
   .filter(c => c.state === "online" && store.can(c.computer, "gitAccounts")).map(c => c.computer);
 
+/**
+ * A change the paired phone says yes to. `call` gets one press, which is asked
+ * about again until there is an answer, so nothing is asked or done twice.
+ * `show` gets `{ title, cancel }` while the phone is asked and null once it
+ * said yes. When `live` ends, nobody asks any more; the phone still can answer.
+ */
+export async function withPhone(computer, call, show = () => {}, live = () => true) {
+  const press = crypto.randomUUID();
+  const cancel = () => accounts(computer, "cancel", { press }).catch(() => { /* the phone's two minutes end it */ });
+  let lost = 0, begun = false, shown;
+  for (;;) {
+    let answer;
+    try { answer = await call(press); lost = 0; }
+    catch (error) {
+      if (!begun || error?.status || ++lost > 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      continue;
+    }
+    if (answer?.reason !== "confirm" && answer?.reason !== "working") return answer;
+    begun = true;
+    // Drawn once per step, so that Cancel stays under the pointer.
+    const title = answer.reason === "confirm" ? answer.confirm?.title || "" : null;
+    if (title !== shown) { shown = title; show(title === null ? null : { title, cancel }); }
+    await new Promise(resolve => setTimeout(resolve, 250));
+    if (!live()) return null;
+  }
+}
+
+/** Instead of the form while the phone is asked. */
+export function phoneBox(asking, nothing = "Nothing is saved until you say yes there.") {
+  const box = el("div", "git-ask");
+  box.setAttribute("role", "status");
+  if (!asking) { box.append(el("strong", "", "Your phone said yes. One moment…")); return box; }
+  const stop = control("Cancel", () => { stop.disabled = true; void asking.cancel(); });
+  box.append(el("strong", "", "Confirm on your phone"), ...(asking.title ? [el("div", "", asking.title)] : []),
+    el("div", "git-caption", "Open Phren on your phone. " + nothing), stop);
+  return box;
+}
+export const PAIR_FIRST = "Pair a phone with this computer in the Phren app first: your phone says yes to each change of an account.";
+const pairFirst = where => where === "this computer" ? PAIR_FIRST : PAIR_FIRST.replace("this computer", where);
+
 // A login from the computer's environment may have no local username.
 export async function verifiedLogin(computer, id) {
   const result = await accounts(computer, "check", { id }).catch(() => null);
@@ -52,6 +93,14 @@ export function signIn({ computer, host, suggested, project, repository, done, c
   const say = text => { status.textContent = text; };
   const target = { domain, kind };
   let busy = false;
+  /** One change the phone says yes to. The form comes back when it did not go through. */
+  const ask = call => {
+    const form = [...body.childNodes];
+    const show = asking => { say(""); body.replaceChildren(phoneBox(asking)); };
+    return withPhone(computer, call, show, live).finally(() => {
+      if (live() && body.querySelector(".git-ask")) body.replaceChildren(...form);
+    });
+  };
   async function submit(run) {
     if (busy || !live()) return;
     busy = true;
@@ -60,6 +109,8 @@ export function signIn({ computer, host, suggested, project, repository, done, c
       const result = await run();
       if (!live()) return;
       if (result?.ok || result?.account?.state === "connected") done();
+      else if (result?.reason === "cancelled") say("");
+      else if (["denied", "timeout", "changed", "no-phone"].includes(result?.reason) && result.message) say(result.message);
       else say("Couldn’t sign in. Check the account and try again.");
     } catch {
       if (live()) say("Couldn’t sign in. Check the address and try again.");
@@ -89,8 +140,12 @@ export function signIn({ computer, host, suggested, project, repository, done, c
     }
     const nameOf = k => k === "github" ? "GitHub Enterprise" : words({ kind: k }).name;
     const kinds = ["github", "gitlab", "gitboy"];
-    if (kinds.includes(suggested)) card.insertBefore(el("div", "git-caption", `The server itself says it is ${nameOf(suggested)}.`), body);
+    // What the server says it is comes first. Only a press decides.
+    const likely = kinds.includes(suggested);
+    if (likely) kinds.sort((a, b) => (b === suggested) - (a === suggested));
+    if (likely) card.insertBefore(el("div", "git-likely", `It looks like ${nameOf(suggested)}.`), body);
     for (const k of kinds) body.append(control(nameOf(k), () => choose(k), k));
+    if (likely) body.firstChild.classList.add("first");
     card.append(control("Not now", () => choose("later")));
     return card;
   }
@@ -103,7 +158,7 @@ export function signIn({ computer, host, suggested, project, repository, done, c
     name.value = user || "";
     const login = () => {
       const username = name.value.trim().replace(/^@/, "");
-      return accounts(computer, "add", { ...target, ...(username ? { user: username } : {}) });
+      return ask(press => accounts(computer, "add", { ...target, press, ...(username ? { user: username } : {}) }));
     };
     const check = () => submit(login);
     body.append(el("div", "", "Run gh auth login on " + where + ". Then return here. If you have several accounts, enter your username."), name, control("Check sign-in", check));
@@ -136,12 +191,21 @@ export function signIn({ computer, host, suggested, project, repository, done, c
       submit(() => {
         const value = field.value.trim();
         field.value = "";
-        if (host.apiHost && host.apiHost !== domain) return host.saveToken(value);
-        return accounts(computer, "add", { ...target, token: value });
+        return ask(press => host.apiHost && host.apiHost !== domain ? host.saveToken(value, press) : accounts(computer, "add", { ...target, token: value, press }));
       });
     };
+    const go = control("Sign in", send);
     field.addEventListener("keydown", e => { if (e.key === "Enter") send(); });
-    body.replaceChildren(link, field, control("Sign in", send));
+    body.replaceChildren(link, field, go);
+    needPhone(go, field);
+  }
+  /** No phone, no sign-in: the button is off and says what to do. */
+  function needPhone(...parts) {
+    accounts(computer, "phone").then(result => {
+      if (!live() || result?.phone !== false) return;
+      for (const part of parts) part.disabled = true;
+      say(pairFirst(where));
+    }).catch(() => { /* the Hook says it on the press */ });
   }
 
   async function begin() {
@@ -157,16 +221,19 @@ export function signIn({ computer, host, suggested, project, repository, done, c
     for (let count = 0; count < 900 && live() && Date.now() < flow.expires; count++) {
       await new Promise(resolve => setTimeout(resolve, Math.min(flow.expires - Date.now(), Math.max(1, interval) * 1000)));
       if (!live() || Date.now() >= flow.expires) break;
-      const result = await accounts(computer, "poll", { id: flow.id });
+      const result = await ask(press => accounts(computer, "poll", { id: flow.id, press }));
+      if (!result) return;
       if (result.state !== "pending") return result;
       interval = result.interval ?? interval;
     }
   }
   function offer(enabled) {
     if (!enabled) { token(); return; }
-    body.replaceChildren(control("Continue with GitLab ↗", () => submit(async () => {
+    const go = control("Continue with GitLab ↗", () => submit(async () => {
       try { return await begin(); } finally { if (live()) offer(true); }
-    })));
+    }));
+    body.replaceChildren(go);
+    needPhone(go);
   }
   if (kind === "gitlab" && domain === "gitlab.com" && (!host.apiHost || host.apiHost === domain) && device === undefined) {
     accounts(computer, "list").then(result => { if (live()) offer(result.gitlabDevice); }).catch(() => { if (live()) token(); });

@@ -1,4 +1,4 @@
-import { accounts, computers, control, signIn } from "../../git-signin.js";
+import { accounts, computers, control, PAIR_FIRST, phoneBox, signIn, withPhone } from "../../git-signin.js";
 import { words } from "../../git-words.js";
 import { hostMark } from "../../changes/util.js";
 import { store } from "../../shell/store.js";
@@ -65,15 +65,22 @@ export function buildAccounts(page) {
       if (version !== mine || !computers().includes(place.computer)) return;
       editor.replaceChildren(status);
       try {
-        await accounts(place.computer, action, { id: account.id });
-        if (mine === version) refresh();
+        const result = action === "check" ? await accounts(place.computer, action, { id: account.id })
+          : await withPhone(place.computer, press => accounts(place.computer, action, { id: account.id, press }),
+            asking => { if (mine === version) editor.replaceChildren(phoneBox(asking, "The account stays until you say yes there.")); }, () => mine === version);
+        if (mine !== version || !result) return;
+        if (action === "check" || result.ok || result.reason === "cancelled") { refresh(); return; }
+        status.textContent = result.message || "Nothing was done.";
+        editor.replaceChildren(status, control("Back", refresh));
       } catch { status.textContent = "Couldn’t update " + who + ". Try again."; }
     }
     const cancel = control("Cancel", refresh);
     editor.replaceChildren(status, control("Check again", () => change("check")));
     if (account.state === "sign-in-again") editor.append(control("Sign in again", () => login(place, account)));
-    editor.append(control("Disconnect", () => editor.replaceChildren(
-      control("Disconnect " + who + " on " + place.computer + "?", () => change("remove")), cancel)), cancel);
+    const off = control("Disconnect", () => editor.replaceChildren(
+      control("Disconnect " + who + " on " + place.computer + "?", () => change("remove")), cancel));
+    off.disabled = place.phone === false;
+    editor.append(off, ...(off.disabled ? [el("div", "git-caption", many ? PAIR_FIRST.replace("this computer", place.computer) : PAIR_FIRST)] : []), cancel);
   }
 
   function choose() {

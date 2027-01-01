@@ -19,7 +19,7 @@ import { hostTokenError, tokenDestinationText } from "./project-host-token.js";
 import { branchProblem, capitalize, checksSummary, checksWord, durationText, fixItPrompt, groupRuns, hostTerms, localForRemote, mergeAvailability, mergeMethods, pipelineSegments, pullStanding, syncAction, tokenPage, trackingText } from "./git-review.js";
 import { announceGitChange } from "./diff-doc.js";
 import { openLaunchSheet } from "./shell/launch.js";
-import { needsLogin, signIn, verifiedLogin } from "./git-signin.js";
+import { needsLogin, signIn, verifiedLogin, withPhone } from "./git-signin.js";
 import { armMerge, disarmMerge, isArmed, onArmedChange } from "./shell/merge-when-green.js";
 import { createStaging } from "./changes/stage.js";
 import { branchPull, cardChecks, cardCounts, commitFiles, commitMoves, commitPicks, nextStep, stagedMatches, statusStamp } from "./changes/git-card.js";
@@ -1705,8 +1705,8 @@ export function openChanges(el, ctx) {
       if (key !== dismissed) {
         if (login?.key !== key) {
           const here = () => visible && state.view === "pulls" && login?.key === key;
-          const host = { ...res.host, saveToken: token => hookPost(computer, "/v1/git/host-token",
-            scopeBody({ token, expectedHost: res.host.apiHost, expectedRepository: res.repository })) };
+          const host = { ...res.host, saveToken: (token, press) => hookPost(computer, "/v1/git/host-token",
+            scopeBody({ token, press, expectedHost: res.host.apiHost, expectedRepository: res.repository })) };
           login = { key, card: signIn({ computer, host, suggested: res.suggested, project: projectOf(ctx.child), repository: res.repository, here,
             cancel() { dismissed = key; login = null; render(); },
             done() { login = null; state.pulls = null; render(); refresh(true); },
@@ -1798,7 +1798,7 @@ export function openChanges(el, ctx) {
     input.oninput = () => { c.token = input.value; c.error = ""; };
     input.onkeydown = (e) => { if (e.key === "Enter") doConnect(c.token, host, c.repository); };
     twoBody.appendChild(input);
-    const connect = button(state.busy === "connect" ? "Checking…" : "Connect", "chg-btn commit", () => doConnect(c.token, host, c.repository));
+    const connect = button(state.busy === "ask" ? "Confirm on your phone…" : state.busy === "connect" ? "Checking…" : "Connect", "chg-btn commit", () => doConnect(c.token, host, c.repository));
     connect.disabled = !c.repository || !!state.busy;
     twoBody.appendChild(connect);
     steps.appendChild(two);
@@ -1812,7 +1812,8 @@ export function openChanges(el, ctx) {
     if (state.busy || !repository) return;
     state.busy = "connect"; render();
     try {
-      const res = await hookPost(computer, "/v1/git/host-token", scopeBody({ ...(expectedAccount ? { expectedAccount } : {}), token: String(token || "").trim(), expectedRepository: repository, expectedHost: host.apiHost ?? host.domain }));
+      const res = await withPhone(computer, press => hookPost(computer, "/v1/git/host-token", scopeBody({ press, ...(expectedAccount ? { expectedAccount } : {}), token: String(token || "").trim(), expectedRepository: repository, expectedHost: host.apiHost ?? host.domain })),
+        asking => { state.busy = asking ? "ask" : "connect"; render(); });
       if (res && res.ok) {
         state.connect = null;
         toast(res.disconnected ? `Disconnected ${res.domain}` : `Connected${res.user ? ` as @${res.user}` : ""}`);

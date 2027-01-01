@@ -2562,7 +2562,7 @@ host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_R
 | `POST /v1/git/pr/watch` | `target`, `number`, `on`, `expectedRepository`, `expectedRemote` | `{ok: true, watch}`. Switches Watch on or off for one open request, for the agent in `target`. Capability `pullWatch`. A request of another repository than `expectedRemote` is refused. |
 | `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository`, `expectedHost`, `expectedAccount?` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook’s private `git-hosts.json` or `git-hosts.json.accounts` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; github.com answers `reason: "unsupported"` (it uses `gh auth login`). GitHub Enterprise can use a personal token. |
 
-For capability `gitAccounts: 1`, see [Git accounts](git-accounts.md) for the owner-only `/v1/git/accounts/*` routes, `POST /v1/git/pr/feedback`, unknown domains and how to pin writes with `expectedAccount`.
+For capability `gitAccounts: 1`, see [Git accounts](git-accounts.md) for the owner-only `/v1/git/accounts/*` routes, the phone's yes to a change, unknown domains and how to pin writes with `expectedAccount`.
 
 With the `pullWatch` capability, `/v1/git/pulls` answers `watch` for the current request: `{on, wakes,
 limit, stopped?, last?, mine?, error?}`. `limit` is 3; `stopped` is `limit`, `merged`, `closed` or `gone`
@@ -2607,7 +2607,7 @@ said. A second press joins the first. A request that carries the phone's own sig
 card. `GET
 /v1/projects/:project/git` answers `reviews: {<number>: <comments waiting>}`, 1 for a draft without comments.
 
-`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` connects a host from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
+`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` connects a host from a shell, reading the token from stdin. With a paired phone both ask it first ([Git accounts](git-accounts.md)). A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 
 `phren bridge git-credential` is the git credential helper for a keyed dispatch's worktree. It answers `get` only, for `protocol=https` and a host with a stored gitboy agent token (`agent: true` and a `gba_` prefix), with `username=x-token` and `password=<token>`; `store` and `erase` do nothing. The token never appears in argv, the remote URL or a log.
 

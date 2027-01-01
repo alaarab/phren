@@ -14,6 +14,7 @@ const shot = async (page: Page, name: string) => {
 };
 const domains = { github: "github.com", gitlab: "gitlab.com", gitboy: "gitboy.test" };
 type Kind = keyof typeof domains;
+const phone = { paired: true, say: "yes", presses: [] as string[] };
 async function start(page: Page, kinds: Kind[], mode = "") {
   const names = ["tide-notes", "drift-log", "boy-guide"].slice(0, kinds.length);
   const at = new Date().toISOString();
@@ -28,6 +29,16 @@ async function start(page: Page, kinds: Kind[], mode = "") {
   const accounts = [...kinds, kinds[0]].map((kind, i) => ({ kind, domain: domains[kind], address: domains[kind], id: "a" + i, user: ["sam", "lee", "river", "north"][i], state: i === 3 ? "sign-in-again" : "connected", source: "saved" }));
   const writes: unknown[] = [];
   let later = false, unknown = mode === "unknown", ask = unknown, connected = !unknown && !/device|token/.test(mode), active = 0;
+  // What the phone says: "" while it is asked. Kept yes, so that only its own tests wait.
+  Object.assign(phone, { paired: true, say: "yes", presses: [] });
+  const answer = (body: unknown, done: object, title: string) => {
+    phone.presses.push((body as { press: string }).press);
+    if (!phone.say) return { json: { ok: false, reason: "confirm", confirm: { title } } };
+    if (phone.say !== "yes") return { json: { ok: false, reason: phone.say, message: "You said no on your phone. Nothing was done." } };
+    const { press: _, ...rest } = body as { press: string };
+    writes.push(rest); connected = true;
+    return { json: done };
+  };
   const byProject = new Map<string, () => { json: object }>();
   const routes: Record<string, FakeHookHandler> = {
     ...createFakeGit({ host: "github" }).routes,
@@ -38,9 +49,12 @@ async function start(page: Page, kinds: Kind[], mode = "") {
       url: "https://" + domains[kind] + "/team/" + names[i] + "/issues/" + (17 + i), updatedAt: at, state: "open",
     })) } }),
     "POST /v1/git/accounts/check": () => ({ json: { account: accounts[0] } }),
-    "POST /v1/git/accounts/list": () => ({ json: { accounts, gitlabDevice: mode === "device" } }),
+    "POST /v1/git/accounts/list": () => ({ json: { accounts, gitlabDevice: mode === "device", phone: phone.paired } }),
     "POST /v1/git/accounts/host": (_, body) => { writes.push(body); ask = false; if ((body as { shown?: boolean }).shown) return { json: { ok: true } }; later = (body as {kind:string}).kind === "later"; unknown = false; return { json: { ok: true } }; },
-    "POST /v1/git/accounts/add": (_, body) => { writes.push(body); connected = true; return { json: { account: accounts[0] } }; },
+    "POST /v1/git/accounts/phone": () => ({ json: { phone: phone.paired } }),
+    "POST /v1/git/accounts/cancel": () => { phone.say = "cancelled"; return { json: { ok: true, cancelled: true } }; },
+    "POST /v1/git/accounts/remove": (_, body) => answer(body, { ok: true }, "Remove the GitHub account @sam for github.com"),
+    "POST /v1/git/accounts/add": (_, body) => answer(body, { ok: true, account: accounts[0] }, "Add the GitLab account @sam for gitlab.example"),
     "POST /v1/git/accounts/device": () => ({ json: { url: "https://gitlab.com/oauth/device", id: "flow", userCode: "ABC123", expires: Date.now() + 60000, interval: 1 } }),
     "POST /v1/git/accounts/poll": () => { connected = true; return { json: { state: "connected", account: accounts[0] } }; },
     "POST /v1/git/pr/merge": (_, body) => { writes.push(body); active = 1; return { status: 409, json: { code: "git-account-changed" } }; },
@@ -100,7 +114,7 @@ test("unknown server then inline token sign-in resumes", async ({ page }) => {
   const card = page.locator(".git-signin:visible");
   await expect(card).toContainText("gitlab.example");
   await expect(card).toContainText("on this computer.");
-  await expect(card).toContainText("The server itself says it is GitLab.");
+  await expect(card).toContainText("It looks like GitLab.");
   await expect(page.locator('.segment[data-tab="pulls"]')).toHaveText("Requests");
   await expect.poll(() => writes).toEqual([{ domain: "gitlab.example", shown: true }]);
   // The next read no longer asks. The open question stays until it is answered.
@@ -218,4 +232,74 @@ test("the Git card offers the sign-in and leads to it", async ({ page }) => {
   await page.locator(".sb-row").first().click();
   await page.getByRole("button", { name: "Sign in to GitLab", exact: true }).click();
   await expect(page.locator(".chg .git-signin h2")).toHaveText("Sign in to GitLab");
+});
+
+test("an account is added only after the phone said yes, and a no can be tried again", async ({ page }) => {
+  const writes = await start(page, ["gitlab"], "unknown");
+  await project(page);
+  const card = page.locator(".git-signin:visible");
+  // What the server says it is comes first.
+  await expect(card.locator(".git-options .git-control")).toHaveText(["GitLab", "GitHub Enterprise", "gitboy"]);
+  await card.getByRole("button", { name: "GitLab" }).click();
+  phone.say = "";
+  await card.getByLabel("Token").fill("test-value");
+  await card.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(card.locator(".git-ask")).toContainText("Confirm on your phone");
+  await expect(card.locator(".git-ask")).toContainText("Add the GitLab account @sam for gitlab.example");
+  await expect(card).not.toContainText("test-value");
+  await shot(page, "phone-waits");
+  phone.say = "denied";
+  await expect(card.getByRole("status").last()).toContainText("You said no on your phone.");
+  await expect(card.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  await shot(page, "phone-no");
+  expect(new Set(phone.presses).size).toBe(1);
+  expect(writes.filter(w => (w as { token?: string }).token)).toEqual([]);
+  // Cancel takes the question back and says nothing more.
+  phone.say = "";
+  await card.getByLabel("Token").fill("test-value");
+  await card.getByRole("button", { name: "Sign in", exact: true }).click();
+  await card.locator(".git-ask").getByRole("button", { name: "Cancel" }).click();
+  await expect(card.getByLabel("Token")).toBeVisible();
+  await expect(card).not.toContainText("You said no");
+  phone.say = "yes";
+  await card.getByLabel("Token").fill("test-value");
+  await card.getByLabel("Token").press("Enter");
+  await expect(page.locator(".trains-pr-number").first()).toHaveText("!74");
+  expect(writes.at(-1)).toEqual({ domain: "gitlab.example", kind: "gitlab", token: "test-value" });
+});
+
+test("Settings removes an account after the phone's yes, and not without a phone", async ({ page }) => {
+  const writes = await start(page, ["github", "gitlab"]);
+  const open = async () => {
+    await page.locator('.section-pill[data-section="settings"]').click();
+    await page.locator('.settings-tab[data-page="accounts"]').click();
+    await page.locator(".account-row").first().click();
+  };
+  phone.say = "";
+  await open();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.getByRole("button", { name: /^Disconnect @sam on/ }).click();
+  const ask = page.locator(".settings-page-accounts .git-ask");
+  await expect(ask).toContainText("Remove the GitHub account @sam for github.com");
+  await expect(ask).toContainText("The account stays until you say yes there.");
+  await shot(page, "phone-remove");
+  phone.say = "yes";
+  await expect(ask).toHaveCount(0);
+  expect(writes).toEqual([{ id: "a0" }]);
+  phone.paired = false;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await open();
+  await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toBeDisabled();
+  await expect(page.locator(".settings-page-accounts")).toContainText("Pair a phone with");
+  await shot(page, "no-phone");
+});
+
+test("without a paired phone the sign-in says what to do first", async ({ page }) => {
+  await start(page, ["gitlab"], "token");
+  phone.paired = false;
+  await project(page);
+  const card = page.locator(".git-signin:visible");
+  await expect(card.getByRole("status").last()).toHaveText(/^Pair a phone with this computer/);
+  await expect(card.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+  await shot(page, "no-phone-signin");
 });

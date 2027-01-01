@@ -40,3 +40,11 @@
 .git-control .chg-mark { display: inline-flex; flex: none; color: var(--text); }
 .git-control .chg-mark.gitlab { color: var(--gitlab); }
 .git-control .chg-mark.gitboy { color: var(--accent); }
+.git-control:disabled, .git-signin input:disabled { opacity: .5; cursor: default; }
+.git-likely { font-weight: 600; }
+.git-signin .git-options .git-control.first { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.git-signin .git-options .git-control.first .chg-mark { color: inherit; }
+.git-ask { display: grid; gap: 9px; padding: 14px 16px; border-radius: 10px; background: var(--card); overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.git-signin .git-options .git-ask .git-control:only-of-type, .git-ask .git-control { width: auto; justify-self: start; border-radius: 8px; background: var(--raised); color: var(--text); }
+.git-signin:has(.git-ask) > .git-control { display: none; }

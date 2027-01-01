@@ -166,7 +166,7 @@ describe("built-in registration declarations", () => {
     // The pane dispatcher uses the checkpoint route table in git-write-policy.ts.
     for (const route of ["/v1/git/checkpoints", "/v1/git/checkpoints/preview", "/v1/git/checkpoints/restore"]) currentPosts.add(route);
     // Account management is owner-only and has no pane target.
-    for (const operation of ["list", "add", "check", "remove", "host", "device", "poll"]) currentPosts.add(`/v1/git/accounts/${operation}`);
+    for (const operation of ["list", "add", "check", "remove", "host", "device", "poll", "phone", "cancel", "forget"]) currentPosts.add(`/v1/git/accounts/${operation}`);
     // issue-routes.ts routes the five writes behind one /v1/issues/ prefix check.
     for (const operation of ["create", "edit", "comment", "claim", "close"]) currentPosts.add(`/v1/issues/${operation}`);
     for (const route of storeRoutes("POST")) currentPosts.add(route);

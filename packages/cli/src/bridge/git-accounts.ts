@@ -118,6 +118,7 @@ export async function accountRoute(action: string, data: Json, by: Asker): Promi
   }
   switch (action) {
     case "list": return { accounts: await Promise.all((await allCredentials()).map(check)), gitlabDevice: !!process.env.PHREN_GITLAB_CLIENT_ID?.trim(), phone: !!await by.presses?.phones() };
+    case "phone": return { phone: !!await by.presses?.phones() };
     case "cancel": return { ok: true, cancelled: by.presses?.cancel(z.string().uuid().parse(data.press)) ?? false };
     case "forget": return forgetHost(by, address(z.string().parse(data.domain)));
     case "host": {
