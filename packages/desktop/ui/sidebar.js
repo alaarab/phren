@@ -463,7 +463,7 @@ function updateNode(sb, node, desc) {
   }
   if (desc.kind === "fold") {
     if (node.textContent !== desc.text) { node.textContent = desc.text; node.title = desc.text; }
-    node.setAttribute("aria-expanded", String(desc.open));
+    if (node.getAttribute("aria-expanded") !== String(desc.open)) node.setAttribute("aria-expanded", String(desc.open));
     return;
   }
   if (desc.kind === "shell") {
