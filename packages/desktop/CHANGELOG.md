@@ -25,6 +25,9 @@ GitHub release notes, and the app shows them when that version is available.
 ### Fixed
 
 - **Open on an agent's card** opens that agent. It always said the transcript could not be read.
+### Changed
+
+- **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 
 ## [0.2.1] - 2026-12-31
 

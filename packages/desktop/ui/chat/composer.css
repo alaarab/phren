@@ -5,8 +5,8 @@
 .pc-wrap { display: flex; flex-direction: column; }
 
 .pc-card {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 8px 10px 6px; background: var(--card);
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 5px 10px 5px; background: var(--card);
   border: 1px solid var(--border); border-radius: 22px;
 }
 .pc-card.pc-drag { border-color: var(--accent); }
@@ -42,7 +42,7 @@
 
 /* Editor and ghost text. */
 .pc-input {
-  width: 100%; min-height: 34px; max-height: 180px; resize: none; border: none; outline: none;
+  width: 100%; min-height: 28px; max-height: 180px; resize: none; border: none; outline: none;
   background: transparent; color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.5;
   padding: 4px 6px;
   /* Grows with its text in the layout itself: measuring it from script means collapsing it first, which moved the transcript above. */
@@ -63,11 +63,11 @@
 .pc-ghost-hint { color: var(--dim); }
 
 /* Footer: one row of 28 px icon buttons, a white talk circle and the primary. */
-.pc-footer { display: flex; align-items: center; gap: 18px; padding: 4px 2px 2px; }
+.pc-footer { display: flex; align-items: center; gap: 12px; padding: 0 2px; }
 .pc-spacer { flex: 1; }
 .pc-icon svg { width: 20px; height: 20px; }
 .pc-icon {
-  position: relative; width: 32px; height: 32px; padding: 0; border: none; border-radius: 8px;
+  position: relative; width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
   background: transparent; color: var(--text-2); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
 }
@@ -77,12 +77,12 @@
   border-radius: 999px; background: var(--accent); color: #1E1E1E; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
 }
 .pc-talk {
-  width: 44px; height: 44px; border: none; border-radius: 999px; background: #FFFFFF; color: #1E1E1E;
+  width: 34px; height: 34px; border: none; border-radius: 999px; background: #FFFFFF; color: #1E1E1E;
   cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
 .pc-talk:hover { background: var(--text-2); }
 .pc-primary {
-  width: 44px; height: 44px; border: none; border-radius: 999px; background: var(--accent); color: #1E1E1E;
+  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--accent); color: #1E1E1E;
   cursor: pointer; display: flex; align-items: center; justify-content: center;
   transition: background 0.18s ease;
 }
@@ -164,7 +164,7 @@
 /* Where-it-runs line under the composer card. */
 .pc-where {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
-  padding: 6px 14px 0; font: 12px var(--prose); color: var(--dim);
+  padding: 3px 14px 0; font: 12px var(--prose); color: var(--dim);
 }
 .pc-where-computer, .pc-where-branch { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
 .pc-where-icon { color: var(--muted); }
@@ -172,21 +172,19 @@
 
 /* Narrow panes: the footer row tightens so the talk and send buttons stay in view. */
 @container chat (max-width: 460px) {
-  .pc-card { padding: 8px 8px 6px; }
+  .pc-card { padding: 5px 8px; }
   .pc-footer { gap: 2px; }
   .pc-footer > * { flex-shrink: 0; }
   .pc-footer > .pc-spacer { flex-shrink: 1; min-width: 0; }
   .pc-icon { width: 26px; height: 26px; }
   .pc-icon svg { width: 18px; height: 18px; }
   .pc-select { padding: 4px 4px; }
-  .pc-talk, .pc-primary { width: 38px; height: 38px; }
-  .pc-where { padding: 6px 4px 0; gap: 8px; }
+  .pc-where { padding: 3px 4px 0; gap: 8px; }
 }
 @container chat (max-width: 340px) {
-  .pc-card { padding: 8px 6px 6px; }
+  .pc-card { padding: 5px 6px; }
   .pc-icon { width: 24px; height: 24px; }
   .pc-icon svg { width: 17px; height: 17px; }
-  .pc-talk, .pc-primary { width: 34px; height: 34px; }
 }
 /* Very narrow: the console, agents and workers shortcuts fold away so send never clips. */
 @container chat (max-width: 290px) {
