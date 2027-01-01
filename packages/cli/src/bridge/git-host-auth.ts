@@ -5,6 +5,7 @@ import path from "node:path";
 import { load } from "js-yaml";
 import { tryFileLock } from "../governance/locks.js";
 import { homeDir } from "../home-paths.js";
+import { apiRoot } from "./git-host-http.js";
 import { address } from "./git-discovery.js";
 import { invalidatePullsForDomain } from "./git.js";
 import type { GitHost, HostKind } from "./git-hosts.js";
@@ -16,7 +17,7 @@ export type TokenSource = "environment" | "file" | "cli";
 export interface HostToken { token: string; source: TokenSource; user?: string; agent?: true; oauth?: boolean }
 interface StoredHost extends Omit<HostToken, "source"> { kind: HostKind; savedAt?: string; origin?: string }
 interface Saved extends StoredHost { domain: string }
-export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string }
+export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string; useActiveGh?: boolean }
 export const currentAccount = new AsyncLocalStorage<Credential>();
 
 export function gitHostsFile(): string { return path.join(bridgeRoot(), "git-hosts.json"); }
@@ -36,46 +37,87 @@ function credential(row: Saved, source: TokenSource): Credential {
   return { ...row, origin, source, id };
 }
 
-// Keep the original hosts map readable and take it over in place on the next
-// mutation. Other accounts never overwrite a legacy entry for another user.
-async function readStore(file = gitHostsFile()): Promise<Saved[] | "unsafe"> {
+// The old writer reconstructs hosts and discards everything else. Only put
+// entries it understands in that file. Preserve unrecognized data on edits.
+interface StoreFile { hosts: Record<string, unknown>; others?: unknown[] }
+async function readPrivate(file: string): Promise<StoreFile | "unsafe"> {
   try {
     const info = await lstat(file);
     if (!info.isFile() || (process.platform !== "win32" && ((info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())))) return "unsafe";
-    const parsed = JSON.parse(await readFile(file, "utf8")) as { hosts: Record<string, StoredHost>; others?: Saved[] };
-    const rows = [...Object.entries(parsed.hosts).map(([domain, entry]) => ({ ...entry, domain })), ...(parsed.others ?? [])];
-    for (const row of rows) {
-      row.domain = normalDomain(row.domain);
-      if (row.origin && new URL(row.origin).origin !== row.origin) return "unsafe";
-      if (row.user && typeof row.user === "string") row.user = row.user.replaceAll(row.token, "[redacted]");
-      if (!clean(row.token) || !["github", "gitlab", "gitboy"].includes(row.kind)) return "unsafe";
-    }
-    return rows;
-  } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : "unsafe"; }
+    const parsed = JSON.parse(await readFile(file, "utf8"));
+    if (!parsed?.hosts || typeof parsed.hosts !== "object" || Array.isArray(parsed.hosts) ||
+        (parsed.others !== undefined && !Array.isArray(parsed.others))) return "unsafe";
+    return parsed;
+  } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { hosts: {} } : "unsafe"; }
+}
+
+function saved(raw: unknown, domain?: string): Saved | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const row = raw as Saved;
+  if (!clean(row.token) || !["github", "gitlab", "gitboy"].includes(row.kind)) return;
+  try {
+    if (row.origin !== undefined && new URL(row.origin).origin !== row.origin) return;
+    const user = clean(row.user)?.replaceAll(row.token, "[redacted]");
+    return { ...row, domain: normalDomain(domain ?? row.domain), user };
+  } catch { return; }
+}
+
+async function loadStore(file: string) {
+  const [legacy, extra] = await Promise.all([readPrivate(file), readPrivate(file + ".accounts")]);
+  if (legacy === "unsafe" || extra === "unsafe") return "unsafe" as const;
+  const rows: Saved[] = [];
+  const unknownHosts: Record<string, unknown> = Object.create(null);
+  const unknownRows: unknown[] = [];
+  for (const [domain, entry] of Object.entries(legacy.hosts)) {
+    const row = saved(entry, domain);
+    if (row) rows.push(row);
+    else unknownHosts[domain] = entry;
+  }
+  for (const entry of [...(legacy.others ?? []), ...(extra.others ?? [])]) {
+    const row = saved(entry);
+    if (!row) unknownRows.push(entry);
+    else if (!rows.some(other => other.domain === row.domain && other.token === row.token && other.origin === row.origin && other.kind === row.kind)) rows.push(row);
+  }
+  return { rows, legacy, extra, unknownHosts, unknownRows };
+}
+
+async function readStore(file = gitHostsFile()): Promise<Saved[] | "unsafe"> {
+  const store = await loadStore(file);
+  return store === "unsafe" ? store : store.rows;
 }
 
 let writing = Promise.resolve();
 function update(file: string, change: (rows: Saved[]) => Saved[]) {
   const task = writing.then(async () => {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    const release = tryFileLock(file);
-    if (!release) throw new BridgeError(409, "Accounts are being updated. Try again.");
-    try { await save(); } finally { release(); }
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const release = tryFileLock(file);
+      if (release) {
+        try { return await save(); } finally { release(); }
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new BridgeError(409, "Accounts are being updated. Try again.");
   });
   writing = task.catch(() => {});
   return task;
 
   async function save() {
-    const previous = await readStore(file);
-    if (previous === "unsafe") throw new BridgeError(409, "Check git-hosts.json and its permissions.");
-    const hosts: Record<string, StoredHost> = Object.create(null);
-    const others: Saved[] = [];
-    for (const row of change(previous)) {
+    const store = await loadStore(file);
+    if (store === "unsafe") throw new BridgeError(409, "Check git-hosts.json and its permissions.");
+    const { legacy, extra, unknownHosts: hosts, unknownRows: others } = store;
+    // Do not promote a secondary account into the legacy slot on removal.
+    const secondary = new Set(store.rows.filter(row => !Object.hasOwn(legacy.hosts, row.domain) ||
+      (legacy.hosts[row.domain] as StoredHost | null)?.token !== row.token));
+    for (const row of change(store.rows)) {
       const { domain, ...entry } = row;
-      if (hosts[domain]) others.push(row);
+      if (row.kind === "github" || row.oauth || secondary.has(row) || Object.hasOwn(hosts, domain)) others.push(row);
       else hosts[domain] = entry;
     }
-    await atomic(file, JSON.stringify({ hosts, others }, null, 2) + "\n", 0o600);
+    // Commit the private copy before retiring inline extras from early builds.
+    if (others.length || extra.others?.length) await atomic(file + ".accounts", { ...extra, others }, 0o600);
+    const next = { ...legacy, hosts, others: undefined };
+    if (JSON.stringify(next) !== JSON.stringify(legacy)) await atomic(file, JSON.stringify(next, null, 2) + "\n", 0o600);
   }
 }
 
@@ -100,7 +142,7 @@ export async function writeHostToken(domain: string, kind: HostKind, token: stri
 }
 
 export async function removeSaved(account: Credential) {
-  await update(gitHostsFile(), rows => rows.filter(row => credential(row, "file").id !== account.id));
+  await update(gitHostsFile(), rows => rows.filter(row => credential({ ...row, origin: row.origin ?? account.origin }, "file").id !== account.id));
   invalidatePullsForDomain(account.domain);
 }
 
@@ -161,34 +203,56 @@ export async function setConnected(row: Credential, connected: boolean) {
   invalidatePullsForDomain(row.domain);
 }
 
-export interface TokenLookup { includeDisconnected?: boolean; env?: NodeJS.ProcessEnv; file?: string; cli?: boolean; origin?: string }
+// A keyring login has a stable identity in hosts.yml. Only retrieve a key
+// when this login actually needs one (including every pinned write).
+export async function materialize(row: Credential, read = false): Promise<Credential> {
+  if (row.token || (read && row.useActiveGh)) return row;
+  const token = await cliToken("github", row.domain, row.user);
+  if (!token) throw new BridgeError(409, "Reconnect the account before continuing.", { code: "git-account-changed" });
+  return { ...row, token };
+}
+
+export interface TokenLookup { lazyGh?: boolean; includeDisconnected?: boolean; env?: NodeJS.ProcessEnv; file?: string; cli?: boolean; origin?: string }
+
+// Before explicit origin pins, HTTP providers sent a domain's credentials
+// to its owner-configured global API. Never infer that destination from a
+// caller-supplied origin, a repository setting or a remote's port.
+async function legacyOrigin(kind: HostKind, domain: string) {
+  const fallback = "https://" + domain;
+  return kind === "github" ? fallback : new URL(await apiRoot(process.cwd(), domain, fallback)).origin;
+}
 
 export async function credentials(kind: HostKind, domain: string, options: TokenLookup = {}): Promise<Credential[]> {
   domain = normalDomain(domain);
-  const origin = options.origin ?? "https://" + domain;
+  const legacy = await legacyOrigin(kind, domain);
+  const origin = options.origin ?? legacy;
   const env = options.env ?? process.env;
   const rows: Credential[] = [];
-  const token = fromEnv(kind, new URL(origin).host, env);
+  const token = origin === legacy ? fromEnv(kind, domain, env) ?? fromEnv(kind, new URL(origin).host, env) : undefined;
   if (token) rows.push(credential({ domain, kind, token, origin }, "environment"));
   const stored = await readStore(options.file);
   if (stored !== "unsafe") for (const row of stored) {
-    if (row.domain === domain && row.kind === kind && (row.origin ?? "https://" + domain) === origin) rows.push(credential(row, "file"));
+    if (row.domain === domain && row.kind === kind && (row.origin ?? legacy) === origin) rows.push(credential({ ...row, origin }, "file"));
   }
-  if (options.cli !== false && origin === "https://" + domain) {
+  if (options.cli !== false && origin === legacy) {
     if (kind === "github") {
       const login = (await logins(ghFile()))[domain];
       const users = new Set([login?.user, ...Object.keys(login?.users ?? {})]);
       for (const user of users) {
         if (!user || !/^[a-z0-9_.-]+$/i.test(user)) continue;
-        const token = clean(login?.users?.[user]?.oauth_token) ?? (user === login?.user ? clean(login.oauth_token) : undefined) ?? await cliToken(kind, domain, user);
-        if (token) rows.push(credential({ kind, domain, token, user }, "cli"));
+        const token = clean(login?.users?.[user]?.oauth_token) ?? (user === login?.user ? clean(login.oauth_token) : undefined) ?? (options.lazyGh ? "" : await cliToken(kind, domain, user));
+        if (token !== undefined) {
+          const row = credential({ kind, domain, token, user }, "cli");
+          if (!token && login.user === user && users.size === 1 && !rows.length) row.useActiveGh = true;
+          rows.push(row);
+        }
       }
     } else if (kind === "gitlab") {
       const token = await cliToken(kind, domain);
-      if (token) rows.push(credential({ kind, domain, token }, "cli"));
+      if (token) rows.push(credential({ kind, domain, origin, token }, "cli"));
     }
   }
-  const unique = rows.filter((row, i) => rows.findIndex(other => other.token === row.token) === i);
+  const unique = rows.filter((row, i) => !row.token || rows.findIndex(other => other.token === row.token) === i);
   if (options.includeDisconnected) return unique;
   const active = await Promise.all(unique.map(async row => row.source === "file" ||
     !await lstat(disabledFile(row)).catch(() => null)));
@@ -198,14 +262,14 @@ export async function credentials(kind: HostKind, domain: string, options: Token
 export async function allCredentials(includeDisconnected = false) {
   const saved = await readStore();
   if (saved === "unsafe") throw new BridgeError(409, "Check git-hosts.json and its permissions.");
-  const result = saved.map(row => credential(row, "file"));
+  const result = await Promise.all(saved.map(async row => credential({ ...row, origin: row.origin ?? await legacyOrigin(row.kind, row.domain) }, "file")));
   for (const kind of ["github", "gitlab", "gitboy"] as const) {
     const domains = new Set([envHost(kind, process.env), ...Object.keys(kind === "github" ? await logins(ghFile()) : kind === "gitlab" ? await logins(glabFile(), true) : {})]);
     if (kind === "github" && process.env.GH_HOST) domains.add(process.env.GH_HOST.toLowerCase());
     for (const domain of domains) {
       if (!domain) continue;
       try { address(domain); } catch { continue; }
-      for (const row of await credentials(kind, domain, { includeDisconnected })) if (!result.some(item => item.id === row.id)) result.push(row);
+      for (const row of await credentials(kind, domain, { includeDisconnected, lazyGh: true })) if (!result.some(item => item.id === row.id)) result.push(row);
     }
   }
   return result;
@@ -251,7 +315,7 @@ export async function hostCredentialIdentity(host: GitHost) {
   if (host.kind && domain) {
     if (host.kind === "github") hash.update(ghHostBlock(await readFile(ghFile(), "utf8").catch(() => ""), domain));
     const store = await readStore();
-    hash.update(JSON.stringify([fromEnv(host.kind, host.apiHost ?? domain, process.env),
+    hash.update(JSON.stringify([fromEnv(host.kind, domain, process.env) ?? fromEnv(host.kind, host.apiHost ?? domain, process.env),
       store === "unsafe" ? store : store.filter(row => row.domain === domain),
       host.kind === "gitlab" ? await cliToken("gitlab", domain) : null]));
   }
@@ -259,9 +323,9 @@ export async function hostCredentialIdentity(host: GitHost) {
 }
 
 /** A login scoped to this exact address is already an explicit choice. */
-export async function configuredKind(domain: string): Promise<HostKind | null> {
+export async function configuredKind(domain: string, legacyOnly = false): Promise<HostKind | null> {
   const rows = await readStore();
-  const saved = rows !== "unsafe" && rows.find(row => row.domain === domain);
+  const saved = rows !== "unsafe" && rows.find(row => row.domain === domain && (!legacyOnly || !row.origin));
   if (saved) return saved.kind;
   if (fromEnv("github", domain, process.env)) return "github";
   if (fromEnv("gitlab", domain, process.env)) return "gitlab";
