@@ -66,6 +66,19 @@ describe("project place", () => {
     fs.mkdirSync(dir, { recursive: true });
     expect(detectProject(base, dir)).toBe("shop");
   });
+  it("keeps a linked worktree submodule separate, even below its root", () => {
+    const job = path.join(tmp.path, "job");
+    const shop = path.join(job, "shop");
+    const src = path.join(shop, "src");
+    fs.mkdirSync(src, { recursive: true });
+    const gitdir = path.join(repo, ".git/worktrees/job");
+    fs.writeFileSync(path.join(job, ".git"), "gitdir: " + gitdir);
+    fs.writeFileSync(path.join(shop, ".git"), "gitdir: " + path.join(gitdir, "modules/shop"));
+    expect.soft(worktrees.resolveRepoRootForPath(src)).toBe(src);
+    expect.soft(detectProject(base, src)).toBeNull();
+    register("shop", shop);
+    expect(detectProject(base, src)).toBe("shop");
+  });
   it("maps Windows worktree paths by whole segments, ignoring case", () => {
     expect(worktrees.checkoutPath("C:\\Jobs\\ABC\\packages\\shop", "c:/jobs/abc", "D:\\Repo")).toBe("D:/Repo/packages/shop");
     expect(worktrees.checkoutPath("C:/Jobs/abcdef", "C:/Jobs/abc", "D:/Repo")).toBe("C:/Jobs/abcdef");

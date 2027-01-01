@@ -24,7 +24,7 @@ import * as path from "path";
 const WORKTREE_CONTAINER_NAMES: ReadonlySet<string> = new Set(["worktrees", ".worktrees"]);
 
 /** Marker inside a linked worktree's gitdir path: `<repo>/.git/worktrees/<name>`. */
-const LINKED_WORKTREE_SEGMENT = `${path.sep}.git${path.sep}worktrees${path.sep}`;
+const LINKED_WORKTREE_SEGMENT = `${path.sep}.git${path.sep}worktrees`;
 
 // Portable here as a registration can have come from a different filesystem.
 function portable(folder: string): string {
@@ -51,22 +51,30 @@ export function realFolder(folder: string): string {
  * including a submodule. Agent worktrees can also lack their .git file. */
 export function checkoutLocation(cwd: string): { folder: string; boundary?: string } {
   const dir = realFolder(cwd);
+  const { current, worktree } = nearestCheckout(dir);
+  if (!worktree || !current) return { folder: dir, boundary: current };
+  const boundary = realFolder(worktree.repoRoot);
+  return { folder: path.normalize(checkoutPath(dir, current, boundary)), boundary };
+}
+
+function nearestCheckout(dir: string): { current?: string; worktree?: WorktreeAttribution } {
   const parts = dir.split(path.sep);
   for (let i = parts.length; i > 0; i--) {
     const current = i === 1 ? path.parse(dir).root : parts.slice(0, i).join(path.sep);
     const git = path.join(current, ".git");
     let marker: fs.Stats | undefined;
     try { marker = fs.statSync(git, { throwIfNoEntry: false }); }
-    catch { return { folder: dir, boundary: current }; }
-    const linked = marker?.isFile() && repoRootFromGitFile(git);
-    const agent = WORKTREE_CONTAINER_NAMES.has(parts[i - 2]) && parentFromAgentWorktreePath(current);
-    if (linked || agent) {
-      const boundary = realFolder(linked || agent || current);
-      return { folder: path.normalize(checkoutPath(dir, current, boundary)), boundary };
+    catch { return { current }; }
+    if (marker?.isFile()) {
+      const repoRoot = repoRootFromGitFile(git);
+      // A submodule pointer ends the walk, even inside an agent worktree.
+      return repoRoot ? { current, worktree: { repoRoot, reason: "linked-worktree" } } : { current };
     }
-    if (marker) return { folder: dir, boundary: current };
+    const agent = WORKTREE_CONTAINER_NAMES.has(parts[i - 2]) && parentFromAgentWorktreePath(current);
+    if (agent) return { current, worktree: { repoRoot: agent, reason: "agent-worktree-dir" } };
+    if (marker) return { current };
   }
-  return { folder: dir };
+  return {};
 }
 
 export interface WorktreeAttribution {
@@ -83,15 +91,7 @@ export interface WorktreeAttribution {
  * own project.
  */
 export function resolveWorktreeParent(dir: string): WorktreeAttribution | null {
-  const resolved = path.resolve(dir);
-
-  const agentParent = parentFromAgentWorktreePath(resolved);
-  if (agentParent) return { repoRoot: agentParent, reason: "agent-worktree-dir" };
-
-  const linkedParent = parentFromLinkedWorktree(resolved);
-  if (linkedParent) return { repoRoot: linkedParent, reason: "linked-worktree" };
-
-  return null;
+  return nearestCheckout(path.resolve(dir)).worktree ?? null;
 }
 
 /**
@@ -136,21 +136,9 @@ function parentFromAgentWorktreePath(resolved: string): string | null {
  * tree `.git` is a directory, and in a submodule the gitdir points at
  * `.git/modules/...` instead — neither is treated as a worktree.
  */
-function parentFromLinkedWorktree(resolved: string): string | null {
-  let current = resolved;
-  while (true) {
-    const parent = repoRootFromGitFile(path.join(current, ".git"));
-    if (parent) return parent;
-    const next = path.dirname(current);
-    if (next === current) return null;
-    current = next;
-  }
-}
-
 function repoRootFromGitFile(gitPath: string): string | null {
   let raw: string;
   try {
-    if (!fs.statSync(gitPath).isFile()) return null;
     raw = fs.readFileSync(gitPath, "utf8");
   } catch {
     return null;
@@ -161,7 +149,7 @@ function repoRootFromGitFile(gitPath: string): string | null {
 
   // Relative gitdir pointers are resolved against the directory holding `.git`.
   const gitDir = path.resolve(path.dirname(gitPath), match[1].replace(/[/\\]/g, path.sep));
-  const idx = gitDir.indexOf(LINKED_WORKTREE_SEGMENT);
-  if (idx === -1) return null; // submodule or something else — not a worktree
-  return gitDir.slice(0, idx);
+  const container = path.dirname(gitDir);
+  if (!container.endsWith(LINKED_WORKTREE_SEGMENT)) return null;
+  return path.dirname(path.dirname(container));
 }
