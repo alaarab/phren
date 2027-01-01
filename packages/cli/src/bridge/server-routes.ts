@@ -30,6 +30,8 @@ import type { StorePulls } from "./store-pull.js";
 import type { GitboyWebhooks } from "./gitboy-webhooks.js";
 import { localMoveAvailability, moveComputers } from "./move-computers.js";
 import { accountRoute } from "./git-accounts.js";
+import type { Asker } from "./git-account-change.js";
+import type { OwnerPresses } from "./owner-press.js";
 import { ownerRequest, requestPeer, type PeerIdentity } from "./request-origin.js";
 import { bodyDigest, OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import { listMoves, moveSessionFields, readMove, type MoveRecord, type SessionMover } from "./session-move.js";
@@ -163,6 +165,7 @@ export interface RouteContext {
   /** Requests whose failures wake an agent (pull-watch.ts). */
   pullWatches?: PullWatches;
   requestReviews?: RequestReviews;
+  ownerPresses?: OwnerPresses;
   version: string;
   modules: ModuleSnapshot;
   info: HookInfo;
@@ -657,6 +660,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
   const fleet = async () => fleetOverview(readWorkspaces, (await servers()).filter(row => row.running !== false).map(row => String(row.session)));
   const gitWrites = new GitWriteDiagnostics();
   const paneContext = { ...ctx, gitWrites };
+  /** Whose word an account change is: the phone's, by its signature, or one the phone is asked about. */
+  const asker = async (request: IncomingMessage, pathname: string, data: Json): Promise<Asker> => ({ signed: await ownerProof.signed(request, pathname, bodyDigests.get(request)),
+    presses: ctx.ownerPresses, ...(data.press === undefined ? {} : { press: z.string().uuid().parse(data.press) }) });
   return async (request, response) => {
     response.setHeader("X-Phren-Protocol", String(PROTOCOL));
     response.setHeader("Cache-Control", "no-store");
@@ -728,7 +734,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (!modules.has("git")) throw new BridgeError(404, disabledHint("git"));
         const data = await body(request);
         if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can manage accounts.");
-        result = await accountRoute(url.pathname.slice("/v1/git/accounts/".length), data);
+        result = await accountRoute(url.pathname.slice("/v1/git/accounts/".length), data, await asker(request, url.pathname, data));
       } else if (memoryRoute) {
         const [, project, route] = memoryRoute;
         if (request.method !== (route === "findings" ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
@@ -754,7 +760,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           const data = await body(request);
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can manage accounts.");
           requireGitWrite("/v1/projects/:project/git/host-token", data.expectedRepository, request.headers ?? {}, gitWrites);
-          result = await projectHostToken(modules.store, project, await journal.recent(), data);
+          result = await projectHostToken(modules.store, project, await journal.recent(), data, await asker(request, url.pathname, data));
         } else result = await projectGit(modules.store, project, await journal.recent(), ctx.requestReviews);
       } else if (url.pathname === "/v1/store/directory" || url.pathname === "/v1/tasks/stores") {
         if (request.method !== "GET") throw new BridgeError(405, "Unsupported request method.");
@@ -1632,7 +1638,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             { ...data, cwd: await launchDirectory(data.cwd ?? homeDir(), await journal.recent(), locatedDirectories) }))
             : await workspaceAction(selectedServer(url), operation, data);
         } else {
-          result = await paneRoute(paneContext, url, data, response, request.headers);
+          result = await paneRoute(paneContext, url, data, response, request.headers, url.pathname === "/v1/git/host-token" ? await asker(request, url.pathname, data) : undefined);
         }
       }
       } else if (request.method === "DELETE") {

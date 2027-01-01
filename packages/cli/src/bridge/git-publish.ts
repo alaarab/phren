@@ -7,10 +7,11 @@ import { countGit } from "./metrics.js";
 import { defaultBranch, gitPulls, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
 import { detectHost, providerFor, unknownHost, type MergeRequest, type RequestFields } from "./git-hosts.js";
-import { addAccount } from "./git-accounts.js";
+import { addAccount, removeAccount } from "./git-accounts.js";
+import type { Asker } from "./git-account-change.js";
 import { withWriteAccount } from "./git-selection.js";
-import { currentAccount, removeSaved, writeHostToken } from "./git-host-auth.js";
-import { HostApiError, tokenDestination } from "./git-host-http.js";
+import { currentAccount } from "./git-host-auth.js";
+import { tokenDestination } from "./git-host-http.js";
 import { killProbeGroup, startProbe } from "./probe-processes.js";
 
 /** Finishing a session from the phone: commit what is staged, push the
@@ -291,7 +292,7 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
 /** Connect (or, with an empty token, disconnect) this repository's GitLab or
  * gitboy host: the token is checked against the host first and stored in the
  * Hook's git-hosts.json with the account it signs in as. GitHub keeps gh's. */
-export async function gitHostToken(cwd: string, data: unknown): Promise<Json> {
+export async function gitHostToken(cwd: string, data: unknown, by: Asker): Promise<Json> {
   const { token, expectedHost, expectedAccount } = z.object({ expectedAccount: z.string().optional(), token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253).optional() }).parse(data);
   const root = await repository(cwd);
   const branch = (await git(root, "branch", "--show-current").catch(() => "")).trim();
@@ -306,25 +307,25 @@ export async function gitHostToken(cwd: string, data: unknown): Promise<Json> {
   if (!provider || !host.domain || !host.kind) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
   if (host.kind === "github" && host.domain === "github.com") return { ok: false, reason: "unsupported", message: "GitHub uses the GitHub CLI's sign-in: run gh auth login on this computer.", host };
   const kind = host.kind;
+  const removed = (answer: Json): Json => answer.ok ? { ok: true, disconnected: true, domain: host.domain, host } : { ...answer, host };
+  // Asked again after the yes: the account may be gone already.
+  const answer = !token.trim() && by.press ? await by.presses?.resume(by.press) : undefined;
+  if (answer) return removed(answer);
   if (!token.trim()) return withWriteAccount(root, host, expectedAccount, async () => {
     const selected = currentAccount.getStore();
     if (selected && selected.source !== "file") throw new BridgeError(409, "This account is managed externally.");
-    if (selected) await removeSaved(selected);
-    return { ok: true, disconnected: true, domain: host.domain, host };
+    if (!selected) return { ok: true, disconnected: true, domain: host.domain, host };
+    return removed(await removeAccount(by, selected));
   });
-  if (kind === "github") {
-    const account = await addAccount(kind, host.domain, token.trim());
-    return { ok: true, domain: host.domain, kind, user: account.user, host };
-  }
-  if (!provider.whoami || !api) return { ok: false, reason: "unsupported", host };
+  if (!provider.whoami || (kind !== "github" && !api)) return { ok: false, reason: "unsupported", host };
   try {
-    const identity = await provider.whoami(root, host, token.trim(), api);
-    const user = identity.user.replaceAll(token.trim(), "[redacted]");
-    const agent = identity.agent ?? identity.agent_token;
-    await writeHostToken(host.domain, kind, token.trim(), user || undefined, undefined, !!agent, new URL(api).origin);
-    return { ok: true, domain: host.domain, kind, ...(user ? { user } : {}), ...(agent ? { agent: true } : {}), host };
+    const added = await addAccount(by, kind, host.domain, token.trim());
+    if (!added.ok) return { ...added, host };
+    const account = added.account as Json;
+    return { ok: true, domain: host.domain, kind, ...(account.user ? { user: account.user } : {}), ...(account.agent ? { agent: true } : {}), host };
   } catch (error) {
-    if (error instanceof HostApiError) return { ok: false, reason: error.reason, message: error.reason === "auth" ? `${host.name} refused that token.` : `${host.name} could not validate that token.`, host };
+    if (error instanceof BridgeError && error.message === "Could not verify this account.") return { ok: false, reason: error.status === 400 ? "auth" : "failed",
+      message: error.status === 400 ? `${host.name} refused that token.` : `${host.name} could not validate that token.`, host };
     throw error;
   }
 }

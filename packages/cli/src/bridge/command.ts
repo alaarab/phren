@@ -12,10 +12,9 @@ import { object, objects, provider, socketPath, type Json } from "./protocol.js"
 import { apnsSetupSteps } from "./push.js";
 import { speechKeyFile, speechKeyStatus, writeSpeechKey } from "./speech-key.js";
 import { address } from "./git-discovery.js";
-import { gitHostsFile, listHostTokens, writeHostToken } from "./git-host-auth.js";
+import { gitHostsFile, listHostTokens } from "./git-host-auth.js";
+import { changeHostAccount, NOT_ASKED } from "./git-host-command.js";
 import { gitCredentialCommand } from "./git-credential.js";
-import { tokenDestination } from "./git-host-http.js";
-import { hostInfo, PROVIDERS } from "./git-hosts.js";
 import { clearSpeechModel, clearSpeechVoice, DEFAULT_SPEECH_MODEL, FALLBACK_SPEECH_MODEL, resolveSpeechModel, resolveSpeechRegion, resolveSpeechVoice, SPEECH_REGIONS, speechModelId, speechRegion, speechVoiceFile, voiceId, writeSpeechModel, writeSpeechRegion, writeSpeechVoice } from "./speech-voice.js";
 import { AccountUsageReader, captureClaudeUsage, type AccountUsage } from "./usage.js";
 import { acceptComputer, enrollComputer } from "./computers.js";
@@ -155,19 +154,15 @@ export async function runBridge(args: string[], version: string): Promise<number
         // The token comes from stdin, never argv, so it stays out of ps and shell history.
         const token = (await readSecret(`${kind === "gitlab" ? "GitLab" : "gitboy"} token for ${domain}: `)).trim();
         if (!token) throw new Error("No token given.");
-        const host = hostInfo(kind, { domain: address(domain), webUrl: null, remote: null, source: "none" });
-        const { api } = await tokenDestination(process.cwd(), host);
-        const identity = await PROVIDERS[kind].whoami!(process.cwd(), host, token, api!);
-        const user = identity.user;
-        const agent = identity.agent ?? identity.agent_token;
-        await writeHostToken(domain, kind, token, user || undefined, undefined, !!agent);
-        if (agent) {
-          const expires = agent.expires_at ? `, expires ${agent.expires_at.slice(0, 10)}` : "";
-          console.log(`Connected ${domain} (gitboy agent token as @${user}${expires}). Stored in ${gitHostsFile()} (mode 600).`);
-        } else console.log(`Connected ${domain} (${kind})${user ? ` as @${user}` : ""}. Stored in ${gitHostsFile()} (mode 600).`);
+        const { account, asked } = await changeHostAccount("add", { domain: address(domain), kind, token });
+        const { user, agent, expires } = object(account);
+        const what = agent ? `gitboy agent token${user ? ` as @${user}` : ""}${expires ? `, expires ${String(expires).slice(0, 10)}` : ""}` : kind;
+        console.log(`Connected ${domain} (${what})${user && !agent ? ` as @${user}` : ""}. Stored in ${gitHostsFile()} (mode 600).`);
+        if (!asked) console.log(NOT_ASKED);
       } else if (action === "remove" && domain && args.length === 3) {
-        await writeHostToken(domain, "gitlab", "");
+        const { asked } = await changeHostAccount("forget", { domain: address(domain) });
         console.log(`Forgot the token for ${domain}.`);
+        if (!asked) console.log(NOT_ASKED);
       } else throw new Error(GIT_HOST_USAGE);
       break;
     }

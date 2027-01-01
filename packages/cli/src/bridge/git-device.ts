@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Grant } from "./git-host-auth.js";
 import { oauthPost as post, tokens, unavailable, type Tokens } from "./git-oauth.js";
-import { BridgeError } from "./protocol.js";
+import { BridgeError, type Json } from "./protocol.js";
 
 interface Device {
   code: string;
@@ -28,7 +28,7 @@ export async function startDevice() {
   return { id, userCode: data.user_code, url: data.verification_uri, expires, interval };
 }
 
-export async function pollDevice(id: string, save: (token: string, grant?: Grant) => Promise<unknown>) {
+export async function pollDevice(id: string, save: (token: string, grant?: Grant) => Promise<Json>) {
   const device = pending.get(id);
   if (!device || Date.now() >= device.expires) { pending.delete(id); return { state: "expired" }; }
   if (Date.now() < device.next) return { state: "pending", interval: device.interval };
@@ -49,12 +49,14 @@ export async function pollDevice(id: string, save: (token: string, grant?: Grant
     }
     try {
       const { token, refresh, expires } = device.approved;
-      const account = await save(token, refresh && expires ? { id, client: device.client, refresh, expires } : undefined);
+      const saved = await save(token, refresh && expires ? { id, client: device.client, refresh, expires } : undefined);
+      // The phone is asked before it is saved: the next poll asks again with the same press.
+      if (saved.reason === "confirm" || saved.reason === "working") return { ...saved, state: "confirm", interval: 1 };
       pending.delete(id);
-      return { state: "connected", account };
+      return saved.ok ? { state: "connected", account: saved.account } : { ...saved, state: "unconfirmed" };
     } catch (error) {
       if (error instanceof BridgeError && (error.status >= 500 || error.status === 409)) return { state: "pending", interval: device.interval };
       throw error;
     }
-  } finally { device.next = Date.now() + device.interval * 1000; }
+  } finally { device.next = device.approved ? Date.now() : Date.now() + device.interval * 1000; }
 }

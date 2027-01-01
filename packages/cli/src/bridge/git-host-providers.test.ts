@@ -280,7 +280,7 @@ describe("GitLab and gitboy providers", () => {
     const repo = await repository(`https://${domain}/sam/app.git`, domain, `${host.origin}/api/${version}`);
     const apiHost = new URL(host.origin).host;
     // A remote-only confirmation cannot authorize sending a token elsewhere.
-    await expect(gitHostToken(repo, { token: "private-token", expectedHost: domain }))
+    await expect(gitHostToken(repo, { token: "private-token", expectedHost: domain }, { signed: true }))
       .rejects.toMatchObject({ status: 409, details: { code: "host-changed" } });
     expect(host.seen).toEqual([]);
     expect(await gitStatus(repo)).toMatchObject({ host: { domain, apiHost } });
@@ -291,14 +291,14 @@ describe("GitLab and gitboy providers", () => {
       await execFileAsync("git", ["-C", repo, "config", "--global", `phren.${domain}.api`, "https://other.example/api"]);
       return whoami(...args);
     });
-    expect(await gitHostToken(repo, { token: "private-token", expectedHost: apiHost }))
+    expect(await gitHostToken(repo, { token: "private-token", expectedHost: apiHost }, { signed: true }))
       .toMatchObject({ ok: true, host: { domain, apiHost } });
     expect(host.seen).toHaveLength(1);
     expect(host.seen[0].headers[kind === "gitlab" ? "private-token" : "authorization"])
       .toBe(kind === "gitlab" ? "private-token" : "Bearer private-token");
     // A later API destination change must require a new confirmation too.
     await execFileAsync("git", ["-C", repo, "config", "--global", `phren.${domain}.api`, "https://other.example/api"]);
-    await expect(gitHostToken(repo, { token: "private-token", expectedHost: apiHost }))
+    await expect(gitHostToken(repo, { token: "private-token", expectedHost: apiHost }, { signed: true }))
       .rejects.toMatchObject({ status: 409, details: { code: "host-changed" } });
     expect(host.seen).toHaveLength(1);
   });
@@ -326,19 +326,19 @@ describe("GitLab and gitboy providers", () => {
     const file = path.join(process.env.PHREN_BRIDGE_HOME!, "git-hosts.json");
 
     // The checkout changed after the client displayed a different host.
-    await expect(gitHostToken(repo, { token: "gbp_good", expectedHost: "gitlab.example.com" }))
+    await expect(gitHostToken(repo, { token: "gbp_good", expectedHost: "gitlab.example.com" }, { signed: true }))
       .rejects.toMatchObject({ status: 409, details: { code: "host-changed" } });
     expect(host.seen).toEqual([]);
     await expect(stat(file)).rejects.toThrow();
 
-    expect(await gitHostToken(repo, { token: "gbp_bad", expectedHost: new URL(host.origin).host })).toMatchObject({ ok: false, reason: "auth" });
+    expect(await gitHostToken(repo, { token: "gbp_bad", expectedHost: new URL(host.origin).host }, { signed: true })).toMatchObject({ ok: false, reason: "auth" });
     await expect(stat(file)).rejects.toThrow();
-    expect(await gitHostToken(repo, { token: "gbp_good", expectedHost: new URL(host.origin).host })).toMatchObject({ ok: true, user: "sam", kind: "gitboy" });
+    expect(await gitHostToken(repo, { token: "gbp_good", expectedHost: new URL(host.origin).host }, { signed: true })).toMatchObject({ ok: true, user: "sam", kind: "gitboy" });
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(JSON.parse(await readFile(file, "utf8")).hosts["gitboy.example.com"]).toMatchObject({ kind: "gitboy", token: "gbp_good", user: "sam" });
     expect(await gitPulls(repo)).toMatchObject({ available: true, account: { source: "file", user: "sam" } });
 
-    expect(await gitHostToken(repo, { token: "", expectedHost: new URL(host.origin).host })).toMatchObject({ ok: true, disconnected: true });
+    expect(await gitHostToken(repo, { token: "", expectedHost: new URL(host.origin).host }, { signed: true })).toMatchObject({ ok: true, disconnected: true });
     expect(await gitPulls(repo)).toMatchObject({ available: false, reason: "auth" });
   });
 
@@ -347,7 +347,7 @@ describe("GitLab and gitboy providers", () => {
       ? { json: { username: "phren-agent", agent_token: { name: "gitboy-runner", repo_ids: ["repo-1"], expires_at: "2026-12-31T00:00:00Z" } } }
       : undefined);
     const repo = await repository("git@gitboy.example.com:sam/app.git", "gitboy.example.com", `${host.origin}/api/v1`);
-    expect(await gitHostToken(repo, { token: "gba_test", expectedHost: new URL(host.origin).host })).toMatchObject({ ok: true, user: "phren-agent", agent: true });
+    expect(await gitHostToken(repo, { token: "gba_test", expectedHost: new URL(host.origin).host }, { signed: true })).toMatchObject({ ok: true, user: "phren-agent", agent: true });
     const file = path.join(process.env.PHREN_BRIDGE_HOME!, "git-hosts.json");
     expect(JSON.parse(await readFile(file, "utf8")).hosts["gitboy.example.com"]).toMatchObject({ kind: "gitboy", token: "gba_test", user: "phren-agent", agent: true });
     expect(await listHostTokens()).toEqual([expect.objectContaining({ domain: "gitboy.example.com", kind: "gitboy", user: "phren-agent", agent: true })]);

@@ -1,4 +1,5 @@
 import { gitFeedback } from "./git-feedback.js";
+import type { Asker } from "./git-account-change.js";
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
@@ -527,7 +528,7 @@ export function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, 
     ...(status.state === "queued" ? { queued: true } : {}), ...(status.reason ? { reason: status.reason } : {}) };
 }
 
-export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, headers: IncomingHttpHeaders = {}): Promise<unknown> {
+export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, headers: IncomingHttpHeaders = {}, asker: Asker = { signed: false }): Promise<unknown> {
   if (url.pathname === "/v1/prompt/after-turn" || url.pathname.startsWith("/v1/prompt/after-turn/")) {
     if (!ctx.turnQueue) throw new BridgeError(404, "This Hook has no after-turn queue.");
     return turnQueueRoute(ctx.turnQueue, url.pathname, data);
@@ -544,7 +545,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   if (["/v1/diff", "/v1/git/status", "/v1/git/worktrees"].includes(url.pathname)) {
     return withGitReadDeadline(() => paneRouteOnce(ctx, url, data, response, () => {}, headers));
   }
-  if (url.pathname !== "/v1/prompt") return paneRouteOnce(ctx, url, data, response, () => {}, headers);
+  if (url.pathname !== "/v1/prompt") return paneRouteOnce(ctx, url, data, response, () => {}, headers, undefined, false, asker);
   // A retried send carries its first attempt's id; the Hook answers it with
   // that attempt's reply instead of typing the message a second time.
   const id = deliveryIdSchema.parse(data.deliveryId);
@@ -560,7 +561,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
     () => known?.state === "failed", object(data.target).starting === true);
 }
 
-export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {
+export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false, asker: Asker = { signed: false }): Promise<unknown> {
   const { agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions } = ctx;
   let result: unknown;
   if (url.pathname === "/v1/git/worktrees/remove/preview" || url.pathname === "/v1/git/worktrees/remove") {
@@ -1103,7 +1104,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       result = { ok: true, watch: await ctx.pullWatches.set(cwd, target, pane.terminal_id, { number: asked.number, on: asked.on, remote: asked.expectedRemote }) };
     }
     else if (url.pathname === "/v1/git/pr/feedback") result = await gitFeedback(cwd, data);
-    else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
+    else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data, asker);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
     else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);
     else if (url.pathname === "/v1/git/checkout") result = await gitCheckout(cwd, data);

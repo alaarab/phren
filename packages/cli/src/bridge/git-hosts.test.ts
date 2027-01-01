@@ -8,6 +8,9 @@ import { detectHost, ghEnv, kindFromDomain, parseRemoteUrl } from "./git-hosts.j
 import { gitPulls } from "./git.js";
 import { gitPullRequest } from "./git-publish.js";
 
+/** The phone signed it itself, so it is asked nothing. */
+const owner = { signed: true };
+
 const execFileAsync = promisify(execFile);
 
 describe("git hosts", () => {
@@ -101,11 +104,11 @@ it("keeps asking across background reads until the page confirms display", async
     await execFileAsync("git", ["-C", root, "remote", "add", "origin", "https://code.example/team/app"], { timeout: 5000 });
     expect(await gitPulls(root)).toMatchObject({ ask: true });
     expect(await gitPulls(root)).toMatchObject({ ask: true });
-    expect(await accountRoute("host", { domain: "code.example", shown: true })).toMatchObject({ ok: true });
+    expect(await accountRoute("host", { domain: "code.example", shown: true }, owner)).toMatchObject({ ok: true });
     expect(await gitPulls(root)).toMatchObject({ ask: false });
-    await accountRoute("host", { domain: "code.example", kind: "later" });
+    await accountRoute("host", { domain: "code.example", kind: "later" }, owner);
     expect(await gitPulls(root)).toMatchObject({ ask: false, reason: "unknown-host" });
-    await accountRoute("host", { domain: "code.example", kind: "gitlab" });
+    await accountRoute("host", { domain: "code.example", kind: "gitlab" }, owner);
     expect(await gitPulls(root)).toMatchObject({ host: { kind: "gitlab" }, reason: "auth" });
   } finally {
     vi.unstubAllGlobals(); vi.unstubAllEnvs();

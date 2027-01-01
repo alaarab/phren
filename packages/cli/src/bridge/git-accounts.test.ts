@@ -6,6 +6,9 @@ import { gitHostsFile } from "./git-host-auth.js";
 import { accountRoute } from "./git-accounts.js";
 import { hostJson } from "./git-host-http.js";
 
+/** The phone signed it itself, so it is asked nothing. */
+const owner = { signed: true };
+
 let dir: string;
 const domain = "gitlab.example";
 const kind = "gitlab";
@@ -23,26 +26,26 @@ it("keeps the old account and adds another privately, rechecks and removes one",
   await writeFile(gitHostsFile(), JSON.stringify({ hosts: { [domain]: { kind, token: "secret-one", user: "one" } } }), { mode: 0o600 });
   const log = vi.spyOn(console, "error");
   vi.stubGlobal("fetch", vi.fn(async (_, init) => Response.json({ username: new Headers(init.headers).get("private-token")?.split("-")[1] })));
-  const added = await accountRoute("add", { domain, kind, token: "secret-two" });
-  const listed = await accountRoute("list", {});
+  const added = await accountRoute("add", { domain, kind, token: "secret-two" }, owner);
+  const listed = await accountRoute("list", {}, owner);
   expect(listed.accounts).toHaveLength(2);
   expect(listed.accounts).toEqual(expect.arrayContaining(["one", "two"].map(user => expect.objectContaining({ user, domain, kind, state: "connected" }))));
   if (process.platform !== "win32") expect((await stat(gitHostsFile())).mode & 0o777).toBe(0o600);
   const id = added.account.id;
   vi.stubGlobal("fetch", async () => Response.json({ message: "secret-two" }, { status: 401 }));
-  const checked = await accountRoute("check", { id });
+  const checked = await accountRoute("check", { id }, owner);
   expect(checked.account.state).toBe("sign-in-again");
   expect(JSON.stringify([listed, added, checked, log.mock.calls])).not.toContain("secret-");
-  await accountRoute("remove", { id });
+  await accountRoute("remove", { id }, owner);
   expect(await readFile(gitHostsFile(), "utf8")).toContain("secret-one");
-  expect((await accountRoute("list", {})).accounts).toHaveLength(1);
+  expect((await accountRoute("list", {}, owner)).accounts).toHaveLength(1);
 });
 
 it("refuses untrusted addresses before use and never follows redirects or echoes a credential", async () => {
   const fetch = vi.fn(async () => new Response(null, { status: 307, headers: { location: "https://other.example" } }));
   vi.stubGlobal("fetch", fetch);
   for (const domain of ["a@b.test", "http://gitlab.example", "gitlab.example/path", "gitlab.example:99999", "a.test#x"]) {
-    await expect(accountRoute("add", { domain, kind, token: "private" })).rejects.toThrow();
+    await expect(accountRoute("add", { domain, kind, token: "private" }, owner)).rejects.toThrow();
   }
   await expect(hostJson("http://gitlab.example", { token: "private", scheme: "bearer" })).rejects.toThrow();
   expect(fetch).not.toHaveBeenCalled();
@@ -51,7 +54,7 @@ it("refuses untrusted addresses before use and never follows redirects or echoes
 });
 
 it.each(["access_denied", "expired_token", "success"])("handles device pending, slowdown and %s", async outcome => {
-  expect((await accountRoute("list", {})).gitlabDevice).toBe(false);
+  expect((await accountRoute("list", {}, owner)).gitlabDevice).toBe(false);
   vi.stubEnv("PHREN_GITLAB_CLIENT_ID", "test-app");
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -64,8 +67,8 @@ it.each(["access_denied", "expired_token", "success"])("handles device pending, 
     const value = replies.shift()!;
     return Response.json(value, { status: "error" in value ? 400 : 200 });
   });
-  const start = await accountRoute("device", {});
-  const poll = () => accountRoute("poll", { id: start.id });
+  const start = await accountRoute("device", {}, owner);
+  const poll = () => accountRoute("poll", { id: start.id }, owner);
   now += 5000;
   expect(await poll()).toMatchObject({ state: "pending", interval: 5 });
   now += 5000;
@@ -82,9 +85,9 @@ it("asks once per domain, honors not now, and accepts a later choice", async () 
   vi.stubGlobal("fetch", fetch);
   const domain = "code.example";
   expect(await discoverHost(domain)).toMatchObject({ ask: true });
-  await accountRoute("host", { domain, kind: "later" });
+  await accountRoute("host", { domain, kind: "later" }, owner);
   expect(await discoverHost(domain)).toMatchObject({ ask: false, kind: null });
-  await accountRoute("host", { domain, kind });
+  await accountRoute("host", { domain, kind }, owner);
   expect(await discoverHost(domain)).toMatchObject({ kind });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -92,7 +95,7 @@ it("asks once per domain, honors not now, and accepts a later choice", async () 
 it("lists both gh users without switching the active login", async () => {
   await writeFile(path.join(dir, "hosts.yml"), "github.com:\n  user: sam\n  users:\n    sam:\n      oauth_token: private-sam\n    lee:\n      oauth_token: private-lee\n");
   vi.stubGlobal("fetch", async (_, init) => Response.json({ login: new Headers(init.headers).get("authorization")?.split("-")[1] }));
-  const result = await accountRoute("list", {});
+  const result = await accountRoute("list", {}, owner);
   expect(result.accounts.map((row: { user: string }) => row.user).sort()).toEqual(["lee", "sam"]);
   expect(JSON.stringify(result)).not.toContain("private-");
 });
@@ -112,12 +115,12 @@ it("uses the first account with access and refuses a stale write after removal",
     if (init.method === "PUT") { writes.push(token); return Response.json({ state: "merged" }); }
     return token === "secret-two" ? Response.json([]) : Response.json({}, { status: 404 });
   });
-  for (const token of ["secret-one", "secret-two"]) await accountRoute("add", { domain, kind, token });
+  for (const token of ["secret-one", "secret-two"]) await accountRoute("add", { domain, kind, token }, owner);
   const list = await gitPulls(dir);
   expect(list.account).toMatchObject({ user: "two" });
   const expectedAccount = (list.account as { id: string }).id;
   await gitMergeRequest(dir, { number: 2, expectedAccount });
-  await accountRoute("remove", { id: expectedAccount });
+  await accountRoute("remove", { id: expectedAccount }, owner);
   await expect(gitMergeRequest(dir, { number: 2, expectedAccount })).rejects.toMatchObject({ status: 409 });
   expect(writes).toEqual(["secret-two"]);
 });
@@ -149,7 +152,7 @@ it("handles a configured Enterprise server without gh or forwarding redirects", 
     if (url.endsWith("/merge")) return Response.json({ merged: true });
     return Response.json([]);
   });
-  const { account } = await accountRoute("add", { kind: "github", domain, token: "private-token" });
+  const { account } = await accountRoute("add", { kind: "github", domain, token: "private-token" }, owner);
   expect(await gitPulls(dir)).toMatchObject({ available: true, account: { id: account.id } });
   expect(await gitMergeRequest(dir, { number: 7, expectedAccount: account.id })).toMatchObject({ ok: true });
   expect(calls).toContain("PUT");
@@ -166,11 +169,11 @@ it("disconnects and reconnects one gh login locally, without changing gh", async
   const config = "github.com:\n  user: sam\n  users:\n    sam:\n      oauth_token: private-sam\n    lee:\n      oauth_token: private-lee\n";
   await writeFile(path.join(dir, "hosts.yml"), config);
   vi.stubGlobal("fetch", async (_, init) => Response.json({ login: new Headers(init.headers).get("authorization")?.split("-")[1] }));
-  const { accounts } = await accountRoute("list", {});
-  await accountRoute("remove", { id: accounts[0].id });
-  expect((await accountRoute("list", {})).accounts).toHaveLength(1);
-  await accountRoute("add", { domain: "github.com", kind: "github", user: "sam" });
-  expect((await accountRoute("list", {})).accounts).toHaveLength(2);
+  const { accounts } = await accountRoute("list", {}, owner);
+  await accountRoute("remove", { id: accounts[0].id }, owner);
+  expect((await accountRoute("list", {}, owner)).accounts).toHaveLength(1);
+  await accountRoute("add", { domain: "github.com", kind: "github", user: "sam" }, owner);
+  expect((await accountRoute("list", {}, owner)).accounts).toHaveLength(2);
   expect(await readFile(path.join(dir, "hosts.yml"), "utf8")).toBe(config);
 });
 
@@ -188,12 +191,12 @@ it("pins comments and approvals to the reviewed account", async () => {
     writes.push([url.split("/").at(-1), token]);
     return Response.json({});
   });
-  await accountRoute("add", { domain, kind, token: "secret-one" });
-  const { account } = await accountRoute("add", { domain, kind, token: "secret-two" });
+  await accountRoute("add", { domain, kind, token: "secret-one" }, owner);
+  const { account } = await accountRoute("add", { domain, kind, token: "secret-two" }, owner);
   const data = { number: 7, expectedRemote: "gitlab.example/team/app", expectedAccount: account.id, expectedHeadSha: "a".repeat(40) };
   await gitFeedback(dir, { ...data, action: "comment", body: "Nice" });
   await gitFeedback(dir, { ...data, action: "approve" });
-  await accountRoute("remove", { id: account.id });
+  await accountRoute("remove", { id: account.id }, owner);
   await expect(gitFeedback(dir, { ...data, action: "approve" })).rejects.toMatchObject({ status: 409 });
   expect(writes).toEqual([["notes", "secret-two"], ["approve", "secret-two"]]);
 });
@@ -228,10 +231,10 @@ it("posts form data to a fake GitLab, keeps the device code on the Hook and uses
       return request("http://127.0.0.1:" + address.port + new URL(url).pathname, init);
     });
     vi.stubEnv("PHREN_GITLAB_CLIENT_ID", "test-app");
-    const start = await accountRoute("device", {});
+    const start = await accountRoute("device", {}, owner);
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 6000);
-    const end = await accountRoute("poll", { id: start.id });
+    const end = await accountRoute("poll", { id: start.id }, owner);
     expect(end).toMatchObject({ state: "connected", account: { user: "sam", source: "saved" } });
     expect(JSON.stringify([start, end])).not.toContain("private-");
   } finally {
@@ -246,9 +249,9 @@ it("suggests what a server says it is from one anonymous answer, and leaves the 
   vi.stubGlobal("fetch", fetch);
   const domain = "forge.example";
   expect(await discoverHost(domain)).toEqual({ kind: null, ask: true, suggested: kind });
-  await accountRoute("host", { domain, shown: true });
+  await accountRoute("host", { domain, shown: true }, owner);
   expect(await discoverHost(domain)).toEqual({ kind: null, ask: false, suggested: kind });
-  await accountRoute("host", { domain, kind: "gitboy" });
+  await accountRoute("host", { domain, kind: "gitboy" }, owner);
   expect(await discoverHost(domain)).toEqual({ kind: "gitboy", ask: false });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(fetch).toHaveBeenCalledWith("https://forge.example/", expect.objectContaining({ redirect: "manual", credentials: "omit", method: "HEAD" }));
@@ -301,11 +304,11 @@ it("retries saving an approved device without redeeming the code twice", async (
   ];
   const fetch = vi.fn(async (_url: string) => replies.shift()!);
   vi.stubGlobal("fetch", fetch);
-  const { id } = await accountRoute("device", {});
+  const { id } = await accountRoute("device", {}, owner);
   now += 5000;
-  expect(await accountRoute("poll", { id })).toEqual({ state: "pending", interval: 5 });
+  expect(await accountRoute("poll", { id }, owner)).toEqual({ state: "pending", interval: 5 });
   now += 5000;
-  expect(await accountRoute("poll", { id })).toMatchObject({ state: "connected", account: { user: "sam" } });
+  expect(await accountRoute("poll", { id }, owner)).toMatchObject({ state: "connected", account: { user: "sam" } });
   expect(fetch.mock.calls.map(args => String(args[0])).filter(url => url.endsWith("/oauth/token"))).toHaveLength(1);
 });
 
@@ -355,7 +358,7 @@ it.each([
     return Response.json(url.endsWith("/user") ? { username: "sam" } : []);
   });
   expect(await gitPulls(dir)).toMatchObject({ available: true, account: { user: "sam" } });
-  expect((await accountRoute("list", {})).accounts[0].address).toBe(new URL(api).host);
+  expect((await accountRoute("list", {}, owner)).accounts[0].address).toBe(new URL(api).host);
   expect(calls.length).toBeGreaterThan(1);
   expect(calls.every(url => url.startsWith(api + "/"))).toBe(true);
 });
@@ -533,8 +536,8 @@ it("adds an account at the API address the owner configured, and finds it there"
   await writeFile(path.join(dir, "global"), '[phren "gitlab.example"]\n api = https://api.example:8443/git/api/v4\n');
   const asked: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return Response.json({ username: "sam" }); });
-  expect((await accountRoute("add", { domain, kind, token: "private-one" })).account).toMatchObject({ address: "api.example:8443", state: "connected" });
-  expect((await accountRoute("list", {})).accounts).toMatchObject([{ user: "sam", state: "connected" }]);
+  expect((await accountRoute("add", { domain, kind, token: "private-one" }, owner)).account).toMatchObject({ address: "api.example:8443", state: "connected" });
+  expect((await accountRoute("list", {}, owner)).accounts).toMatchObject([{ user: "sam", state: "connected" }]);
   expect(new Set(asked)).toEqual(new Set(["https://api.example:8443/git/api/v4/user"]));
   expect(await credentials(kind, domain, { origin: "https://api.example:8443" })).toHaveLength(1);
 });
@@ -563,18 +566,18 @@ describe("a browser sign-in after its two hours", () => {
       return answer();
     });
     const first = now + 7_200_000;
-    const { id } = await accountRoute("device", {});
+    const { id } = await accountRoute("device", {}, owner);
     now += 5000;
-    return (await accountRoute("poll", { id })).account as { id: string };
+    return (await accountRoute("poll", { id }, owner)).account as { id: string };
   };
-  const list = async () => (await accountRoute("list", {})).accounts as { id: string; state: string }[];
+  const list = async () => (await accountRoute("list", {}, owner)).accounts as { id: string; state: string }[];
 
   it("renews the token once for everybody who asks, and stays the same account", async () => {
     const { id } = await signIn();
     expect(await list()).toMatchObject([{ id, state: "connected" }]);
     expect(renewals).toEqual([]);
     now += 7_300_000;
-    const all = await Promise.all([list(), list(), accountRoute("check", { id })]);
+    const all = await Promise.all([list(), list(), accountRoute("check", { id }, owner)]);
     expect(all.slice(0, 2)).toMatchObject([[{ id, state: "connected" }], [{ id, state: "connected" }]]);
     expect(all[2]).toMatchObject({ account: { id, state: "connected" } });
     expect(renewals).toEqual(["private-refresh-1"]);

@@ -47,7 +47,7 @@ describe("a review on each host", () => {
   async function review(where: ReturnType<typeof place>, verdict: "comment" | "approve" | "changes", body = "", notes = [note(17, "A missing hour?"), note(16, "Name it keepHour.")]) {
     const reviews = new RequestReviews(), opened = await reviews.open(where) as any;
     const { draft } = await reviews.save(where, { headSha: opened.headSha, account: opened.account, verdict, body, notes, rev: 0 }) as any;
-    return { opened, answer: await reviews.send(where, { rev: draft.rev, headSha: draft.headSha }) as any, again: async (rev: number) => await new RequestReviews().send(where, { rev, headSha: head }) as any };
+    return { opened, answer: await reviews.send(where, { rev: draft.rev, headSha: draft.headSha }, true) as any, again: async (rev: number) => await new RequestReviews().send(where, { rev, headSha: head }, true) as any };
   }
 
   describe("gitboy", () => {
