@@ -16,6 +16,7 @@ import {
 } from "/vendor/kit/index.js";
 import { hookPost, hookGet } from "./api.js";
 import { createTimelineView } from "./chat/timeline-view.js";
+import { createChildView } from "./chat/child-view.js";
 import { createFindBar } from "./chat/find-bar.js";
 import { chatToMarkdown, downloadText, exportFilename, setExportPane, clearExportPane } from "./chat/markdown-export.js";
 import { createLinkWatch, createLinkStrip } from "./chat/link-watch.js";
@@ -245,7 +246,7 @@ export function openChat(el, computerName, child, opts = {}) {
   const timeline = createTimelineView(timelineEl, {
     computer: computerName, target, source,
     openFile: typeof opts.openFile === "function" ? opts.openFile : undefined,
-    openSubagent: (id) => openSubagent(id),
+    openSubagent: (entry) => openSubagentCard(entry),
     insert: (text) => composer.insert(text),
     hasOlder: () => !!history.hasMore && backlogLoaded,
     loadOlder: () => loadOlder(),
@@ -297,6 +298,8 @@ export function openChat(el, computerName, child, opts = {}) {
   let sudoHandle = null;
   let sudoSignature = null;
   let workPopover = null;
+  let childView = null;
+  let childTrail = []; // the children opened before this one: a subagent can open its own
   let workNeedsNewer = false;
   let workMessagesTimer = null;
   let workMessagesLoad = null;
@@ -591,7 +594,8 @@ export function openChat(el, computerName, child, opts = {}) {
   }
   function workTitle(agent) {
     const raw = agent.worktreeName || agent.path || agent.model || "Agent";
-    return String(raw).includes("/") ? basename(raw) : String(raw);
+    // A Codex agent is named by a path, a Claude one by a sentence that may hold a slash.
+    return /^\S*\/\S*$/.test(String(raw)) ? basename(raw) : String(raw);
   }
   function workStateClass(agent) {
     if (agent.failed) return "failed";
@@ -616,7 +620,8 @@ export function openChat(el, computerName, child, opts = {}) {
   function flagNewer() {
     if (workNeedsNewer) return;
     workNeedsNewer = true;
-    if (workPopover && workPopover.el) drawWork(workPopover.kind, workPopover.el, workPopover.childId);
+    if (workPopover && workPopover.el) drawWork(workPopover.kind, workPopover.el);
+    drawChildFoot();
   }
   function canMessage(agent) {
     return !!agent && agent.fanout?.resumable === true && !workNeedsNewer;
@@ -726,7 +731,6 @@ export function openChat(el, computerName, child, opts = {}) {
     if (list._shown === shown) return;
     list._shown = shown;
     list.replaceChildren();
-    if (messages.length === 0) { list.append(node("div", "chat-work-empty", "No messages yet.")); return; }
     for (const message of messages) {
       const row = node("div", "chat-work-message");
       const text = node("div", "chat-work-message-text");
@@ -738,7 +742,7 @@ export function openChat(el, computerName, child, opts = {}) {
 
   function maybeFetchSubagents(force = false) {
     if (!isShown(el)) { subagentsSkipped = true; return; }
-    const interval = workPopover ? 3000 : subagentsInterval;
+    const interval = workPopover || childView ? 3000 : subagentsInterval;
     if (!force && Date.now() - lastSubagentsAt < interval) return;
     lastSubagentsAt = Date.now();
     const read = ++subagentsRead;
@@ -752,14 +756,8 @@ export function openChat(el, computerName, child, opts = {}) {
       // Keep a redraw from wiping a message being typed or a "Clear N finished?" waiting for its answer.
       const typing = !!workPopover && (!!workPopover.el.querySelector(".chat-work-input:focus, .chat-work-confirm")
         || [...workPopover.el.querySelectorAll(".chat-work-input")].some((field) => field.value));
-      if (workPopover && workPopover.childId) {
-        // The timeline can open a child before the tree arrives; fill the view
-        // in once the child resolves.
-        if (!workPopover.childReady && workAgent(workPopover.childId)) {
-          workPopover.childReady = true;
-          drawWork(workPopover.kind, workPopover.el, workPopover.childId);
-        }
-      } else if (workPopover) {
+      updateChild();
+      if (workPopover) {
         // The same tree only moves the running times.
         if (workPopover.drawn === json) paintWorkTimes();
         else if (!typing) drawWork(workPopover.kind, workPopover.el);
@@ -800,7 +798,6 @@ export function openChat(el, computerName, child, opts = {}) {
   }
 
   function closeWork() {
-    stopMessagesPoll();
     if (!workPopover) return;
     workPopover.el.remove();
     workPopover = null;
@@ -812,15 +809,12 @@ export function openChat(el, computerName, child, opts = {}) {
     if (workPopover && !workPopover.el.contains(event.target)) closeWork();
   }
 
-  function drawWork(kind, pop, childId) {
+  function drawWork(kind, pop) {
     if (!pop) return;
     if (workPopover && workPopover.el === pop) {
-      workPopover.childId = childId || null; workPopover.childReady = !childId;
-      workPopover.drawn = childId ? null : lastSubagentsJson; workPopover.times = [];
+      workPopover.drawn = lastSubagentsJson; workPopover.times = [];
     }
-    stopMessagesPoll();
     pop.replaceChildren();
-    if (childId) { drawChildView(kind, pop, childId); return; }
     const members = workMembers(agentsTree, kind === "workers");
     const head = node("div", "chat-pop-head");
     const title = node("div", "chat-pop-title");
@@ -832,7 +826,7 @@ export function openChat(el, computerName, child, opts = {}) {
     if (members.length === 0) {
       list.append(node("div", "chat-work-empty", kind === "workers" ? "No workers running" : "No subagents running"));
     } else {
-      for (const member of members) list.append(workRow(member, kind, pop));
+      for (const member of members) list.append(workRow(member, pop));
     }
     pop.append(list);
   }
@@ -881,34 +875,75 @@ export function openChat(el, computerName, child, opts = {}) {
     return slot;
   }
 
-  function drawChildView(kind, pop, childId) {
-    const member = flattenWork(agentsTree).find(({ agent }) => agent.id === childId);
-    const agent = member && member.agent;
-    if (workPopover) workPopover.childReady = !!agent;
-    const head = node("div", "chat-pop-head");
-    const back = node("button", "chat-pop-back", "\u2190 Back");
-    back.type = "button";
-    back.addEventListener("click", () => drawWork(kind, pop));
-    head.append(back, node("span", null, "Transcript"));
-    pop.append(head);
-
-    const body = node("div", "chat-work-transcript");
-    const lines = node("div", "chat-work-lines");
-    lines.append(node("div", "chat-work-badge", "Loading\u2026"));
-    body.append(lines);
-    const messages = node("div", "chat-work-messages");
-    messages.append(node("div", "chat-work-section", "Messages"));
-    const messageList = node("div", "chat-work-message-list");
-    messageList.append(node("div", "chat-work-empty", canMessage(agent) ? "No messages yet." : messageReason(agent)));
-    messages.append(messageList);
-    body.append(messages);
-    pop.append(body);
-    loadChildTranscript(childId, lines);
-    if (canMessage(agent)) startMessagesPoll(childId, messageList);
-    pop.append(sendBox(agent, (text, done) => sendToChild(agent, text, done)));
+  // ---- one child's conversation, in place of this one (chat/child-view.js) ----
+  function describeChild(id) {
+    const agent = workAgent(id);
+    if (!agent) return null;
+    const running = String(agent.state || "").toLowerCase() === "running" && !agent.failed;
+    return {
+      title: workTitle(agent), running, cwd: child && child.cwd,
+      sub: [isWorker(agent) ? "Worker" : "Subagent", agentLabel(agent.provider), agent.model, agent.branch].filter(Boolean).join(" \u00b7 "),
+      state: `${agent.queued ? "waiting for a slot" : agent.failed && agent.reason ? `failed: ${agent.reason}` : workStateText(agent)}${workElapsed(agent)}`,
+      stateClass: workStateClass(agent), elsewhere: agent.computer && agent.computer.name,
+    };
+  }
+  function openChild(id, trail = []) {
+    closeWork();
+    find.close?.();
+    closeChildView();
+    childTrail = trail;
+    childView = createChildView({
+      computer: computerName, target, childId: id, source: String(workAgent(id)?.provider || source).toLowerCase(),
+      parentTitle: trail.length ? describeChild(trail.at(-1))?.title || "the agent" : title.textContent,
+      connect: connectSocket, readFrame, describe: () => describeChild(id), openFile: typeof opts.openFile === "function" ? opts.openFile : undefined,
+      openSubagent: (entry) => openSubagentCard(entry, [...trail, id]),
+      onBack: () => (trail.length ? openChild(trail.at(-1), trail.slice(0, -1)) : leaveChild()),
+    });
+    el.classList.add("has-child");
+    timelineEl.after(childView.el);
+    drawChildFoot();
+    childView.focus();
+    maybeFetchSubagents(true);
+    clearInterval(childTimer);
+    childTimer = setInterval(() => maybeFetchSubagents(), 3000); // the Hook has no push for the agent tree
+  }
+  let childTimer = null;
+  function closeChildView() {
+    clearInterval(childTimer);
+    stopMessagesPoll();
+    childView?.close();
+    childView = null;
+  }
+  function leaveChild() {
+    closeChildView();
+    el.classList.remove("has-child");
+    composer.focus();
+  }
+  function updateChild() {
+    if (!childView) return;
+    childView.update();
+    const agent = workAgent(childView.childId);
+    if (agent && childView.footer._for !== footKey(agent)) drawChildFoot();
+  }
+  const footKey = (agent) => `${canMessage(agent)}/${isWorker(agent)}`;
+  /** Only a worker can be written to; what was sent and how it went stands above the box. */
+  function drawChildFoot() {
+    if (!childView) return;
+    stopMessagesPoll();
+    const agent = workAgent(childView.childId);
+    const foot = childView.footer;
+    foot._for = agent && footKey(agent);
+    foot.replaceChildren();
+    if (!agent || !isWorker(agent)) return;
+    if (canMessage(agent)) {
+      const list = node("div", "chat-work-message-list");
+      foot.append(list);
+      startMessagesPoll(childView.childId, list);
+    }
+    foot.append(sendBox(agent, (text, done) => sendToChild(agent, text, done)));
   }
 
-  function workRow({ agent, depth }, kind, pop) {
+  function workRow({ agent, depth }, pop) {
     const row = node("div", "chat-work-row");
     row.style.paddingLeft = `${12 + depth * 14}px`;
     const top = node("div", "chat-work-top");
@@ -921,34 +956,25 @@ export function openChat(el, computerName, child, opts = {}) {
     const state = node("div", `chat-work-state ${workStateClass(agent)}`, stateText());
     if (workPopover?.el === pop) workPopover.times.push(() => { const text = stateText(); if (state.textContent !== text) state.textContent = text; });
     top.append(state);
-    top.addEventListener("click", () => drawWork(kind, pop, agent.id));
+    top.tabIndex = 0;
+    top.setAttribute("role", "button");
+    top.addEventListener("click", () => openChild(agent.id));
+    top.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openChild(agent.id); } });
     row.append(top, sendBox(agent, (text, done) => sendToChild(agent, text, done)));
     return row;
   }
 
-  function loadChildTranscript(childId, lines) {
-    hookGet(computerName, "/v1/subagents/transcript", { ...target, child: childId }).then((frame) => {
-      const read = readFrame(frame);
-      lines.replaceChildren();
-      if (!read || read.messages.length === 0) {
-        lines.append(node("div", "chat-work-empty", "Nothing to show yet."));
-        return;
-      }
-      for (const message of read.messages) {
-        const line = node("div", `chat-work-line ${message.role}`);
-        line.textContent = message.text || (message.imageBlocks.length ? "[image]" : "");
-        lines.append(line);
-      }
-    }).catch(() => {
-      lines.replaceChildren(node("div", "chat-work-empty", "Could not read this transcript."));
-    });
-  }
-
-  function openSubagent(id) {
-    if (!id) return;
-    const worker = flattenWork(agentsTree).some(({ agent }) => agent.id === id && isWorker(agent));
-    openWork(worker ? "workers" : "agents");
-    if (workPopover) drawWork(workPopover.kind, workPopover.el, id);
+  /** Open on an agent's card: its tool call is what the Hook lists the child under. */
+  async function openSubagentCard(entry, trail) {
+    const callId = entry?.messages?.[0]?.toolCallID;
+    const listed = () => flattenWork(agentsTree).find(({ agent }) => callId && agent.callId === callId)?.agent;
+    if (!listed()) {
+      try { agentsTree = (await hookGet(computerName, "/v1/subagents", target))?.agents || []; } catch { /* the message below */ }
+      if (closed) return;
+    }
+    const agent = listed();
+    if (agent) openChild(agent.id, trail);
+    else toast("This agent's conversation is not listed any more.");
   }
 
   // ---- copy or save as Markdown ----
@@ -1220,6 +1246,7 @@ export function openChat(el, computerName, child, opts = {}) {
       statusSocket.close();
       linkWatch.destroy();
       closeWork();
+      closeChildView();
       knows?.close?.();
       rememberSelection.destroy?.();
       cardsHandle?.destroy?.();

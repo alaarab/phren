@@ -6,6 +6,14 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Changed
+
+- **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
+
+### Fixed
+
+- **Open on an agent's card** opens that agent. It always said the transcript could not be read.
+
 ## [0.2.1] - 2026-12-31
 
 ### Highlights
