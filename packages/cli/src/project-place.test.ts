@@ -66,8 +66,43 @@ describe("project place", () => {
     fs.mkdirSync(dir, { recursive: true });
     expect(detectProject(base, dir)).toBe("shop");
   });
+  it("keeps a linked worktree submodule separate, even below its root", () => {
+    const job = path.join(tmp.path, "job");
+    const shop = path.join(job, "shop");
+    const src = path.join(shop, "src");
+    fs.mkdirSync(src, { recursive: true });
+    const gitdir = path.join(repo, ".git/worktrees/job");
+    fs.writeFileSync(path.join(job, ".git"), "gitdir: " + gitdir);
+    fs.writeFileSync(path.join(shop, ".git"), "gitdir: " + path.join(gitdir, "modules/shop"));
+    expect.soft(worktrees.resolveRepoRootForPath(src)).toBe(src);
+    expect.soft(detectProject(base, src)).toBeNull();
+    register("shop", shop);
+    expect(detectProject(base, src)).toBe("shop");
+  });
+  it.runIf(process.platform === "linux")("ignores a pin for a case-distinct Linux checkout", () => {
+    const team = path.join(tmp.path, "team");
+    const other = path.join(tmp.path, "Repo");
+    fs.mkdirSync(path.join(other, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(team, "parent"), { recursive: true });
+    fs.writeFileSync(path.join(team, "parent/phren.project.yaml"), JSON.stringify({ sourcePath: other }));
+    addStoreToRegistry(base, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    expect(detectProject(base, other)).toBe("shared/parent");
+  });
+  it.runIf(process.platform === "linux")("uses a named local checkout for a differently cased missing source", () => {
+    register("shop", path.join(tmp.path, "Projects/shop"));
+    const local = path.join(tmp.path, "projects/shop");
+    fs.mkdirSync(local, { recursive: true });
+    expect(detectProject(base, local)).toBeNull();
+    fs.mkdirSync(path.join(local, ".git"));
+    expect(detectProject(base, local)).toBe("shop");
+  });
+  it("folds case only on Windows and macOS", () => {
+    expect(worktrees.containsFolder("/Repo", "/repo/src", "win32")).toBe(true);
+    expect(worktrees.containsFolder("/Repo", "/repo/src", "darwin")).toBe(true);
+    expect(worktrees.containsFolder("/Repo", "/repo/src", "linux")).toBe(false);
+  });
   it("maps Windows worktree paths by whole segments, ignoring case", () => {
-    expect(worktrees.checkoutPath("C:\\Jobs\\ABC\\packages\\shop", "c:/jobs/abc", "D:\\Repo")).toBe("D:/Repo/packages/shop");
-    expect(worktrees.checkoutPath("C:/Jobs/abcdef", "C:/Jobs/abc", "D:/Repo")).toBe("C:/Jobs/abcdef");
+    expect(worktrees.checkoutPath("C:\\Jobs\\ABC\\packages\\shop", "c:/jobs/abc", "D:\\Repo", "win32")).toBe("D:/Repo/packages/shop");
+    expect(worktrees.checkoutPath("C:/Jobs/abcdef", "C:/Jobs/abc", "D:/Repo", "win32")).toBe("C:/Jobs/abcdef");
   });
 });
