@@ -132,7 +132,12 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
   const pipelineState = typeof pipeline.status === "string" ? gitlabState(pipeline.status) : null;
   const checks = checkRuns.length ? gitlabRollup(checkRuns.map(run => run.state as Order)) : pipelineState === "neutral" || pipelineState === "skipped" ? "passing" : pipelineState;
   const pipelineUrl = safeLink(pipeline.web_url);
-  return { ...listed(mr), checks, checkRuns,
+  // Right after a push GitLab may still name the pipeline of the commit before.
+  // A merged-result pipeline runs on a commit of its own, whose parent is the head.
+  const ranOn = typeof pipeline.sha === "string" ? pipeline.sha : "";
+  const checksCurrent = typeof pipeline.id !== "number" || (!!ranOn && (ranOn === mr.sha
+    || await call<Json>(ctx, `/repository/commits/${encodeURIComponent(ranOn)}`).then(({ json }) => { const parents = obj(json).parent_ids; return Array.isArray(parents) && parents.includes(mr.sha); }).catch(() => false)));
+  return { ...listed(mr), checks, checkRuns, ...(checksCurrent ? {} : { checksCurrent: false }),
     ...(reviewDecision ? { reviewDecision } : {}),
     ...gitlabMergeState(mr.detailed_merge_status ?? mr.merge_status),
     ...(typeof pipeline.id === "number" ? { pipeline: { id: pipeline.id, state: pipelineState, ...(pipelineUrl ? { url: pipelineUrl } : {}) } } : {}),

@@ -16,7 +16,8 @@ import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
 import { previewWorktreeRemoval, removeWorktree, type WorktreeRemovalLiveSession } from "./git-worktree-remove.js";
-import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush } from "./git-publish.js";
+import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation } from "./git-publish.js";
+import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { gitApply, gitFile, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
@@ -1079,14 +1080,17 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/worktrees") result = await gitWorktrees(cwd, await worktreeWorkers(target));
     else if (url.pathname === "/v1/git/log") result = await gitLog(cwd, z.coerce.number().int().min(1).max(200).optional().parse(data.limit) ?? 60, z.string().min(1).max(512).optional().parse(data.ref));
     else if (url.pathname === "/v1/git/branches") result = await gitBranches(cwd);
-    else if (url.pathname === "/v1/git/pulls") result = await gitPulls(cwd);
+    else if (url.pathname === "/v1/git/pulls") {
+      const pulls = await gitPulls(cwd);
+      result = data.mergeRule === true ? { ...pulls, mergeAllowed: await automaticMergeAllowed(pulls.remote) } : pulls;
+    }
     else if (url.pathname === "/v1/git/tree") result = await gitTree(cwd, z.string().max(4096).optional().parse(data.path) ?? "", z.boolean().optional().parse(data.ignored) ?? false);
     else if (url.pathname === "/v1/git/stage") result = await gitStage(cwd, data.paths, z.boolean().optional().parse(data.confirmBulk) ?? false);
     else if (url.pathname === "/v1/git/unstage") result = await gitUnstage(cwd, data.paths);
     else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths, data.fingerprints);
     else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message, data.indexTree);
-    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview);
-    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft);
+    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview, publishExpectation(data));
+    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data));
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);

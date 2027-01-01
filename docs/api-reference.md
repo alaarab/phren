@@ -2482,7 +2482,7 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/git/commit` | `message` (required, at most 20,000 characters) | `{ok, sha, short, subject, branch, output?}`. Commits the index only; 409 when nothing is staged. Hooks always run (never `--no-verify`), and a hook's refusal is `{ok: false, output}`. |
-| `POST /v1/git/push` | `confirmDefault?: true` | `{ok, branch, remote, upstream, setUpstream, output}`. Pushes the current branch to its upstream, or to `origin` with the upstream set. Never forced. The default branch (the remote's `HEAD`, else `main`/`master`) is 409 without `confirmDefault`; a detached HEAD or missing remote is 409. |
+| `POST /v1/git/push` | `confirmDefault?: true`, `expectedBranch?`, `expectedHead?` | `{ok, branch, remote, upstream, setUpstream, output}`. Pushes the current branch to its upstream, or to `origin` with the upstream set. Never forced. The default branch (the remote's `HEAD`, else `main`/`master`) is 409 without `confirmDefault`; a detached HEAD or missing remote is 409. With `expectedBranch` or `expectedHead` (capability `gitPinnedPublish`), another branch or commit there now is 409 `git-branch-changed` or `git-head-changed`, and exactly that commit is pushed. `POST /v1/git/pr` takes both too; there `expectedHead` is compared with the pushed branch. |
 | `POST /v1/git/pr` | `draft?: true` | `{ok, url, branch, number?, draft?, existing?}` on the remote's host (see Git hosts): `gh pr create --fill` on GitHub; on GitLab and gitboy a title and body from the commits as `--fill` does. `{ok: false, reason: "missing" \| "auth", message}` when gh is missing or a host isn't signed in; `reason: "failed"` with the host's `output` or `message` otherwise. |
 
 ### Commit detail, branches and sync
@@ -2537,6 +2537,15 @@ Without a token, `/v1/git/pulls` answers `reason: "auth"` with how to connect. O
 `not-found`, `unreachable` and `failed`, each with a `message`; with a token, `account: {source, user?}`
 says where it came from (`environment`, `file` or `cli`) and who it signs in as.
 
+With `mergeRule: true`, `/v1/git/pulls` also answers `mergeAllowed`: whether the release
+rights say in writing (`actions.merge`, else the entry's `default`) that this repository
+may be merged without a click. The repository is matched by the remote of the project's
+own folder, never by a folder name; silence, two projects that disagree, or anything that
+cannot be read is `false`. `POST /v1/git/pr/merge` with `automatic: true` asks the same
+again at that moment and answers `reason: "not-allowed"`. `readAt` is when the host was
+really read, since an answer can come from the cache. On GitLab, `current.checksCurrent:
+false` means the pipeline shown is not the head commit's.
+
 `/v1/git/pulls` `current` also carries `checkRuns: [{name, state, workflow?, url?, seconds?, detail?}]`
 (state `failing`, `pending`, `passing`, `skipped` or `neutral`; failing first, at most 100) and, when the
 host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_REQUESTED`), `mergeState`
@@ -2546,7 +2555,7 @@ host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_R
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
+| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?`, `automatic?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
 | `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook's `git-hosts.json` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; GitHub answers `reason: "unsupported"` (it uses `gh auth login`). |
 
 `phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
@@ -2569,6 +2578,10 @@ since, or a pane moved to another checkout, cannot merge a request with the same
 number and head in a different repository. Hooks that check `expectedRemote`
 advertise `capabilities.gitRemoteIdentity: true`; older ones ignore the field.
 `POST /v1/git/status` returns `defaultBranch`, the branch a push asks to confirm.
+It also returns `base`: `{branch, commits, additions, deletions}`, all work the
+checkout has beyond that branch, committed or not, counted from where the two
+parted. The remote's copy of the branch is used when there is one. `base` is
+`null` without a base or a common history, and absent from older Hooks.
 
 ### Terminal sources and independent overviews
 

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { checkoutGitEnv, git, gitRoot, stagedFingerprint } from "./projects.js";
 import { countGit } from "./metrics.js";
@@ -133,12 +134,28 @@ export async function gitCommit(cwd: string, message: unknown, indexTree?: unkno
   } finally { invalidateTree(root); }
 }
 
+/** What the client looked at before it asked to publish. Another branch or
+ * another commit there now is refused instead of published unseen. */
+const PublishExpectation = z.object({
+  branch: z.string().min(1).max(1024).optional(),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
+});
+type PublishExpectation = z.infer<typeof PublishExpectation>;
+export const publishExpectation = (data: Json): PublishExpectation => PublishExpectation.parse({ branch: data.expectedBranch, head: data.expectedHead });
+
+function requireBranch(branch: string, expected: PublishExpectation): void {
+  if (expected.branch !== undefined && expected.branch !== branch) {
+    throw new BridgeError(409, `The checkout is on ${branch} now, not ${expected.branch}. Nothing was published.`, { code: "git-branch-changed" });
+  }
+}
+
 /** The current branch to its upstream, or to `origin` with the upstream set.
  * Never forced: no `--force`, no `+` refspec, no `--no-verify`. The default
  * branch needs the phone's explicit `confirmDefault`. */
-export async function gitPush(cwd: string, confirmDefault: unknown, review?: unknown): Promise<Json> {
+export async function gitPush(cwd: string, confirmDefault: unknown, review?: unknown, expected: PublishExpectation = {}): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
+  requireBranch(branch, expected);
   const upstreamRemote = await config(root, `branch.${branch}.remote`);
   const merge = await config(root, `branch.${branch}.merge`);
   const tracked = !!upstreamRemote && upstreamRemote !== "." && !!merge?.startsWith("refs/heads/");
@@ -150,10 +167,16 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
   const destination = tracked ? merge!.slice("refs/heads/".length) : branch;
   const fallback = await defaultBranch(root, remote, [destination, branch]);
   let source = `refs/heads/${branch}`;
-  const pinned = review !== undefined;
-  if (pinned || (confirmDefault !== true && (destination === fallback || branch === fallback))) {
+  if (expected.head !== undefined) {
+    if ((await git(root, "rev-parse", source)).trim() !== expected.head) {
+      throw new BridgeError(409, `${branch} has another commit now. Look at it before pushing.`, { code: "git-head-changed" });
+    }
+    source = expected.head;
+  }
+  const pinned = review !== undefined || expected.head !== undefined;
+  if (review !== undefined || (confirmDefault !== true && (destination === fallback || branch === fallback))) {
     const urls = await git(root, "remote", "get-url", "--push", "--all", remote);
-    const sha = (await git(root, "rev-parse", source)).trim();
+    const sha = expected.head ?? (await git(root, "rev-parse", source)).trim();
     const pushReview = createHash("sha256").update(JSON.stringify([branch, remote, urls, destination, sha])).digest("hex");
     if (confirmDefault !== true) {
       throw new BridgeError(409, `${fallback} is the default branch. Confirm to push it.`, { defaultBranch: fallback!, pushReview });
@@ -185,9 +208,15 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
  * `reason: "failed"` with its output, and a request that already exists for
  * the branch is success with `existing: true`. A stubbed host is
  * `reason: "unsupported"`, an unrecognised one `reason: "unknown-host"`. */
-export async function gitPullRequest(cwd: string, draft: unknown): Promise<Json> {
+export async function gitPullRequest(cwd: string, draft: unknown, expected: PublishExpectation = {}): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
+  requireBranch(branch, expected);
+  if (expected.head !== undefined) {
+    const upstream = (await git(root, "for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`)).trim();
+    const pushed = upstream ? (await git(root, "rev-parse", "--verify", "--quiet", upstream).catch(() => "")).trim() : "";
+    if (pushed !== expected.head) throw new BridgeError(409, `${branch} on the remote is not the commit you looked at. Nothing was opened.`, { code: "git-head-changed" });
+  }
   const host = await detectHost(root, branch);
   const provider = providerFor(host);
   if (!provider) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
@@ -202,6 +231,8 @@ const MergeBody = z.object({
   deleteBranch: z.boolean().optional(),
   /** The pulls listing's `remote` the reviewed card came from; a different remote now is refused. */
   expectedRemote: z.string().trim().min(1).max(512).optional(),
+  /** Nobody is clicking: the release rights must say yes at this moment. */
+  automatic: z.boolean().optional(),
 });
 
 /** Merge one pull or merge request on the remote's host. The host decides:
@@ -212,7 +243,8 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
   const root = await repository(cwd);
   const branch = (await git(root, "branch", "--show-current").catch(() => "")).trim();
   const host = await detectHost(root, branch);
-  const { expectedRemote, ...rest } = request;
+  const { expectedRemote, automatic, ...rest } = request;
+  if (automatic && (!expectedRemote || !request.expectedHeadSha)) throw new BridgeError(400, "An automatic merge names its remote and commit.");
   const merge: MergeRequest = rest;
   if (expectedRemote !== undefined) {
     const current = await remoteIdentity(root, host);
@@ -222,6 +254,9 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
       // The refresh the error asks for must read again: gh's choice of repository is not part of the cached listing's key.
       invalidatePulls(root);
       throw new BridgeError(409, "This checkout's remote is not the repository this pull request was reviewed in. Refresh pull requests before merging.", { code: "git-remote-changed" });
+    }
+    if (automatic && !await automaticMergeAllowed(current)) {
+      return { ok: false, reason: "not-allowed", message: "This project's release rights do not allow merging by itself.", host };
     }
     merge.repository = current;
   }

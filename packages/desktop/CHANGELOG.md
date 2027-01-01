@@ -8,6 +8,9 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- **A Git card beside every agent** shows the computer, the branch, the lines changed against its base and the checks, with one button for the next step: Commit, Push, Open pull request, Merge. The words follow your Git host. Fetch, pull, branches and worktrees are in its **⋯** menu. The line count needs an updated Hook on that computer.
+- **Commit** opens a window with the changed files to tick and the chat's title as the first message. Files that change while it is open are shown again before anything is committed.
+- **Do all steps in one go** commits, pushes and opens the request. It merges only if the project's release rights allow merging and the checks pass. Stop after any step: what is done stays done.
 - See requests, checks and issues together on Home. When you use more than one server, choose **All** to filter the lists. GitLab projects show merge requests and pipelines.
 - Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
 - Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.

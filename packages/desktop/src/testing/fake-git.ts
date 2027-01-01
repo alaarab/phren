@@ -43,6 +43,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
     ["feat/login", { upstream: "origin/feat/login", ahead: 0, behind: 0 }],
   ]);
   let fetched = false;
+  let opened = "", made: typeof commits[number] | null = null;
   const calls: FakeGit["calls"] = [];
   const now = Date.now();
   const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
@@ -65,6 +66,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       totalFiles: options.directory ? 3 : 2, branch, upstream: t.upstream ?? null, ahead: t.ahead, behind: t.behind,
       staged: files.filter((f) => f.staged).length, unstaged: files.filter((f) => !f.staged && f.status !== "?").length,
       untracked: readmeStaged ? 0 : 1, additions: 5, deletions: 2, defaultBranch: "main", files,
+      base: { branch: "main", commits: t.ahead + (branch === "main" ? 0 : 2), additions: 28, deletions: 6 },
     };
   }
 
@@ -152,6 +154,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       const message = String(((body ?? {}) as { message?: string }).message ?? "");
       stagedHunks = 0; readmeStaged = false;
       const t = branches.get(branch); if (t) t.ahead++;
+      made = { sha: "f".repeat(40), short: "fffffff", subject: message.split("\n")[0] ?? "", author: "sam", date: ago(0), refs: [], parents: [] };
       return ok({ ok: true, sha: "f".repeat(40), short: "fffffff", subject: message.split("\n")[0], branch });
     },
     "POST /v1/git/push": (_req, body) => {
@@ -162,7 +165,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       const t = branches.get(branch); if (t) { t.ahead = 0; t.upstream ??= `origin/${branch}`; }
       return ok({ ok: true, branch, remote: "origin", upstream: `origin/${branch}`, setUpstream: false, output: "" });
     },
-    "POST /v1/git/log": () => ok({ commits: branch === "main" ? commits : commits.slice(1), uncommitted: { files: 2, additions: 5, deletions: 2 } }),
+    "POST /v1/git/log": () => ok({ commits: [...(made ? [made] : []), ...(branch === "main" ? commits : commits.slice(1))], uncommitted: { files: 2, additions: 5, deletions: 2 } }),
     "POST /v1/git/show": (_req, body) => {
       record("show", body);
       const sha = String(((body ?? {}) as { sha?: string }).sha ?? "");
@@ -214,6 +217,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
     },
     "POST /v1/git/pr": (_req, body) => {
       record("pr", body);
+      opened = branch;
       return ok({ ok: true, host, url: "https://github.com/sam/phren/pull/50" });
     },
     "POST /v1/git/pr/merge": (_req, body) => {
@@ -255,6 +259,9 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
           { name: "lint", workflow: "CI", state: "passing", url: "https://github.com/sam/phren/actions/runs/3" },
           { name: "docs", workflow: "Pages", state: "skipped" },
         ],
+      } : opened === branch ? {
+        number: 50, title: "Wire the login form to the session store", url: "https://github.com/sam/phren/pull/50", head: branch, base: "main",
+        draft: false, state: "OPEN", checks: "pending", mergeState: "BLOCKED", headSha: "f".repeat(40), checkRuns: [{ name: "unit", workflow: "CI", state: "pending" }],
       } : null,
     }),
     "POST /v1/git/worktrees": () => ok({ worktrees: [] }),

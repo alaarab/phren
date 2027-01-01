@@ -170,6 +170,22 @@ work, the app asks before a reload, another address or quitting lets it go, and
 a page that does not answer is closed only when you say so. In the desktop app
 it opens there; in a browser it says to use the app.
 
+Result starts with a Git card: the computer, the branch, the lines changed
+against the base branch (committed or not, counted by the Hook; an older Hook
+gives only the uncommitted ones) and the checks. Its one button is the next
+step, in the Git host's own words: Commit, Push, Open pull request, Fix it,
+Merge, or Merge when checks pass. **⋯** holds the rest. Commit opens a window
+with the files to tick; the checkout is read again before the commit, and a
+change since the list was shown comes back for another look. **Do all steps in
+one go** runs commit, push, open and merge in order, never on the default
+branch. It publishes only the commit you saw: another commit or branch there stops it.
+It merges only when the release rights of this repository's project say `go`
+for merging in writing, asked again right before the merge, and only after the
+same checks, at least one of them a real success, were green in two reads a
+minute apart. The steps and the target branch
+are listed first and asked about once. Stopping or a failure keeps the steps
+already done, and **Continue** goes on from there.
+
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function
 in them, with a count on each file that has some. A citation opens the file at

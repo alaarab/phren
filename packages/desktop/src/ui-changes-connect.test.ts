@@ -88,7 +88,8 @@ it("shows reconciliation output after a successful commit", async () => {
   const view = openChanges(root, { computer: "Desk", child: { target: { source: "claude", session: "chat" } } });
   try {
     await vi.advanceTimersByTimeAsync(0);
-    root.all().find(node => node.textContent === "✓ Commit")!.onclick!();
+    root.all().find(node => node.textContent === "Commit")!.onclick!();
+    root.all().find(node => node.textContent === "Commit 1 file")!.onclick!();
     await vi.advanceTimersByTimeAsync(0);
     expect(hooks.post.mock.calls.some(([, route]) => route === "/v1/git/commit")).toBe(true);
     expect(root.all().some(node => node.textContent === output)).toBe(true);

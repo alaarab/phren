@@ -50,6 +50,27 @@ describe("git routes", () => {
     expect(stamp).not.toBe((await gitStatus(root)).files[0].fingerprint);
   });
 
+  it("counts the branch's work against its base, committed or not", async () => {
+    const { root, git } = await repository();
+    expect((await gitStatus(root)).base).toEqual({ branch: "main", commits: 0, additions: 0, deletions: 0 });
+    await git("switch", "-qc", "topic");
+    await writeFile(path.join(root, "root.txt"), "two\n");
+    await git("commit", "-qam", "change");
+    await writeFile(path.join(root, "folder/inner.txt"), "one\nmore\n");
+    await writeFile(path.join(root, "new.txt"), "a\nb\n");
+    expect((await gitStatus(root)).base).toEqual({ branch: "main", commits: 1, additions: 4, deletions: 1 });
+    // The base moving on is not this branch's work.
+    await git("stash", "-qu"); await git("switch", "-q", "main");
+    await writeFile(path.join(root, "other.txt"), "x\n"); await git("add", "."); await git("commit", "-qm", "other");
+    await git("switch", "-q", "topic");
+    expect((await gitStatus(root)).base).toEqual({ branch: "main", commits: 1, additions: 1, deletions: 1 });
+    // The remote's copy counts when the local one is behind.
+    await git("update-ref", "refs/remotes/origin/main", "topic");
+    expect((await gitStatus(root)).base).toMatchObject({ commits: 0, additions: 0 });
+    await git("checkout", "-q", "--orphan", "fresh");
+    expect((await gitStatus(root)).base).toBeNull();
+  }, windows ? 60_000 : undefined);
+
   it("lists the deleted child when a file replaces its directory", async () => {
     const { root } = await repository();
     await rm(path.join(root, "folder"), { recursive: true });
