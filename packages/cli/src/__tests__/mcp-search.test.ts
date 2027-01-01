@@ -100,6 +100,9 @@ describe("mcp-search: project filter", () => {
   });
 
   it.each([false, true])("marks changed gitboy citations in search (clanker=%s)", async clanker => {
+    // Search loads this on first use, inside its 1.5 s limit. Compiling it here
+    // on a busy computer can take longer than that, which is not what is tested.
+    await import("../bridge/git-host-auth.js");
     writeFile(path.join(tmp.path, "project-a", "FINDINGS.md"), `# project-a Findings\n\n## 2026-10-15\n\n- Redis cache keeps old keys <!-- fid:12345678 -->\n  <!-- phren:cite {"created_at":"2026-10-15T00:00:00Z","file":"src/cache.ts","commit":"abcdef1"} -->\n`);
     writeFile(path.join(tmp.path, "project-a", "phren.project.yaml"), "remote: https://gitboy.example/alice/app.git\n");
     db.close();
