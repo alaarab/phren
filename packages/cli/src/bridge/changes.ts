@@ -288,7 +288,7 @@ export async function startChangeRetention(): Promise<() => void> {
   return () => clearInterval(timer);
 }
 
-interface CachedChanges { files: Map<string, ChangedFile[]>; loaded?: Promise<void> }
+interface CachedChanges { files: Map<string, ChangedFile[]>; /** When each call was recorded; older records have no time. */ at: Map<string, number>; loaded?: Promise<void> }
 
 /** Snapshots live only around a shell call. Persisted results are validated
  * when loaded; the LRU retains at most 16 conversations, including loads. */
@@ -549,7 +549,7 @@ export class ToolChanges {
     } finally { await this.discard(snapshot); }
   }
   private cache(conversation: string): CachedChanges {
-    const entry = this.results.get(conversation) ?? { files: new Map<string, ChangedFile[]>() };
+    const entry = this.results.get(conversation) ?? { files: new Map<string, ChangedFile[]>(), at: new Map<string, number>() };
     this.results.delete(conversation); this.results.set(conversation, entry);
     while (this.results.size > 16) this.results.delete(this.results.keys().next().value!);
     return entry;
@@ -565,6 +565,7 @@ export class ToolChanges {
         try {
           const row = changeRowSchema.parse(JSON.parse(line));
           // Also sanitize old records made before patch redaction existed.
+          if (row.at !== undefined) entry.at.set(row.toolUseId, row.at);
           entry.files.set(row.toolUseId, row.files.map(file => secretName(file.path) || file.redacted || /^(?:Binary files |GIT binary patch)/m.test(file.patch) || secretPatch(file.patch)
             ? { ...file, patch: "", redacted: true } : file));
         } catch { /* Torn or invalid rows are not transcript events. */ }
@@ -575,7 +576,8 @@ export class ToolChanges {
   }
   private async record(conversation: string, toolUseId: string, files: ChangedFile[]) {
     const at = Date.now();
-    (await this.load(conversation)).files.set(toolUseId, files);
+    const entry = await this.load(conversation);
+    entry.files.set(toolUseId, files); entry.at.set(toolUseId, at);
     if (!files.length) return;
     const file = this.file(conversation);
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -585,8 +587,9 @@ export class ToolChanges {
     this.onRecord?.(files);
   }
   /** Every change this conversation's tool calls recorded, oldest first. */
-  async history(conversation: string): Promise<{ toolUseId: string; files: ChangedFile[] }[]> {
-    return [...(await this.load(conversation)).files.entries()].filter(([, files]) => files.length).map(([toolUseId, files]) => ({ toolUseId, files }));
+  async history(conversation: string): Promise<{ toolUseId: string; at?: number; files: ChangedFile[] }[]> {
+    const entry = await this.load(conversation);
+    return [...entry.files.entries()].filter(([, files]) => files.length).map(([toolUseId, files]) => ({ toolUseId, at: entry.at.get(toolUseId), files }));
   }
   async recordedPaths(conversation: string): Promise<string[]> {
     return [...new Set([...(await this.load(conversation)).files.values()].flatMap(files => files.flatMap(file => [file.root, path.resolve(file.root, file.path)])))];

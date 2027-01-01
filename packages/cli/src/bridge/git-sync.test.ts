@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { checkRuns, gitShow, gitStatus } from "./git.js";
+import { checkRuns, gitBranchDiff, gitShow, gitStatus } from "./git.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { BridgeError } from "./protocol.js";
 
@@ -86,6 +86,36 @@ describe("git commit detail, branches and sync", () => {
     const first = await gitShow(root, (await git("rev-parse", "--short", "HEAD~1")).trim()) as unknown as Show;
     expect(first).toMatchObject({ subject: "start", body: "", parents: [] });
     expect(first.files).toEqual([expect.objectContaining({ path: "README.md", status: "A", additions: 1 })]);
+  });
+
+  it("shows the whole branch since its base: commits, uncommitted edits and new files, counted as the card counts them", async () => {
+    const { root, other, git, otherGit } = await clone();
+    await git("switch", "-qc", "topic");
+    await writeFile(path.join(root, "kept.txt"), "a\nb\n");
+    await git("add", "."); await git("commit", "-qm", "Keep");
+    await writeFile(path.join(root, "README.md"), "one\ntwo\n");
+    await writeFile(path.join(root, "fresh.txt"), "x\ny\nz\n");
+    // The base moving on is not the branch's work.
+    await writeFile(path.join(other, "theirs.txt"), "theirs\n");
+    await otherGit("add", "."); await otherGit("commit", "-qm", "Theirs"); await otherGit("push", "-q");
+    await git("fetch", "-q");
+    const diff = await gitBranchDiff(root) as unknown as Show & { base: { branch: string; sha: string }; branch: string };
+    expect(diff).toMatchObject({ base: { branch: "main", sha: (await git("rev-parse", "main")).trim() }, branch: "topic", totalFiles: 3, additions: 6, deletions: 0, truncated: false });
+    const file = (name: string) => diff.files.find(entry => entry.path === name)!;
+    expect(diff.files.map(entry => entry.path).sort()).toEqual(["README.md", "fresh.txt", "kept.txt"]);
+    expect(file("kept.txt")).toMatchObject({ status: "A", additions: 2, sections: [{ kind: "branch", patch: expect.stringContaining("+b") }] });
+    expect(file("README.md").sections[0].patch).toContain("+two");
+    expect(file("fresh.txt")).toMatchObject({ status: "?", additions: 3, sections: [] });
+    const card = (await gitStatus(root)).base;
+    expect(card).toMatchObject({ additions: diff.additions, deletions: diff.deletions });
+  });
+
+  it("answers no base for a branch that shares nothing with one", async () => {
+    const { root, git } = await clone();
+    await git("switch", "-q", "--orphan", "alone");
+    await writeFile(path.join(root, "a.txt"), "a\n");
+    await git("add", "."); await git("commit", "-qm", "Alone");
+    expect(await gitBranchDiff(root)).toMatchObject({ base: null, files: [], totalFiles: 0 });
   });
 
   it("shows a rename with both names and refuses anything but a known hash", async () => {

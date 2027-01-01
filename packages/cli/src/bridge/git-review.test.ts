@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
-import { gitApply, gitFile, patchFiles, sessionChanges } from "./git-review.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ToolChanges } from "./changes.js";
+import { gitApply, gitFile, lastTurn, patchFiles, sessionChanges } from "./git-review.js";
 import { BridgeError } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -103,5 +104,26 @@ describe("git review routes", () => {
     expect(files.map(f => f.path)).toEqual(["a.ts", "b.ts"]);
     expect(files[0]).toMatchObject({ status: "A", added: 13, removed: 2 });
     expect(files[0].edits.map(e => e.toolUseId)).toEqual(["t1", "t3"]);
+  });
+
+  it("reads each recorded edit's time back from the disk; a record older than the times has none", async () => {
+    const home = created = await realpath(await mkdtemp(path.join(tmpdir(), "phren-times-")));
+    vi.stubEnv("PHREN_BRIDGE_HOME", home);
+    const changes = new ToolChanges();
+    try {
+      const files = [{ root: "/r", path: "a.ts", status: "M", patch: "", added: 1, removed: 0 }];
+      await mkdir(path.join(home, "changes"));
+      await writeFile(path.join(home, "changes", "claude_s.jsonl"), [{ toolUseId: "old", files }, { toolUseId: "new", at: 1_767_261_600_000, files }].map(row => JSON.stringify(row)).join("\n") + "\n");
+      expect((await changes.history("claude:s")).map(row => [row.toolUseId, row.at])).toEqual([["old", undefined], ["new", 1_767_261_600_000]]);
+    } finally { await changes.close(); vi.unstubAllEnvs(); }
+  });
+
+  it("keeps the edits since the owner's last message, and says when that moment is not known", () => {
+    const at = (time: string) => Date.parse(`2027-01-01T${time}Z`);
+    const history = [{ id: "old" }, { id: "before", at: at("09:59:59") }, { id: "first", at: at("10:00:00") }, { id: "last", at: at("10:05:00") }];
+    expect(lastTurn(history, "2027-01-01T10:00:00.000Z")!.map(row => row.id)).toEqual(["first", "last"]);
+    expect(lastTurn(history, "2027-01-01T11:00:00.000Z")).toEqual([]);
+    expect(lastTurn(history, undefined)).toBeNull();
+    expect(lastTurn(history, "yesterday")).toBeNull();
   });
 });
