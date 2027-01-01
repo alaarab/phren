@@ -16,7 +16,7 @@ afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
 /** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
  * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
-async function startFakeWorker({ slowPs = false, full = false } = {}) {
+async function startFakeWorker({ slowPs = false, full = false, descendant = false } = {}) {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
   const computer = "11111111-1111-4111-8111-111111111111";
@@ -34,7 +34,13 @@ sleep 1
 PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "provider.cjs"), `
-    process.on("SIGTERM", () => {});
+    if (${descendant}) {
+      require("node:child_process").spawn(process.execPath, ["-e", \`
+        process.on("SIGTERM", () => {});
+        setTimeout(() => process.exit(0), 20000);
+        require("node:fs").writeFileSync("descendant.pid", String(process.pid));
+      \`], { stdio: "ignore" });
+    } else process.on("SIGTERM", () => {});
     setTimeout(() => process.exit(0), 20000);
     if (${full}) setInterval(() => process.stdout.write("event"), 100);
     require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
@@ -240,6 +246,17 @@ it.skipIf(process.platform === "win32")("supervises a resistant provider after a
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
     expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
+  } finally {
+    await cleanup();
+  }
+}, 15_000);
+it.skipIf(process.platform === "win32")("kills a resistant descendant even when its provider exits on TERM", async () => {
+  const { wrapper, cleanup, env } = await startFakeWorker({ descendant: true });
+  try {
+    const pid = await vi.waitFor(() => Number(fs.readFileSync(path.join(env.PHREN_PATH, "descendant.pid"), "utf8")), { timeout: 5_000 });
+    wrapper.kill("SIGTERM");
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(130), { timeout: 5_000 });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })));
   } finally {
     await cleanup();
   }

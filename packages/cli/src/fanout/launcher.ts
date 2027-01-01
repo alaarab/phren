@@ -1,3 +1,4 @@
+import { superviseGroup } from "../process-group.js";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
@@ -121,18 +122,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const password = randomBytes(24).toString("hex");
   let pending = "", stderr = "", cancelled = false;
   let childClosed = false;
-  let escalation: ReturnType<typeof setTimeout> | undefined;
-  const signalChild = (signal: NodeJS.Signals) => {
-    try {
-      if (posix && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch { /* Already exited. */ }
-  };
-  const kill = () => {
-    if (childClosed || escalation) return;
-    signalChild("SIGTERM");
-    escalation = setTimeout(() => signalChild("SIGKILL"), terminationGraceMs);
-  };
+  const kill = () => { if (!childClosed) group.stop("SIGTERM"); };
   const cancel = () => { cancelled = true; kill(); };
   // Listen before spawning: until a listener exists, SIGTERM kills this process outright and leaves the job
   // "running". Listeners run only once this synchronous stretch ends, by which time `child` is set.
@@ -152,6 +142,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     for (const signal of signals) process.off(signal, cancel);
     throw error;
   }
+  const group = superviseGroup(child, terminationGraceMs);
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
   if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
@@ -187,8 +178,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     });
     child.once("close", code => {
       childClosed = true;
-      clearTimeout(escalation);
-      resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
+      void group.finished().then(() => resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1));
     });
   });
   const timer = setInterval(() => {
