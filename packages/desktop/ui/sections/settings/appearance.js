@@ -13,6 +13,7 @@ export function buildAppearance(page) {
   themes.setAttribute("role", "radiogroup");
   themes.setAttribute("aria-label", "Theme");
   const paint = () => {
+    follow.querySelector("input").checked = followsSystem();
     for (const b of themes.children) {
       const on = b.dataset.theme === currentTheme();
       b.classList.toggle("selected", on);
@@ -24,7 +25,7 @@ export function buildAppearance(page) {
     b.dataset.theme = t.id;
     b.setAttribute("role", "radio");
     // A theme picked by hand is meant to stay.
-    b.addEventListener("click", async () => { await followSystem(false); await applyTheme(t.id); follow.querySelector("input").checked = false; });
+    b.addEventListener("click", () => { void applyTheme(t.id); });
     themes.append(b);
   }
   const follow = toggleRow("Follow the computer: Daylight while it is light, your dark theme while it is dark", followsSystem(), (on) => { void followSystem(on); });

@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -1021,7 +1022,11 @@ export const startServer: StartServer = async (o) => {
       res.end("not found");
       return;
     }
+    // Supply the installed themes to the blocking script without a second request
+    // or a stale localStorage snapshot when the computer changed appearance.
+    const tokens = pathname === "/shell/theme-boot.js" ? await readFile(join(UI_DIR, "tokens.json"), "utf8") : null;
     res.writeHead(200, { "Content-Type": contentType(file), ...APP_DOCUMENT_HEADERS });
+    if (tokens) res.write(`const phrenThemeTokens = ${tokens};\n`);
     createReadStream(file).on("error", () => res.destroy()).pipe(res);
   };
 
