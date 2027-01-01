@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -23,6 +23,7 @@ async function openAgents(page: Page) {
   await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(4);
   await page.locator("#list-filter").click();
   await expect(filter(page)).toBeFocused();
@@ -78,6 +79,7 @@ test("pinned rows obey the filter, and the filter is not remembered across a rel
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(filter(page)).toHaveValue("");
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(4);
 });
 

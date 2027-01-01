@@ -1,6 +1,7 @@
 // Quiet: the chats that neither work nor wait, one muted line each.
+import { stopLine } from "../../shell/stopped.js";
 import { el } from "../../dom.js";
-import { projectOf, sessionKind, sessions } from "../../shell/store.js";
+import { asksForYou, projectOf, sessionKind, sessions } from "../../shell/store.js";
 import { stableOrder } from "../refresh.js";
 
 const SHOWN = 8;
@@ -11,12 +12,12 @@ export function createQuiet({ state, block, sessionRow, rowSig, cacheOf, fill })
   const order = stableOrder();
   return function render() {
     const at = (row) => Date.parse(row.child.lastChangedAt) || 0;
-    const rows = order(sessions(state.merged).filter((row) => QUIET.has(sessionKind(row.child))).sort((a, b) => at(b) - at(a)), (row) => row.key);
+    const rows = order(sessions(state.merged).filter((row) => QUIET.has(sessionKind(row.child)) && !asksForYou(row)).sort((a, b) => at(b) - at(a)), (row) => row.key);
     const scope = block("quiet");
     if (scope.hidden !== !rows.length) scope.hidden = !rows.length;
     if (!rows.length) return;
     const nodes = (all ? rows : rows.slice(0, SHOWN)).map((row) => cacheOf("quiet").get(row.key, rowSig(row), () => {
-      const reply = String(row.child.lastReply ?? "").split("\n").find((line) => line.trim());
+      const reply = row.child.agentStatus === "error" ? stopLine(row.child) : String(row.child.lastReply ?? "").split("\n").find((line) => line.trim());
       return sessionRow(row, { tone: row.child.agentStatus === "error" ? "failed" : "idle", sub: reply ? el("span", "home-row-sub", reply) : undefined });
     }));
     if (rows.length > SHOWN) {

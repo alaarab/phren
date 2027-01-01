@@ -53,6 +53,8 @@ export interface OverviewChild {
   branch?: string;
   model?: string;
   approvalPending?: boolean;
+  /** Its last turn broke off; the status stays idle or done (capability `agentErrors`). */
+  stopped?: { reason: "usage-limit" | "server" | "sign-in" | "killed" | "other"; at: string; until?: string; continueAt?: string };
   target?: Target;
   [key: string]: unknown;
 }

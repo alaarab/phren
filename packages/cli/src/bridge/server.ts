@@ -26,6 +26,7 @@ import { handOff } from "./hand-off.js";
 import { sessionStalls } from "./stalls.js";
 import { TurnQueue } from "./turn-queue.js";
 import { turnQueuePaneReader } from "./turn-queue-pane.js";
+import { CONTINUE_TICK_MS, LimitContinues } from "./limit-continue.js";
 import { HandOffQueue } from "./hand-off-queue.js";
 import { allPaneSessions, deliveryReply, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
 import { FanoutMessages } from "./fanout-messages.js";
@@ -395,10 +396,11 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // Wakes the agent of a watched pull request; each one is off until its owner turns it on.
   const pullWatches = modules.has("git") ? new PullWatches({
     takesPrompt: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)) }) : undefined;
+  const limitContinues = new LimitContinues({ guards: target => promptGuards(agentHooks, target) });
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
   const ownerPresses = new OwnerPresses({ phones: () => new OwnerProof().phones(), hold: (card, route, closed) => agentHooks.ownerConfirms.hold(card, route, closed) });
   const requestReviews = modules.has("git") ? new RequestReviews({ press: ownerPresses }) : undefined;
-  const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue, pullWatches }), overviewEvidence(agentHooks));
+  const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue, pullWatches, limitContinues }), overviewEvidence(agentHooks));
   const readWorkspaces = overviewMemory.read;
   // The overview's badge: one read at a time, bounded so a slow housekeeping read cannot hold up resources.
   const overviewBadge = boundedBadge(() => housekeeper ? housekeeper.badge() : Promise.resolve(undefined));
@@ -419,7 +421,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, requestReviews, ownerPresses }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, limitContinues, requestReviews, ownerPresses }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   // A paste into a watched browser arrives as one message.
@@ -521,6 +523,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     void housekeeper?.observe(value)?.catch(() => {});
   }).catch(() => {}); }, ALERT_CHECK_MS);
   const pullWatchTimer = pullWatches ? setInterval(() => { countTick("pull-watch"); void pullWatches.tick(); }, WATCH_TICK_MS) : undefined;
+  const continueTimer = setInterval(() => { countTick("limit-continue"); void limitContinues.tick(); }, CONTINUE_TICK_MS);
   // The last hour behind the phone's small lines (resource-history.ts), a point a minute.
   const historyTimer = setInterval(() => { countTick("resource-history"); void resources.note().catch(() => {}); }, HISTORY_EVERY_MS);
   void resources.note().catch(() => {});
@@ -586,7 +589,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       const macWindowsStopped = stopMacWindows();
       closeMacWindowStreams();
       browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); studio?.close(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
-      for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, pullWatchTimer, historyTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
+      for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, pullWatchTimer, continueTimer, historyTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
       for (const server of [ws, browserWs]) server.clients.forEach(c => c.terminate());
       terminateClosing(); ws.close(); browserWs.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();

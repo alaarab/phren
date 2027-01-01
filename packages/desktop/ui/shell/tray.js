@@ -2,6 +2,7 @@
 // the sessions that need you (a chosen row comes back as phren:open-session,
 // handled with notifications in needs-notify.js). On a Mac,
 // closing the window while the icon is on only hides it, so this keeps running.
+import { stopWords } from "./stopped.js";
 import { approvals } from "./approvals.js";
 import { projectOf, store } from "./store.js";
 import { muted, unmutedRows } from "./muted.js";
@@ -17,6 +18,7 @@ export function trayEnabled() {
 function reason(child) {
   if (child.approvalPending) return "wants approval";
   if (child.agentStatus === "blocked") return "is blocked";
+  if (child.agentStatus === "error") return stopWords(child);
   return "is waiting for you";
 }
 

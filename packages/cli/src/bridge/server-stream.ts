@@ -1,3 +1,4 @@
+import { readTurnFault } from "./turn-fault.js";
 import { stat } from "node:fs/promises";
 import { WebSocket } from "ws";
 import { z } from "zod";
@@ -157,7 +158,10 @@ export function transcriptStreams(ctx: StreamContext) {
           const opening = first && fromMemory && child === null && !!reader;
           const evidence = opening ? availablePaneEvidence(target.server, pane, conversation.session, await paneRecord(target.server, pane, conversation.session).catch(() => undefined), agentHooks)
             : child === null ? await effectivePaneEvidence(target.server, pane, conversation.session, agentHooks, codexQuestions) : { paneStatus: pane.agent_status, record: undefined };
-          const resolvedStatus = resolveEffectiveStatus(evidence);
+          const effective = resolveEffectiveStatus(evidence);
+          // Claude sends no Stop for a turn that broke off; its chat must not go on reading as working.
+          const broke = effective === "working" && !evidence.activeCodexTurn && !evidence.runningChildren ? await readTurnFault(target.source, target.session, evidence.record?.prompt?.at) : undefined;
+          const resolvedStatus = broke ? "idle" : effective;
           if (awaitingTranscript) await findTranscript();
           if (awaitingTranscript) {
             if (first) send(client, { ...emptyPage, type: "backlog", ...conversation });

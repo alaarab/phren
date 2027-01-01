@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -37,6 +37,7 @@ async function start(page: Page, capabilities: Record<string, unknown>, onUsage 
     computers: ["This computer"], noData: [], unreachable: [], at: new Date().toISOString() } }); });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
 }
 
 test("Switch account is the Claude chat's first menu item and resumes the same conversation on the picked account", async ({ page }) => {

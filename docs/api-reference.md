@@ -2693,6 +2693,20 @@ Each tab in the `/v1/workspaces` and `WS /v1/overview` replies carries
 time that tab's `agentStatus` last changed; older Hooks omit it. Only a status
 change resets it, not a title, label or activity-counter change, and a tab seen
 for the first time gets the current time. The Hook persists it across restarts.
+With `capabilities.agentErrors`, a Claude, Codex or OpenCode tab whose last turn
+broke off carries `stopped: {reason, at, until?}`. `reason` is `usage-limit`,
+`server`, `sign-in`, `killed` or `other`, and `until` is when a usage limit ends,
+if the agent's record says so. The error's own text is never in it. `agentStatus`
+stays `idle` or `done`, so an app that does not know the field shows the tab as
+done; the phone may say why once it reads `stopped`. It is absent when the agent
+got over the fault, when a person stopped the turn, and while helpers still run.
+Show a `reason` you do not know as `other`.
+`POST /v1/prompt/when-back` with `{target, at, on}` lets an agent that stopped on a
+usage limit go on by itself: a minute after `until` the Hook sends it `continue`,
+once. `at` is the `stopped.at` the person saw; 409 when the agent moved on since or
+the record names no time. The reply and then the row's `stopped` carry `continueAt`.
+`on: false` takes it back. Another computer or an agent gets 403. Nothing is sent if somebody wrote to the agent meanwhile,
+its chat is gone, or the computer slept a day past the time.
 A tab whose turn ended carries `lastReply` when the Hook has its final message.
 The Hook uses the Stop reply or the final transcript reply when the Stop has
 no text, as with OpenCode. The reply is one plain line of at most 240
