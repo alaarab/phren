@@ -214,6 +214,10 @@ Herdr's key names apply, so overrides in `~/.config/herdr/config.toml` (and
 | z | Zoom the tile |
 | t | Chat / Console |
 
+× on a plain shell ends it, and asks first when a command is running. × on an
+agent only closes its tab: **End agent** in the tab's or the sidebar's menu
+ends the agent.
+
 ⌘\ and ⌘⇧\ split too. You can drag a tab onto a tile's edge to split there.
 **Mirror tab** rebuilds the tiles like the focused session's Herdr tab. The
 layout is saved and restored, and the window itself opens where you left it,
