@@ -166,6 +166,15 @@ test("Home Running low orders exhausted before 92 percent and omits a 20 percent
   await expect(low).toContainText("Exhausted");
   await expect(low).toContainText("92%");
   await expect(low).not.toContainText("Plenty of room chat");
+  // Switch stands beside the words, never on them, and shows its whole label.
+  for (const row of await low.locator(".home-low").all()) {
+    const button = (await row.getByRole("button", { name: /^Switch / }).boundingBox())!;
+    for (const part of [".home-row-title", ".home-row-sub", ".home-low-usage"]) {
+      const words = (await row.locator(part).boundingBox())!;
+      expect(words.x + words.width, part).toBeLessThanOrEqual(button.x);
+    }
+    expect(button.width).toBeGreaterThan(44);
+  }
   // The omitted chat exists in the same live overview, with a usable account.
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator(".sb-row", { hasText: "Plenty of room chat" })).toBeVisible();

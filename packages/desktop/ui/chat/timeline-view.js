@@ -16,6 +16,9 @@ import { createOutline } from "./outline.js";
 import { countOf } from "../text.js";
 import { parseWake } from "../pull-watch.js";
 import { buildWatchCard } from "./watch-card.js";
+import { phrenNotes, phrenNotesTitle } from "./phren-notes.js";
+import { copyPicture, offerCopyPicture } from "./copy-picture.js";
+import { openTabMenu } from "../shell/tab-menu.js";
 
 let styleLinked = false;
 function ensureStyle() {
@@ -89,6 +92,9 @@ function fileReference(text) {
   return { path: file, line: match[2] ? Number(match[2]) : null };
 }
 
+const CLOCK = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>';
+const isQueuedPrompt = (message) => message?.role === "user" && message.isQueued === true;
+
 // One lightbox for the whole app, opened by clicking a loaded thumbnail.
 let lightboxEl = null;
 function lightboxKey(event) { if (event.key === "Escape") { event.preventDefault(); closeLightbox(); } }
@@ -103,7 +109,11 @@ function openLightbox(src, alt) {
     lightboxEl.setAttribute("role", "dialog");
     lightboxEl.addEventListener("click", closeLightbox);
     lightboxEl._img = h("img", "ct-lightbox-img");
-    lightboxEl.append(lightboxEl._img);
+    offerCopyPicture(lightboxEl._img, lightboxEl._img);
+    const copy = h("button", "ct-lightbox-copy", "Copy picture");
+    copy.type = "button";
+    copy.addEventListener("click", (event) => { event.stopPropagation(); void copyPicture(lightboxEl._img); });
+    lightboxEl.append(lightboxEl._img, copy);
   }
   lightboxEl._img.src = src;
   lightboxEl._img.alt = alt || "Image";
@@ -210,7 +220,6 @@ export function createTimelineView(container, ctx = {}) {
 
   /** @type {Map<string, { el: HTMLElement, key: string, live?: () => void }>} */
   const rows = new Map();
-  let jobsEl = null;
   let previewView = null;     // the reply still arriving: { row, turn, reveal }
   let atBottom = true;
   let reader = { following: true, touching: false };
@@ -219,6 +228,8 @@ export function createTimelineView(container, ctx = {}) {
   let reachTopFired = false;
   const onTop = [];
   let expandedAll = false;    // the fold is open, every turn drawn
+  let turnsShown = 2;         // turns drawn while folded; grows until the view is full
+  let filledFor = null;       // the newest turn that count was found for
   let shownFrom = null;       // an entry of the oldest turn drawn while folded
   let foldHidden = false;     // this render hid turns behind the fold
   let lastPreparation = null; // re-render arguments for the fold's click
@@ -351,6 +362,7 @@ export function createTimelineView(container, ctx = {}) {
   // leaving them a "Latest messages" they never scrolled away from.
   const follow = new ResizeObserver(() => {
     if (!atBottom || detached) return;
+    if (underfilled()) { render(lastPreparation, lastPreview); return; } // a taller pane, or one shown again
     scrollToBottom();
     jump.hidden = true;
   });
@@ -426,6 +438,7 @@ export function createTimelineView(container, ctx = {}) {
         if (dropped) return;
         fillThumb(button, img, "loaded");
         button.addEventListener("click", () => openLightbox(objectUrl, img.alt));
+        offerCopyPicture(button, img);
       } catch {
         if (dropped) return;
         fillThumb(button, h("span", "ct-image-fail", "Image unavailable"), "failed");
@@ -497,15 +510,18 @@ export function createTimelineView(container, ctx = {}) {
     }
   }
 
-  /** A message that still waits is shown once, above the input with its actions (pending-queue.js, composer.js), not here too. */
-  const waitsAbove = (entry) => (entry.pendingEcho ? entry.pendingEcho.waits === true : entry.messages[0]?.role === "user" && entry.messages[0].isQueued);
-  const shownEntries = (preparation) => ((preparation && preparation.entries) || []).filter((entry) => !waitsAbove(entry));
+  /** A message that waits is one bubble: the agent's own row once it lists it, the sent copy until then. */
+  const shownElsewhere = (entry) => (entry.pendingEcho ? entry.pendingEcho.waits === true
+    : isQueuedPrompt(entry.messages[0]) && ctx.queued?.withdrawn(entry.messages[0]) === true);
+  const shownEntries = (preparation) => ((preparation && preparation.entries) || []).filter((entry) => !shownElsewhere(entry));
+
+  /** Earlier turns are folded away while part of the view stays empty. */
+  const underfilled = () => foldHidden && scroll.clientHeight > 0 && column.offsetHeight < scroll.clientHeight;
 
   function render(preparation, preview) {
     lastPreparation = preparation;
     lastPreview = preview;
     const entries = shownEntries(preparation);
-    const jobs = (preparation && preparation.jobs) || [];
     const requests = new Map();
     for (const turn of groupTurns(entries)) {
       const finished = turn.find(entry => entry.turnActivity && !entry.turnActivity.isLive);
@@ -519,14 +535,14 @@ export function createTimelineView(container, ctx = {}) {
     const anchor = stick || detached ? null : readingAnchor();
 
     const ordered = [];
-    jobsEl = updateJobs(jobsEl, jobs);
-    if (jobsEl) ordered.push(jobsEl);
 
     const ids = entries.map((entry, index) => entry.id || entry.placeholderIdentifier || `row:${index}`);
     const turns = groupTurns(entries);
-    // The last two turns are drawn. A reader who has scrolled away keeps the ones they had: a new
-    // prompt folds the turn above it only once they are back at the bottom.
-    let firstShown = Math.max(0, turns.length - 2);
+    // The last two turns are drawn, and as many above them as it takes to fill the view. A reader who has
+    // scrolled away keeps the ones they had: a new prompt folds the turn above it only once they are back at the bottom.
+    const lastTurn = turns.at(-1)?.[0]?.id;
+    if (lastTurn !== filledFor) { filledFor = lastTurn; turnsShown = 2; }
+    let firstShown = Math.max(0, turns.length - turnsShown);
     if (!stick && !expandedAll && shownFrom !== null) {
       const held = turns.findIndex((turn) => turn.some((entry) => entry.id === shownFrom));
       if (held >= 0) firstShown = Math.min(firstShown, held);
@@ -587,6 +603,7 @@ export function createTimelineView(container, ctx = {}) {
     const previewRow = previewRowFor(preview);
     if (previewRow) ordered.push(previewRow);
     reconcile(ordered);
+    if (stick && !detached && underfilled()) { turnsShown += 1; render(preparation, preview); return; }
 
     liveUpdaters = live;
     if (detached) {
@@ -704,9 +721,46 @@ export function createTimelineView(container, ctx = {}) {
     return copy;
   }
 
+  /** The small clock on a message that waits for the agent. With `menu` it opens what can be done about it. */
+  function waitingMark(menu) {
+    const mark = h(menu ? "button" : "span", "ct-waiting");
+    mark.innerHTML = CLOCK;
+    const label = menu ? "Waiting for the agent. Send now, edit or cancel" : "Waiting for the agent";
+    mark.title = label;
+    mark.setAttribute("aria-label", label);
+    if (menu) { mark.type = "button"; mark.setAttribute("aria-haspopup", "menu"); mark.addEventListener("click", menu); }
+    else mark.setAttribute("role", "img");
+    return mark;
+  }
+
+  function waitingBubble(text, files, menu) {
+    const row = h("div", "ct-msg-row ct-user-row ct-waits");
+    const bubble = h("div", "ct-user-bubble");
+    if (text.trim() || !files) renderMarkdown(bubble, kit.VoiceMarker.hidden(text) || "[image]");
+    if (files) bubble.append(h("div", "ct-waiting-files", `Attached: ${files}`));
+    row.append(waitingMark(menu), bubble);
+    if (menu) bubble.addEventListener("contextmenu", menu);
+    return row;
+  }
+
+  function buildQueuedBubble(message) {
+    const shown = ctx.queued?.shown(message) ?? { text: message.text, files: "" };
+    let row = null;
+    const menu = (event) => {
+      const items = ctx.queued.actions(); // read at the press: how many wait changes under it
+      if (!items.length) return;
+      event.preventDefault();
+      const mark = row.querySelector(".ct-waiting"), at = mark.getBoundingClientRect();
+      openTabMenu({ items, x: event.clientX || at.left, y: event.clientY || at.bottom + 4, label: "Waiting message", returnTo: mark });
+    };
+    row = waitingBubble(shown.text, shown.files, ctx.queued ? menu : null);
+    return row;
+  }
+
   function buildUserBubble(message) {
     const wake = parseWake(message.text);
     if (wake) return buildWatchCard(wake);
+    if (isQueuedPrompt(message)) return buildQueuedBubble(message);
     const row = h("div", "ct-msg-row ct-user-row");
     const spoken = /^\s*\[voice\]/i.test(message.text);
     if (spoken) row.append(h("span", "ct-spoken", "mic"));
@@ -969,6 +1023,7 @@ export function createTimelineView(container, ctx = {}) {
   }
 
   function buildPendingEcho(echo) {
+    if (echo.deliveryState === "queued") return waitingBubble(echo.text === "[image]" ? "" : echo.text, echo.files, null);
     const row = h("div", "ct-msg-row ct-user-row ct-pending");
     const bubble = h("div", "ct-user-bubble");
     renderMarkdown(bubble, kit.VoiceMarker.hidden(echo.text));
@@ -1033,13 +1088,23 @@ export function createTimelineView(container, ctx = {}) {
   }
 
   function buildHookContext(message) {
-    const first = message.text.split("\n", 1)[0].replace(/◆/g, "").trim();
+    const notes = phrenNotes(message.text);
     const header = h("button", "ct-note-row");
     header.append(h("span", "ct-note-mark", "◆"));
-    header.append(h("span", "ct-note-text", first || "phren context"));
+    header.append(h("span", "ct-note-text", phrenNotesTitle(notes)));
     header.append(h("span", "ct-chevron", "⌄"));
-    const body = h("pre", "ct-pre ct-note-body");
-    body.textContent = message.text;
+    if (!notes.length) {
+      const body = h("pre", "ct-pre ct-note-body");
+      body.textContent = message.text;
+      return expandable(header, body, "ct-hook-context");
+    }
+    const body = h("div", "ct-note-body ct-phren-notes");
+    for (const note of notes) {
+      const item = h("div", "ct-phren-note");
+      if (note.project) item.append(h("div", "ct-phren-note-from", note.project));
+      item.append(h("div", "ct-phren-note-text", note.text));
+      body.append(item);
+    }
     return expandable(header, body, "ct-hook-context");
   }
 
@@ -1444,75 +1509,9 @@ export function createTimelineView(container, ctx = {}) {
     body.append(raw);
   }
 
-  function updateJobs(tray, jobs) {
-    if (!jobs || jobs.length === 0) { if (tray) tray.remove(); return null; }
-    if (!tray) {
-      tray = h("div", "ct-jobs");
-      tray.dataset.open = "0";
-      const head = h("button", "ct-jobs-head");
-      head.type = "button";
-      tray._head = head;
-      tray.append(head);
-      const list = h("div", "ct-jobs-list");
-      list.hidden = true;
-      tray._list = list;
-      tray.append(list);
-      head.addEventListener("click", () => {
-        const open = tray.dataset.open !== "1";
-        tray.dataset.open = open ? "1" : "0";
-        list.hidden = !open;
-        head.querySelector(".ct-chevron").classList.toggle("open", open);
-      });
-    }
-    // Only the running times move between most renders; they are updated in place, so an open list keeps its rows.
-    tray._jobs = jobs;
-    const signature = JSON.stringify(jobs.map((job) => [job.id, job.title, job.command, job.state, job.output]));
-    if (signature === tray._signature) { paintJobTimes(tray); return tray; }
-    tray._signature = signature;
-    const running = jobs.filter((job) => job.state.kind === "running").length;
-    const head = tray._head;
-    head.replaceChildren();
-    head.append(h("span", "ct-note-mark", "↻"));
-    head.append(h("span", "ct-jobs-title", "Background"));
-    head.append(h("span", "ct-jobs-count", running > 0 ? `${running} running` : "done"));
-    head.append(h("span", `ct-chevron${tray.dataset.open === "1" ? " open" : ""}`, "⌄"));
-    const list = tray._list;
-    list.replaceChildren();
-    for (const job of jobs) {
-      const row = h("div", "ct-job");
-      const top = h("div", "ct-job-top");
-      top.append(h("span", `ct-dot ct-dot-${job.state.kind === "running" ? "working" : "done"}`));
-      top.append(h("span", "ct-job-title", job.title));
-      top.append(h("span", "ct-job-status", jobStatus(job)));
-      row.append(top);
-      row.append(h("div", "ct-job-command", new kit.ToolOutputPreview(job.command, 4, 640).text));
-      if (job.state.kind === "running") { /* ticks via title only */ }
-      else if (job.output) row.append(h("pre", "ct-pre", new kit.ToolOutputPreview(job.output, 8, 1_200).text));
-      list.append(row);
-    }
-    return tray;
-  }
-
-  function paintJobTimes(tray) {
-    const states = tray._list.querySelectorAll(".ct-job-status");
-    tray._jobs.forEach((job, index) => {
-      const text = jobStatus(job);
-      if (states[index] && states[index].textContent !== text) states[index].textContent = text;
-    });
-  }
-
-  function jobStatus(job) {
-    const end = job.finishedAt ? Date.parse(job.finishedAt) : Date.now();
-    const duration = kit.ElapsedTime.text(Math.max(0, Math.trunc((end - Date.parse(job.startedAt)) / 1000)));
-    if (job.state.kind === "running") return `running · ${duration}`;
-    const exit = job.state.exitCode !== null && job.state.exitCode !== undefined ? ` · exit ${job.state.exitCode}` : "";
-    return `finished${exit} · ${duration}`;
-  }
-
   let liveUpdaters = [];
   const tick = setInterval(() => {
     for (const fn of liveUpdaters) fn();
-    if (jobsEl) paintJobTimes(jobsEl);
   }, 1000);
 
   return {

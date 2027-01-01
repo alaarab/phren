@@ -1,4 +1,4 @@
-import { AgentQueuedMessages } from "/vendor/kit/index.js";
+import { AgentQueuedMessages, ElapsedTime } from "/vendor/kit/index.js";
 import { el as node } from "../dom.js";
 import { agentLabel } from "../harness.js";
 // Phren desktop chat composer. Plain browser ES module, no framework.
@@ -15,13 +15,14 @@ import { agentLabel } from "../harness.js";
 //   reconcileTranscript(messages, acknowledgementID), pendingEchoes(), destroy()
 // }
 // A left-footer button whose callback is missing is hidden. jobs are
-// [{ id, label, state, detail? }]; the collapsed Background strip is
+// [{ id, label, startedAt, detail? }], the running ones only; the collapsed Background strip is
 // remembered per target.
 // The pure helpers below carry no DOM so they import and test in Node.
 
 import { hookPost, hookGet } from "../api.js";
 import { pasteBecomesAttachment, PASTE_ATTACHMENT_NAME } from "./send-behavior.js";
 import { createPendingQueue } from "./pending-queue.js";
+import { openTabMenu } from "../shell/tab-menu.js";
 import { createRecall } from "./recall.js";
 import { createPromptHistory, historyKey } from "./prompt-history.js";
 
@@ -416,6 +417,7 @@ export function createComposer({ computer, target, provider, branch, project, on
         else { entry.hidden = true; submissions.delete(entry.id); } // taken back: its receipt must not restore a second draft
       }
       renderPending(); updateGhost(); emitAll();
+      for (const message of messages) emit(message.id, message.text, "withdrawn"); // one sent elsewhere has no entry here, and its bubble still goes
     },
     editDraft: (text, messages = []) => {
       const entries = heldEntries(messages).filter(entry => entry.job?.sending.length);
@@ -485,8 +487,8 @@ export function createComposer({ computer, target, provider, branch, project, on
     pendingEl.replaceChildren();
     let shown = 0;
     for (const [id, entry] of pendings) {
-      // A bubble shows one that is on its way, the agent's own row one that waits there.
-      if (entry.hidden || entry.heldBy || entry.released || entry.state === "pending" || entry.state === "delivered") continue;
+      // A bubble in the chat shows one that is on its way or waits; only what went wrong needs a line here.
+      if (entry.hidden || entry.heldBy || entry.released || !["failed", "unknown"].includes(entry.state)) continue;
       shown++;
       const row = node("div", "pc-pending-row");
       row.append(node("span", "pc-pending-msg", entry.text || "[image]"));
@@ -499,13 +501,10 @@ export function createComposer({ computer, target, provider, branch, project, on
         again.addEventListener("click", () => entry.retry && entry.retry());
         row.append(again);
       }
-      // Hiding takes nothing back: while it certainly still goes, a × would read as Cancel and invite a second send.
-      if (entry.state !== "queued") {
-        const remove = node("button", "pc-pending-x", "\u00d7");
-        remove.title = entry.state === "unknown" ? "Hide. It may still have been sent." : "Remove";
-        remove.addEventListener("click", () => { cancelPending(id); });
-        row.append(remove);
-      }
+      const remove = node("button", "pc-pending-x", "\u00d7");
+      remove.title = entry.state === "unknown" ? "Hide. It may still have been sent." : "Remove";
+      remove.addEventListener("click", () => { cancelPending(id); });
+      row.append(remove);
       pendingEl.append(row);
     }
     pendingEl.hidden = shown === 0;
@@ -513,9 +512,7 @@ export function createComposer({ computer, target, provider, branch, project, on
 
   function pendingLabel(entry) {
     if (entry.state === "failed") return entry.reason ? `Failed: ${entry.reason}` : "Failed";
-    if (entry.state === "queued") return "Queued";
-    if (entry.state === "unknown") return entry.reason ? `Unknown: ${entry.reason}` : "Unknown";
-    return "Sending\u2026";
+    return entry.reason ? `Unknown: ${entry.reason}` : "Unknown";
   }
 
   function setPending(id, text, state, reason) {
@@ -729,19 +726,21 @@ export function createComposer({ computer, target, provider, branch, project, on
 
   async function send(afterTurn = false) {
     if (!hasDraft() || submitting || attachments.some(att => !att.base64)) return;
-    if (working && heldQueue.capable() && !isSlashCommand(input.value) && !afterTurn) {
-      openPopover(primaryBtn, (body) => {
-        const now = node("button", "pc-send-choice", "Send now"); now.type = "button";
-        now.addEventListener("click", () => { closePopover(); void submitDraft(false); });
-        const later = node("button", "pc-send-choice", "After this turn"); later.type = "button";
-        later.disabled = !heldQueue.capable();
-        if (later.disabled) later.title = `Needs a newer Phren on ${computer}`;
-        later.addEventListener("click", () => { closePopover(); void send(true); });
-        body.append(now, later); now.focus();
-      });
-      return;
-    }
+    // The next message is usually typed straight away, whatever sent this one.
+    input.focus();
     await submitDraft(afterTurn);
+  }
+
+  /** Sending never asks. Holding a message back until the turn ends is the right-click on Send, as the
+   *  phone has it under a long press. */
+  function offerAfterTurn(event) {
+    if (!working || !hasDraft() || !heldQueue.capable() || isSlashCommand(input.value)) return;
+    event.preventDefault();
+    const at = primaryBtn.getBoundingClientRect();
+    openTabMenu({ items: [
+      { id: "send-now", label: "Send now", run: () => void send() },
+      { id: "send-after-turn", label: "After this turn", run: () => { input.focus(); void send(true); } },
+    ], x: event.clientX || at.left, y: event.clientY || at.top, label: "How to send", returnTo: input });
   }
 
   async function submitDraft(afterTurn) {
@@ -1079,7 +1078,9 @@ export function createComposer({ computer, target, provider, branch, project, on
   modelSelect.button.addEventListener("click", (event) => { event.stopPropagation(); openModelsMenu(modelSelect.button); });
   effortSelect.button.addEventListener("click", (event) => { event.stopPropagation(); openPopover(effortSelect.button, drawEfforts); });
   extrasBtn.addEventListener("click", (event) => { event.stopPropagation(); openPopover(extrasBtn, drawExtras); });
-  primaryBtn.addEventListener("click", () => { if (working && !hasDraft()) stop(); else send(); });
+  // Sending empties the box and turns this button into Stop: the second click of a double click is not meant for it.
+  primaryBtn.addEventListener("click", (event) => { if (!working || hasDraft()) send(); else if (event.detail < 2) stop(); });
+  primaryBtn.addEventListener("contextmenu", offerAfterTurn);
 
   function buildRing(percent) {
     if (percent === null) return null;
@@ -1184,14 +1185,24 @@ export function createComposer({ computer, target, provider, branch, project, on
     bgList.replaceChildren();
     for (const job of backgroundJobs) {
       const row = node("div", "pc-bg-row");
-      row.append(node("span", `pc-bg-dot ${String(job.state || "").toLowerCase()}`));
+      row.append(node("span", "pc-bg-dot working"));
       const main = node("div", "pc-bg-main");
       main.append(node("div", "pc-bg-label", job.label || "Job"));
       if (job.detail) main.append(node("div", "pc-bg-detail", job.detail));
-      row.append(main, node("span", "pc-bg-state", String(job.state || "")));
+      row.append(main, node("span", "pc-bg-state", runningFor(job)));
       bgList.append(row);
     }
   }
+  const runningFor = (job) => ElapsedTime.text(Math.max(0, Math.trunc((Date.now() - Date.parse(job.startedAt)) / 1000)) || 0);
+  // Only the times move between most updates; they are written in place, so an open list keeps its rows.
+  const bgTick = setInterval(() => {
+    if (backgroundEl.hidden || bgList.hidden) return;
+    const times = bgList.querySelectorAll(".pc-bg-state");
+    backgroundJobs.forEach((job, index) => {
+      const text = runningFor(job);
+      if (times[index] && times[index].textContent !== text) times[index].textContent = text;
+    });
+  }, 1000);
   bgHead.addEventListener("click", () => {
     if (!backgroundJobs.length) return;
     backgroundOpen = !backgroundOpen;
@@ -1414,15 +1425,19 @@ export function createComposer({ computer, target, provider, branch, project, on
     pendingEchoes() {
       return [...pendings].filter(([, entry]) => !entry.hidden).map(([id, entry]) => ({
         id, text: entry.text, images: [], submittedAt: entry.submittedAt, deliveryState: entry.state,
-        waits: !entry.released && (entry.state === "queued" || !!entry.heldBy), // it is in the list above the input
+        files: attachmentNames(entry).join(", "),
+        waits: !entry.released && !!entry.heldBy, // the agent's own row shows it
       }));
     },
+    /** For the bubbles of messages the agent still holds. */
+    queued: { actions: heldQueue.agentActions, shown: heldQueue.shown, withdrawn: heldQueue.withdrawn },
     onDelivery(fn) {
       deliveryHandlers.push(fn);
       return () => { deliveryHandlers = deliveryHandlers.filter((f) => f !== fn); };
     },
     destroy() {
       destroyed = true;
+      clearInterval(bgTick);
       submissionListeners.delete(trackSubmission);
       if (enqueueAttempt?.view === finishEnqueue) {
         enqueueAttempt.view = null;
