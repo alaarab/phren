@@ -137,6 +137,37 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
+  it.each(["log", "snapshot"])("ignores a foreign %s when resuming outside a project", async (kind) => {
+    const env = { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir };
+    const args = ["--yolo", "--no-subagents", "--output-format", "json", "first"];
+    const first = await run(args, workDir, env);
+    expect(first.code).toBe(0);
+    const [parent] = listEventLogs(storeDir);
+    expect(fs.existsSync(sessionFileForId(storeDir, parent.sessionId, "-messages"))).toBe(true);
+    if (kind === "snapshot") fs.unlinkSync(parent.file);
+    const other = path.join(workDir, "other");
+    fs.mkdirSync(other);
+    const next = await run(["--resume", ...args], other, env);
+    expect(next.code).toBe(0);
+    expect(next.stderr).toContain("No previous session to resume");
+  }, 90_000);
+
+  it("allows an explicit session in another folder and resumes its child there", async () => {
+    const env = { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir };
+    const args = ["--yolo", "--no-subagents", "--output-format", "json", "next"];
+    const first = await run(args, workDir, env);
+    const parent = JSON.parse(first.stdout).session_id;
+    const other = path.join(workDir, "other");
+    fs.mkdirSync(other);
+    const named = await run(["--session", parent, ...args], other, env);
+    const child = JSON.parse(named.stdout).session_id;
+    const header = loadEventLog(eventLogPath(storeDir, child)).header;
+    expect(header.parentSession).toBe(parent);
+    expect(header.cwd).toBe(other);
+    const resumed = await run(["--resume", ...args], other, env);
+    expect(loadEventLog(eventLogPath(storeDir, JSON.parse(resumed.stdout).session_id)).header.parentSession).toBe(child);
+  }, 90_000);
+
   it("--output-format json prints exactly one result object on stdout", async () => {
     const { stdout, code } = await run(
       ["--yolo", "--no-subagents", "--output-format", "json", "Run echo replay-fixture-7 and report the marker."],

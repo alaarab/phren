@@ -502,8 +502,8 @@ export async function runAgentCli(raw: string[]) {
         process.exit(1);
       }
     } else {
-      latest = phrenCtx
-        ? findLatestEventLog(sessionRoot, phrenCtx.project ?? undefined)
+      latest = phrenCtx?.project
+        ? findLatestEventLog(sessionRoot, phrenCtx.project)
         : findLatestEventLog(sessionRoot, undefined, process.cwd());
     }
     if (latest) {
@@ -522,11 +522,12 @@ export async function runAgentCli(raw: string[]) {
           );
         }
         // A failure to write the child must not select a different conversation.
-        return persistFork(sessionRoot, parent, logSessionId, streamInput);
+        return persistFork(sessionRoot, parent, logSessionId, streamInput, cwd);
       }
     }
-    if (args.resumeId || !phrenCtx) return undefined; // a named session never falls back to another one
-    const priorSnapshot = loadLastSessionSnapshot(phrenCtx.phrenPath, phrenCtx.project ?? undefined);
+    // Legacy snapshots have no cwd to match outside a known project.
+    if (args.resumeId || !phrenCtx?.project) return undefined;
+    const priorSnapshot = loadLastSessionSnapshot(phrenCtx.phrenPath, phrenCtx.project);
     if (priorSnapshot && priorSnapshot.messages.length > 0) {
       if (args.verbose) {
         process.stderr.write(
