@@ -601,6 +601,16 @@ export interface ChangedDeclaration {
   uses: number;
 }
 
+// Git quotes unusual paths with C escapes, encoding UTF-8 bytes in octal.
+function diffPath(target: string): string {
+  if (!target.startsWith('"') || !target.endsWith('"')) return target;
+  const escapes: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+  return target.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\(.)/g, (match, char) => {
+    if (char) return escapes[char] ?? char;
+    return Buffer.from(match.slice(1).split("\\").map(byte => parseInt(byte, 8))).toString("utf8");
+  });
+}
+
 /**
  * Added line numbers (in the new file) per path, from a unified diff: a
  * `git diff`/`git show` patch or one of the Hook's recorded tool changes.
@@ -611,7 +621,7 @@ export function addedLinesByFile(patch: string): Map<string, number[]> {
   let next = 0;
   for (const line of patch.split("\n")) {
     if (line.startsWith("+++ ")) {
-      const target = line.slice(4).trim();
+      const target = diffPath(line.slice(4).trim());
       file = target === "/dev/null" ? undefined : target.replace(/^b\//, "");
       if (file && !out.has(file)) out.set(file, []);
       continue;

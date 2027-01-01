@@ -452,3 +452,11 @@ describe("AgentSpawner", () => {
     });
   });
 });
+
+it("reports a foreground child's unfinished work as an error", async () => {
+  const { createSpawnAgentTool } = await import("../tools/spawn-agent.js");
+  const spawner = Object.assign(new EventEmitter(), { canSpawn: () => true, spawn: () => "child" });
+  const pending = createSpawnAgentTool(spawner as unknown as AgentSpawner).execute({ name: "check", task: "test" });
+  spawner.emit("done", "child", { finalText: "partial", turns: 1, toolCalls: 0, stopReason: "max_turns" });
+  expect(await pending).toMatchObject({ is_error: true, output: expect.stringMatching(/max_turns.*partial/s) });
+});

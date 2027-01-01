@@ -1,7 +1,7 @@
 import { toolResultText } from "../providers/types.js";
 import type { LlmMessage } from "../providers/types.js";
 import { SessionLog, seedFromMessages } from "../session/log.js";
-import { listEventLogs, loadEventLog, type SessionListing } from "../session/persist.js";
+import { listEventLogs, loadEventLog, resumeScope, type SessionListing } from "../session/persist.js";
 import { agentUserDir } from "../config.js";
 /**
  * Session commands: /session, /history, /compact, /diff, /git
@@ -226,12 +226,9 @@ export function diffCommand(parts: string[], _ctx: CommandContext): boolean {
   return true;
 }
 
-/** Sessions /resume can offer: this store's, or ~/.phren-agent's for this directory without one. */
 function resumableSessions(ctx: CommandContext): SessionListing[] {
   const current = ctx.session.log.header.sessionId;
-  const listed = ctx.phrenPath
-    ? listEventLogs(ctx.phrenPath, { project: ctx.phrenCtx?.project ?? undefined, limit: 30 })
-    : listEventLogs(agentUserDir(), { cwd: process.cwd(), limit: 30 });
+  const listed = listEventLogs(ctx.phrenPath ?? agentUserDir(), { ...resumeScope(ctx.phrenCtx?.project), limit: 30 });
   return listed.filter((s) => s.sessionId !== current);
 }
 
@@ -293,11 +290,11 @@ export async function resumeCommand(parts: string[], ctx: CommandContext): Promi
 
 /** Before event logs: the v1 snapshot saved at the end of the last session. */
 function resumeLegacySnapshot(ctx: CommandContext): boolean {
-  if (!ctx.phrenPath) {
+  if (!ctx.phrenPath || !ctx.phrenCtx?.project) {
     process.stderr.write(`${DIM}No previous session to resume.${RESET}\n`);
     return true;
   }
-  const snapshot = loadLastSessionSnapshot(ctx.phrenPath, ctx.phrenCtx?.project ?? undefined);
+  const snapshot = loadLastSessionSnapshot(ctx.phrenPath, ctx.phrenCtx.project);
   if (!snapshot || snapshot.messages.length === 0) {
     process.stderr.write(`${DIM}No previous session to resume.${RESET}\n`);
     return true;

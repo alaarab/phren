@@ -129,6 +129,8 @@ export async function runTurn(
   let stopHooksRan = false;
 
   // Why the loop ended; stays "max_turns" if the turn cap runs out.
+  let text = "";
+  let continuing = false;
   let endReason: TurnStopReason = "max_turns";
   while (session.turns - turnStart < maxTurns) {
     // Abort check
@@ -192,6 +194,7 @@ export async function runTurn(
         status(`\x1b[2m[cleared ${cleared.length === 1 ? "old tool output in 1 message" : `old tool output in ${cleared.length} messages`}: ~${Math.round(before / 1000)}k → ~${Math.round(after / 1000)}k tokens]\x1b[0m\n`);
       }
       if (after > contextLimit * 0.6) await compactHistory(6, "");
+      if (costTracker?.isOverBudget()) continue; // report the budget stop before the next request
     }
 
     // For plan mode first turn, pass empty tools so LLM can't call any
@@ -209,6 +212,9 @@ export async function runTurn(
     let invalidToolCalls: InvalidToolCall[] = [];
     let usage: TokenUsage | undefined;
 
+    const checkRetryBudget = (_attempt: number, error: unknown) => {
+      if (costTracker?.isOverBudget()) throw error;
+    };
     try {
       if (useStream) {
         // Streaming path — the whole request is retried, not just opening it:
@@ -223,7 +229,8 @@ export async function runTurn(
         // Text this attempt has shown, for UIs that cannot take it back.
         let shown = "";
         let retry = false;
-        const onRetry = () => {
+        const onRetry = (attempt: number, error: unknown) => {
+          checkRetryBudget(attempt, error);
           retry = true;
           if (hooks?.onStreamRetry) {
             hooks.onStreamRetry();
@@ -266,7 +273,7 @@ export async function runTurn(
         spinner.start("Thinking...");
         const response = await withRetry(
           () => provider.chat(systemPrompt, session.messages, turnTools, signal),
-          undefined,
+          { onRetry: checkRetryBudget },
           verbose,
           signal,
         );
@@ -297,6 +304,7 @@ export async function runTurn(
     } catch (err: unknown) {
       spinner.stop();
       preview?.clear();
+      if (costTracker?.isOverBudget()) continue; // A failed stream can still bill tokens.
       // The token estimate is approximate; when the provider itself says the
       // prompt is too long, compact harder (keep 2 turns) and retry once.
       if (!overflowRecovered && !signal?.aborted && isContextOverflowError(err)) {
@@ -321,6 +329,13 @@ export async function runTurn(
     if (stopReason === "tool_use" && !assistantContent.some((b) => b.type === "tool_use")) {
       stopReason = "end_turn";
     }
+
+    const reply = assistantContent
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+    text = continuing ? text + reply : reply;
+    continuing = stopReason === "max_tokens";
 
     session.log.append("assistant/message", {
       message: { role: "assistant", content: assistantContent },
@@ -543,18 +558,6 @@ export async function runTurn(
     }
   }
 
-  // Extract text from the last assistant message in this turn
-  const lastAssistant = [...session.messages].reverse().find((m) => m.role === "assistant");
-  let text = "";
-  if (lastAssistant && Array.isArray(lastAssistant.content)) {
-    text = lastAssistant.content
-      .filter((b): b is { type: "text"; text: string } => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-  } else if (lastAssistant && typeof lastAssistant.content === "string") {
-    text = lastAssistant.content;
-  }
-
   if (hookConfig && !stopHooksRan) {
     await runLifecycleHooks(hookConfig, "Stop", { stop_hook_active: stopBlocks > 0 });
   }
@@ -568,6 +571,7 @@ export async function runAgent(task: string, config: AgentConfig): Promise<Agent
   const result = await runTurn(task, session, config, config.hooks);
   return {
     finalText: result.text,
+    stopReason: result.stopReason,
     turns: result.turns,
     toolCalls: result.toolCalls,
     totalCost: config.costTracker?.formatCost(),

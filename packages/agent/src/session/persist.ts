@@ -138,8 +138,12 @@ export function restoreSessionLog(phrenPath: string, file: string): SessionLog {
  * Fork a parent log into a new persisted session: the child file starts with
  * the parent's full event history as its seed and appends from there.
  */
-export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string, deferUntilAppend = false): SessionLog {
+export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string, deferUntilAppend = false, location?: { cwd: string; project?: string }): SessionLog {
   const { header, events } = forkSessionEvents(parent, parent.length - 1, childSessionId);
+  if (location) {
+    header.cwd = location.cwd;
+    header.project = location.project;
+  }
   // Seeding must succeed before the child can accept any new events.
   const writeSeed = (firstLine = "") => {
     const seed = [header, ...events].map(record => JSON.stringify(record)).join("\n") + "\n";
@@ -185,6 +189,10 @@ function readHeader(file: string, buffer: Buffer): SessionLogHeader {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function resumeScope(project?: string | null) {
+  return project ? { project } : { cwd: process.cwd() };
 }
 
 /** Recent sessions, newest first; unreadable logs are skipped. */

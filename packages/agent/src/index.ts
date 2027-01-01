@@ -36,7 +36,7 @@ import { loadJsonSchema, produceStructuredOutput } from "./structured-output.js"
 import { isMcpPromptCommand, loadMcpPrompts, mcpPromptCommandNames, resolveMcpPromptCommand } from "./mcp-prompts.js";
 import { createSession, runTurn, type AgentConfig } from "./agent-loop.js";
 import { SessionLog, seedFromMessages } from "./session/log.js";
-import { fileSink, findEventLogById, findLatestEventLog, listEventLogs, persistFork, restoreSessionLog } from "./session/persist.js";
+import { fileSink, findEventLogById, listEventLogs, persistFork, restoreSessionLog, resumeScope } from "./session/persist.js";
 import { buildHeadlessResult, createHeadlessHooks, headlessExitCode, parseStreamJsonInput, readLines, readStdin, type HeadlessResult } from "./headless.js";
 import type { LlmMessage } from "./providers/types.js";
 import { createCostTracker } from "./cost.js";
@@ -502,9 +502,7 @@ export async function runAgentCli(raw: string[]) {
         process.exit(1);
       }
     } else {
-      latest = phrenCtx
-        ? findLatestEventLog(sessionRoot, phrenCtx.project ?? undefined)
-        : findLatestEventLog(sessionRoot, undefined, process.cwd());
+      latest = listEventLogs(sessionRoot, { ...resumeScope(phrenCtx?.project), limit: 1 })[0]?.file ?? null;
     }
     if (latest) {
       let parent: SessionLog | undefined;
@@ -522,11 +520,12 @@ export async function runAgentCli(raw: string[]) {
           );
         }
         // A failure to write the child must not select a different conversation.
-        return persistFork(sessionRoot, parent, logSessionId, streamInput);
+        return persistFork(sessionRoot, parent, logSessionId, streamInput, { cwd, project: phrenCtx?.project ?? undefined });
       }
     }
-    if (args.resumeId || !phrenCtx) return undefined; // a named session never falls back to another one
-    const priorSnapshot = loadLastSessionSnapshot(phrenCtx.phrenPath, phrenCtx.project ?? undefined);
+    // Legacy snapshots have no cwd to match outside a known project.
+    if (args.resumeId || !phrenCtx?.project) return undefined;
+    const priorSnapshot = loadLastSessionSnapshot(phrenCtx.phrenPath, phrenCtx.project);
     if (priorSnapshot && priorSnapshot.messages.length > 0) {
       if (args.verbose) {
         process.stderr.write(
@@ -667,7 +666,7 @@ export async function runAgentCli(raw: string[]) {
     // tools and gets no reflection call.
     if (phrenCtx && agentConfig.mode !== "chat") {
       try { await session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
-      try { await evolveProjectContext(phrenCtx, provider, session.messages, { sessionId }); } catch { /* best effort */ }
+      try { await evolveProjectContext(phrenCtx, provider, session.messages, { sessionId, costTracker }); } catch { /* best effort */ }
     }
 
     if (phrenCtx && sessionId) {
@@ -783,50 +782,22 @@ export async function runAgentCli(raw: string[]) {
     for await (const next of prompts()) {
       emitHerdrHook("UserPromptSubmit");
       turnResult = await runTurn(next, session, agentConfig, headlessHooks).finally(() => emitHerdrHook("Stop"));
-      if (args.print && streamInput) {
-        const headless = buildHeadlessResult({
-          text: turnResult.text,
-          stopReason: turnResult.stopReason,
-          turns: turnResult.turns,
-          toolCalls: turnResult.toolCalls,
-          startedAt: turnStartedAt,
-          sessionId: logSessionId,
-          provider: provider.name,
-          model: modelId,
-          costTracker,
-          permissionDenials,
-        });
-        emitHeadless(headless);
-        exitCode = headlessExitCode(headless);
-        turnStartedAt = Date.now();
-      }
-    }
-    const result = {
-      finalText: turnResult.text,
-      turns: turnResult.turns,
-      toolCalls: turnResult.toolCalls,
-      totalCost: agentConfig.costTracker?.formatCost(),
-      messages: session.messages,
-      session,
-    };
-
-    if (args.verbose) {
-      const costStr = result.totalCost ? `, ${result.totalCost}` : "";
-      process.stderr.write(`\nDone: ${result.turns} turns, ${result.toolCalls} tool calls${costStr}\n`);
-    }
-
-    if (args.print && !streamInput) {
-      // --json-schema: a finished task ends with a value matching it (its
-      // request counts in the result's usage and cost).
-      const structured = jsonSchema && turnResult.stopReason === "end_turn"
+      const structured = args.print && !streamInput && jsonSchema && turnResult.stopReason === "end_turn"
         ? await produceStructuredOutput(agentConfig.provider, agentConfig.systemPrompt, session.messages, registry.getDefinitions(), jsonSchema, { costTracker })
         : undefined;
+      if (structured && "stopReason" in structured && structured.stopReason) turnResult.stopReason = structured.stopReason;
+
+      // Stream input has no final usage frame, and later prompts may need the remaining budget.
+      if (!streamInput && phrenCtx && sessionId && !chat && turnResult.turns > 0) {
+        try { await evolveProjectContext(phrenCtx, provider, session.messages, { sessionId, costTracker }); } catch { /* best effort */ }
+      }
+      if (!args.print) continue;
       const headless = buildHeadlessResult({
         text: turnResult.text,
         stopReason: turnResult.stopReason,
         turns: turnResult.turns,
         toolCalls: turnResult.toolCalls,
-        startedAt,
+        startedAt: turnStartedAt,
         sessionId: logSessionId,
         provider: provider.name,
         model: modelId,
@@ -836,28 +807,31 @@ export async function runAgentCli(raw: string[]) {
       if (structured && "value" in structured) {
         headless.structured_output = structured.value;
         if (args.outputFormat === "text") headless.result = JSON.stringify(structured.value, null, 2);
-      } else if (structured) {
+      } else if (structured && !structured.stopReason) {
         Object.assign(headless, { subtype: "error_structured_output", is_error: true, error: structured.error });
       }
       emitHeadless(headless);
       exitCode = headlessExitCode(headless);
-    } else if (process.stdout.isTTY) {
-      process.stdout.write("\x07"); // bell on completion; never into a pipe
+      turnStartedAt = Date.now();
     }
+
+    if (args.verbose) {
+      process.stderr.write(`\nDone: ${turnResult.turns} turns, ${turnResult.toolCalls} tool calls, ${costTracker.formatCost()}\n`);
+    }
+    if ((!args.print || streamInput) && process.stdout.isTTY) process.stdout.write("\x07");
 
     // End session with summary + memory intelligence
     if (phrenCtx && sessionId) {
-      const summary = result.finalText.slice(0, 500);
+      const summary = turnResult.text.slice(0, 500);
       endSession(phrenCtx, sessionId, summary);
 
       // An idle stream has not started a new conversation.
       if (!streamInput || session.turns > 0) {
-        saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
+        saveSessionMessages(phrenCtx.phrenPath, sessionId, session.messages, phrenCtx.project ?? undefined);
         if (!chat) {
-          try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
-          try { await evolveProjectContext(phrenCtx, provider, result.messages, { sessionId }); } catch { /* best effort */ }
+          try { await session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
         }
-        writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: result.finalText });
+        writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: turnResult.text });
       }
     }
   } catch (err: unknown) {
