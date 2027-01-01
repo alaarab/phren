@@ -162,7 +162,7 @@ export function createDialogs(ctx) {
 
   async function openKnobs(detail) {
     const entry = state.data.get(detail.computer);
-    const project = entry?.projects.get(detail.name);
+    const project = entry?.projects.get(detail.ref);
     if (!project) return;
     const { bodyEl, footer } = openSheet(`Knobs for ${detail.name}`, { width: 460 });
     bodyEl.append(el("div", "pj-subhead", "Per-project overrides. Inherit global removes the key."));

@@ -1,7 +1,7 @@
 import { repositories } from "../shell/resources.js";
 import { openForge } from "./forge.js";
 import { el } from "../dom.js";
-// Projects: every project once, whichever computers have it. Each row
+// Projects: every project of every store once (shell/store-projects.js). Each row
 // opens a page with the project's memory (summary, open work, live
 // sessions, skills, knobs). Add a repository to a computer, or launch an agent
 // straight into a project. The store routes read a computer's phren store;
@@ -11,6 +11,7 @@ import { openLaunchSheet } from "../shell/launch.js";
 import { sessions as allSessions, projectOf, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { storeBlobText, storeTree } from "../store-cache.js";
+import { joinStores, projectCopies, projectKeyOf, storeDirectories } from "../shell/store-projects.js";
 import { countActiveFindings, firstLine, mainCopy, mergeProjects, parseKnows, projectFiles } from "./projects/data.js";
 import { createSheets } from "./projects/sheets.js";
 import { createDialogs } from "./projects/dialogs.js";
@@ -20,7 +21,7 @@ import { createDetail } from "./projects/detail.js";
 import { computerMarks, createGrid } from "./projects/grid.js";
 import { createIssues } from "./projects/issues.js";
 import { hostColor } from "../shell/host-color.js";
-import { sessionsForProject } from "../shell/project-today.js";
+import { insideCheckout } from "../shell/project-today.js";
 import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
@@ -44,8 +45,9 @@ export function mountProjects(root) {
     query: "",
     computer: "all",
     view: "grid",
-    detail: null, // { computer, name }
-    data: new Map(), // computer -> { projects: Map, tree, at }
+    detail: null, // { computer, ref, name }: one computer's copy of a project
+    stores: 0, // how many stores the computers online have
+    data: new Map(), // computer -> { projects: Map (ref -> copy), tree, at }
     loading: new Set(),
     todayOpen: new Set(), // Today groups expanded past TODAY_ROWS on the open page
     failures: new Map(), // computer -> message
@@ -66,11 +68,24 @@ export function mountProjects(root) {
     return (state.merged?.computers ?? []).filter((c) => c.state === "online");
   }
 
-  /** The project's agents: those that carry its name, and those that run inside one of its folders. */
-  function sessionsFor(name) {
-    const rows = allSessions(state.merged);
-    const inside = new Set(sessionsForProject(rows, { name, checkouts: ctx.checkoutsOf(name) }));
-    return rows.filter((row) => inside.has(row) || projectOf(row.child) === name);
+  /** Every copy of every project on the computers online, with its stores recognised across them. */
+  function allCopies() {
+    const copies = onlineComputers().flatMap((c) => [...(state.data.get(c.computer)?.projects.values() ?? [])]);
+    state.stores = joinStores(copies).stores;
+    return copies;
+  }
+
+  /** The agents of each project, by its key: those in one of its folders, and those in a folder of its name. */
+  function sessionsByKey(copies = allCopies()) {
+    const at = copies.map((copy) => ({ ...copy, folders: ctx.foldersOf(copy) }));
+    const out = new Map();
+    for (const row of allSessions(state.merged)) {
+      const key = projectKeyOf(at, row.computer, { cwd: row.child.cwd, project: projectOf(row.child), inside: insideCheckout });
+      if (!key) continue;
+      if (!out.has(key)) out.set(key, []);
+      out.get(key).push(row);
+    }
+    return out;
   }
 
   // ------------------------------------------------------------- loading
@@ -116,17 +131,13 @@ export function mountProjects(root) {
     paint.schedule();
     try {
       const caps = await store.capabilities(computer);
-      const projects = new Map();
-      const [body, tree] = await Promise.all([
+      const [body, directory, tree] = await Promise.all([
         repositories.read(computer, { force }).catch(() => null),
+        storeDirectories.read(computer, { force }).catch(() => null),
         caps.memoryStore ? hookGet(computer, "/v1/store/head")
           .then((head) => storeTree(computer, head.sha)).catch(() => []) : [],
       ]);
-      if (body) {
-        for (const repo of body.repos ?? []) {
-          if (repo.registered) projects.set(repo.name, { name: repo.name, directory: repo.directory, computer, lastSeen: repo.lastSeen });
-        }
-      }
+      const names = new Set();
       for (const node of tree) {
         if (node.type !== "blob") continue;
         // A project is a top-level folder of the store; skip loose files and dot folders.
@@ -136,20 +147,20 @@ export function mountProjects(root) {
         // Only folders holding Phren's own files are projects (not profiles/, scripts/, templates/).
         const file = node.path.slice(slash + 1);
         if (!/^(FINDINGS\.md|summary\.md|phren\.project\.yaml)$/.test(file)) continue;
-        if (name !== "global" && !name.startsWith(".") && !projects.has(name)) projects.set(name, { name, computer });
+        if (name !== "global" && !name.startsWith(".")) names.add(name);
       }
-      const wasDetail = state.detail && state.detail.computer === computer ? state.detail.name : null;
+      const projects = new Map(projectCopies(computer, { directory, names: [...names], repos: body?.repos ?? [] }).map((copy) => [copy.ref, copy]));
       // Show the cards as soon as the list is known; summaries and counts fill in after.
       const previous = state.data.get(computer)?.projects;
       for (const project of projects.values()) {
-        const before = previous?.get(project.name);
+        const before = previous?.get(project.ref);
         if (before?.hydrated) Object.assign(project, { summaryLine: before.summaryLine, knows: before.knows, counts: before.counts });
-        project.files = projectFiles(tree, project.name);
+        // The tree is the main store's: another store's project has no files in it.
+        project.files = project.main ? projectFiles(tree, project.name) : new Map();
       }
       state.data.set(computer, { projects, tree, at: Date.now() });
-      if (wasDetail) state.detail = { computer, name: wasDetail };
       // A project opened before its computer was read: its page reads now.
-      if (wasDetail && !previous) { ctx.loadDetailFiles(); ctx.loadForge(); void ctx.loadToday(); void ctx.loadIssues(); }
+      if (state.view === "detail" && (!copyAt(state.detail) || (state.detail.computer === computer && !previous))) openPage({ computer: state.detail.computer, name: state.detail.name });
       paint.schedule();
       await Promise.all([...projects.values()].map((project) => hydrate(computer, project)));
     } catch (err) {
@@ -183,26 +194,29 @@ export function mountProjects(root) {
       const back = el("button", "pj-back", "\u2039 Projects");
       back.addEventListener("click", () => { state.view = "grid"; state.detail = null; render(); });
       const title = el("h1", "pj-title", state.detail.name);
-      // Where its folder, branch and pull requests are read: one of the computers that have it.
-      const copies = copiesOf(state.detail.name);
+      const copies = copiesOf(state.detail);
+      const here = copyAt(state.detail);
+      const storeName = here?.store.title ? el("span", "pj-store", here.store.title) : "";
+      if (storeName) storeName.title = "The store it belongs to";
+      // Where its folder, branch and pull requests are read: one of the computers it is checked out on.
       const host = el("span", "pj-copies");
       host.setAttribute("role", "group");
       host.setAttribute("aria-label", "Computer");
-      for (const copy of copies) {
+      for (const copy of copies.filter((one) => one.directory)) {
         const on = copy.computer === state.detail.computer;
         const button = el("button", `pj-host${on ? " selected" : ""}`, copy.computer);
         button.type = "button";
         button.style.setProperty("--host-color", hostColor(copy.computer));
         button.setAttribute("aria-pressed", String(on));
-        button.addEventListener("click", () => openPage({ computer: copy.computer, name: state.detail.name }));
+        button.addEventListener("click", () => openPage({ computer: copy.computer, ref: copy.ref, name: copy.name }));
         host.append(button);
       }
       const spacer = el("span", "pj-spacer");
       const launch = el("button", "pj-btn accent", "New agent");
       launch.addEventListener("click", () => openLaunchSheet({ project: state.detail.name, computer: state.detail.computer, title: `New agent in ${state.detail.name}` }));
       const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
-      const start = [back, title, line, spacer, host];
-      const folder = state.data.get(state.detail.computer)?.projects.get(state.detail.name)?.directory;
+      const start = [back, title, ...(storeName ? [storeName] : []), line, spacer, ...(host.childElementCount ? [host] : [])];
+      const folder = here?.directory;
       const shellBtn = el("button", "pj-btn", "Shell");
       shellBtn.disabled = !folder;
       shellBtn.title = folder ? `A shell in ${folder}` : "This computer has no folder of the project.";
@@ -215,15 +229,15 @@ export function mountProjects(root) {
       const ci = el("button", "pj-btn", "Checks");
       ci.addEventListener("click", () => {
         const detail = state.detail;
-        const data = state.data.get(detail.computer)?.projects.get(detail.name)?.forge?.data;
+        const data = copyAt(detail)?.forge?.data;
         openForge({ computer: detail.computer, project: detail.name, host: data?.host, webUrl: data?.host?.webUrl });
       });
       drawHeader([...start, ci, knobsBtn, shellBtn, chat, launch]);
       return;
     }
     const title = el("h1", "pj-title", "Projects");
-    const loaded = onlineComputers().flatMap((c) => [...(state.data.get(c.computer)?.projects.keys() ?? [])]);
-    const count = el("span", "pj-line", loaded.length ? String(new Set(loaded).size) : "");
+    const total = new Set(allCopies().map((copy) => copy.key)).size;
+    const count = el("span", "pj-line", total ? String(total) : "");
     const spacer = el("span", "pj-spacer");
     const search = document.createElement("input");
     search.type = "search";
@@ -256,15 +270,26 @@ export function mountProjects(root) {
   }
 
   // Each feature is a factory over this context; every one adds what the next needs.
-  const copiesOf = (name) => onlineComputers().map((c) => state.data.get(c.computer)?.projects.get(name)).filter(Boolean);
-  const merged = (name) => mergeProjects(copiesOf(name), sessionsFor)[0];
-  /** One project's page. Without a computer it opens where the project is worked on. */
-  function openPage({ computer, name }) {
-    const project = merged(name);
-    // A computer that lacks it (an agent's folder can carry the name) leads to one that has it.
-    const at = computer && (!project || project.computers.includes(computer)) ? computer : project ? mainCopy(project) : computer;
+  const copyAt = (detail) => detail && state.data.get(detail.computer)?.projects.get(detail.ref);
+  /** Every computer's copy of the project `detail` shows. */
+  function copiesOf(detail) {
+    const copies = allCopies();
+    const key = copyAt(detail)?.key;
+    return key ? copies.filter((copy) => copy.key === key) : [];
+  }
+  const projectList = () => { const copies = allCopies(); return mergeProjects(copies, sessionsByKey(copies)); };
+  /**
+   * One project's page: by its `key` from the list, else by the name an agent's folder or a pull request
+   * gives. With a computer it opens there when it is checked out there, else where it is worked on.
+   */
+  function openPage({ computer, name, key, ref }) {
+    const copies = allCopies();
+    const wanted = key ?? (ref && copies.find((copy) => copy.computer === computer && copy.ref === ref)?.key) ?? projectKeyOf(copies, computer, { project: name, inside: insideCheckout });
+    const project = projectList().find((one) => one.key === wanted);
+    const asked = project?.copies.find((copy) => copy.computer === computer);
+    const copy = asked && (ref || asked.directory) ? asked : project ? mainCopy(project) : null;
     state.view = "detail";
-    state.detail = { computer: at, name };
+    state.detail = copy ? { computer: copy.computer, ref: copy.ref, name: copy.name } : { computer, ref: name, name };
     state.todayOpen.clear();
     ctx.loadDetailFiles();
     ctx.loadForge();
@@ -273,7 +298,7 @@ export function mountProjects(root) {
     render();
   }
 
-  const ctx = { state, body, copiesOf, computerMarks, open: openPage, onlineComputers, sessionsFor, openInAgents, loadComputer, render, renderDetail: () => ctx.detail.renderDetail() };
+  const ctx = { state, body, copyAt, copiesOf, projectList, sessionsByKey, computerMarks, open: openPage, onlineComputers, openInAgents, loadComputer, render, renderDetail: () => ctx.detail.renderDetail() };
   ctx.sheets = createSheets();
   Object.assign(ctx, createDialogs(ctx));
   Object.assign(ctx, createForge(ctx), createToday(ctx), createIssues(ctx));
@@ -303,9 +328,12 @@ export function mountProjects(root) {
       scheduleMidnight();
     },
     hide() { state.visible = false; stopMidnight(); },
-    /** Every project loaded so far, across computers (⌘K lists them). */
+    /** Every project loaded so far, each once (⌘K lists them), with the computer whose copy of its store answers for it. */
     projects() {
-      return [...state.data.values()].flatMap((entry) => [...entry.projects.values()].map((p) => ({ computer: p.computer, name: p.name, lastSeen: p.lastSeen })));
+      return projectList().map((p) => {
+        const copy = p.copies.find((one) => one.main) ?? p.copies[0];
+        return { computer: copy.computer, name: p.name, key: p.key, storeId: copy.storeId, store: state.stores > 1 ? p.store : "", lastSeen: p.last };
+      });
     },
     /** Load the online computers not loaded yet; resolves once those reads finish. */
     load() {

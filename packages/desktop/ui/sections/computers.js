@@ -7,6 +7,7 @@ import { countOf } from "../text.js";
 import { hookDrift, hookVersion, updateCommand } from "../shell/hook-drift.js";
 import { hostColor } from "../shell/host-color.js";
 import { openLaunchSheet } from "../shell/launch.js";
+import { repositories } from "../shell/resources.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { projectOf, sessionKind, sessions, store } from "../shell/store.js";
 import { renderJobs } from "./home/jobs.js";
@@ -107,6 +108,17 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     if (chosen !== name) details.get(chosen)?.card.cancelHealth();
     chosen = name;
     render();
+    // A read that leaving it stopped starts again; one that is done stays.
+    details.get(name)?.card.loadHealth(false);
+  }
+
+  /** Its home folder, where a shell of the computer itself starts: seen in the folders of its agents and checkouts. */
+  async function homeOf(name) {
+    const homeIn = (folders) => folders.map((folder) => /^(\/(?:Users|home)\/[^/]+|\/root)(?:\/|$)/.exec(folder ?? "")?.[1]).find(Boolean);
+    const known = homeIn(agentsOn(name).map((row) => row.child.cwd));
+    if (known) return known;
+    const body = await repositories.read(name).catch(() => null);
+    return homeIn((body?.repos ?? []).map((repo) => repo.directory)) ?? "/";
   }
 
   function renderCard(c) {
@@ -122,6 +134,8 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     const online = c.state === "online";
     const on = c.computer === chosen;
     if (card.getAttribute("aria-selected") !== String(on)) card.setAttribute("aria-selected", String(on));
+    // One stop for Tab; the arrows go on from it.
+    if (card.tabIndex !== (on ? 0 : -1)) card.tabIndex = on ? 0 : -1;
     const counts = KINDS.map(([kind, word]) => [kind, word, online ? agentsOn(c.computer).filter((row) => kindOf(row.child) === kind).length : 0]).filter(([, , n]) => n);
     const readings = online ? bars(c.resources) : [];
     const state = online ? (c.resources ? "" : "No readings yet") : stateText(c);
@@ -155,7 +169,7 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     const facts = [platformName(c.resources), upFor(c.resources?.uptimeSeconds), version ? `Phren ${version}` : ""].filter(Boolean).join(", ");
     draw(parts.head, [c.computer, online, facts, hostColor(c.computer)], () => {
       const name = el("h2", "cm-detail-name", c.computer);
-      const shell = button("Shell", () => { showSection("agents"); sectionHandle("agents")?.openShell?.(c.computer); });
+      const shell = button("Shell", async () => { const home = await homeOf(c.computer); showSection("agents"); sectionHandle("agents")?.openShell?.(c.computer, home); });
       const start = button("New agent", () => openLaunchSheet({ computer: c.computer }), " accent");
       shell.disabled = start.disabled = !online;
       return [mark(c.computer, online), name, el("span", "cm-facts", facts), el("span", "spacer"), shell, start];
@@ -181,7 +195,7 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
 
     const agents = online ? agentsOn(c.computer) : [];
     parts.agents.hidden = !online;
-    draw(parts.agents, agents.map(({ child }) => [child.id, child.title, child.label, child.agentStatus, child.approvalPending, child.agentStatus === "working" ? child.currentStep : child.lastReply, age(child.lastChangedAt, "")]), () => {
+    draw(parts.agents, [c.computer, agents.map(({ child }) => [child.id, child.title, child.label, child.agentStatus, child.approvalPending, child.agentStatus === "working" ? child.currentStep : child.lastReply, age(child.lastChangedAt, "")])], () => {
       const label = el("h3", "section-label", "Agents");
       label.append(el("span", "count", agents.length ? String(agents.length) : ""));
       if (!agents.length) return [label, el("div", "cm-empty", "No agents here now.")];
@@ -263,7 +277,7 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     },
     hide() { visible = false; details.get(chosen)?.card.cancelHealth(); },
     /** Choose a computer; `add` opens the form for a new one. */
-    open({ computer, add: adding } = {}) { if (computer) chosen = computer; if (adding) showForm(true); render(); },
+    open({ computer, add: adding } = {}) { if (computer) choose(computer); if (adding) showForm(true); render(); },
     destroy() { unsubscribe(); for (const record of details.values()) record.card.cancelHealth(); },
   };
 }

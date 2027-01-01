@@ -583,7 +583,9 @@ whichever machine added the project.
 `GET /v1/projects/repos` lists the git checkouts on that computer for the
 phone's "Add project": where agents have worked, Herdr's saved workspaces,
 then one level under the usual project roots, each marked whether phren there
-already tracks it. `POST /v1/projects/add` with `{"directory"}` enrolls an
+already tracks it. `project` is the project a checkout belongs to in any store of
+that computer, by its registered folder before its own name, and `worktree: true`
+marks a worktree. `POST /v1/projects/add` with `{"directory"}` enrolls an
 existing checkout, or with `{"cloneUrl"}` (https or `git@` GitHub-style URLs
 only) clones it into `$PROJECTS_DIR` or the first usual root first, with the
 computer's own git credentials, never a token from the phone. Either way it is
@@ -2158,7 +2160,7 @@ unverified rather than resolved. No phone UI changes are included here.
 
 ## Store directory
 
-`GET /v1/store/directory` lists available stores, their project names, and the portable repository identities used for store pulls. `GET /v1/tasks/stores` is a read-only alias kept for older phones that verify the store before reading finding freshness. Both paths return the identity flags older phones decode (`identityReady` and `ambiguous`), with `metadataWritable: false`.
+`GET /v1/store/directory` lists available stores, their project names, and the portable repository identities used for store pulls. `GET /v1/tasks/stores` is a read-only alias kept for older phones that verify the store before reading finding freshness. Both paths return the identity flags older phones decode (`identityReady` and `ambiguous`), with `metadataWritable: false`. `remote` is `{ host, repository }` of the store's remote on any Git host, without credentials: two computers hold the same store when its `id` or its `remote` is the same. When two stores have a project of one name, `GET /v1/projects/:project/memory` and `/memory/search` take `?store=<id>`; the restricted `gitboy-read` key cannot send it.
 
 ## Issues from the phone
 

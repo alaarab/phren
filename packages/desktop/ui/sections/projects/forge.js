@@ -43,8 +43,10 @@ export function createForge(ctx) {
    *  checkout on that computer. A Hook without the route hides the block. */
   async function loadForge({ force = false } = {}) {
     const detail = state.detail;
-    const project = detail && state.data.get(detail.computer)?.projects.get(detail.name);
+    const project = ctx.copyAt(detail);
     if (!project || project.forge?.loading) return;
+    // The Hook takes a name for the first store that has it: this one has no checkout of its own there.
+    if (project.shadowed) { project.forge = { missing: true }; return; }
     // What is already on screen stays there while it is read again.
     project.forge = { ...project.forge, loading: true };
     renderDetail();

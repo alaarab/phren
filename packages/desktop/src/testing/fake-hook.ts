@@ -391,12 +391,16 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
     const start = Math.max(1, end - size + 1);
     return { entries: all.filter((entry) => entry.line >= start && entry.line <= end), totalLines: all.length, startLine: start, hasMore: start > 1 };
   };
-  const storeDirectory: FakeHookHandler = () => ({ json: {
-    ok: true, version: 1, stores: [{
-      id: "personal", name: "Personal", role: "primary", primary: true, available: true,
-      identityReady: true, ambiguous: false, metadataWritable: false, projects: ["phren", "website"],
-    }],
-  } });
+  // One store on every computer, holding the projects this Hook's checkouts are registered for.
+  const storeDirectory: FakeHookHandler = async (req, body, url) => {
+    const repos = (await handlers["GET /v1/projects/repos"]!(req, body, url)) as { json?: { repos?: Array<{ name: string; registered?: boolean }> } };
+    return { json: {
+      ok: true, version: 1, stores: [{
+        id: "personal", name: "Personal", role: "primary", primary: true, available: true,
+        identityReady: true, ambiguous: false, metadataWritable: false, projects: (repos.json?.repos ?? []).filter((repo) => repo.registered).map((repo) => repo.name),
+      }],
+    } };
+  };
   const defaults: Record<string, FakeHookHandler> = {
     // The newest page over HTTP: the snapshot the desktop reads ahead of opening a chat.
     "GET /v1/transcripts/history": async (_req, _body, url) => {

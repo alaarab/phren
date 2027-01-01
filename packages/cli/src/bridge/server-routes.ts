@@ -718,9 +718,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const [, project, route] = memoryRoute;
         if (request.method !== (route === "findings" ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("memory")) throw new BridgeError(404, disabledHint("memory"));
-        if (route === "memory") result = projectMemory(modules.store, project);
+        if (route === "memory") result = projectMemory(modules.store, project, url.searchParams.get("store"));
         else if (route === "memory/files") result = await memoryForFiles(modules.store, project, url.searchParams.getAll("path"));
-        else if (route === "memory/search") result = memorySearch(modules.store, project, url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? "5"));
+        else if (route === "memory/search") result = memorySearch(modules.store, project, url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? "5"), url.searchParams.get("store"));
         else result = await saveFinding(modules.store, project, await body(request));
       } else if (PROJECT_GIT_ROUTE.test(url.pathname)) {
         const [, project, tokenRoute] = PROJECT_GIT_ROUTE.exec(url.pathname)!;

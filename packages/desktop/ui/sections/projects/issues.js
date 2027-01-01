@@ -16,8 +16,8 @@ export function createIssues(ctx) {
 
   async function loadIssues({ force = false } = {}) {
     const detail = state.detail;
-    const project = detail && state.data.get(detail.computer)?.projects.get(detail.name);
-    if (!project || project.issues?.loading || (!force && project.issues?.at && Date.now() - project.issues.at < FRESH_MS)) return;
+    const project = ctx.copyAt(detail);
+    if (!project || project.shadowed || project.issues?.loading || (!force && project.issues?.at && Date.now() - project.issues.at < FRESH_MS)) return;
     const caps = await store.capabilities(detail.computer);
     if (!caps.issues) { project.issues = null; return; }
     project.issues = { ...project.issues, loading: true };

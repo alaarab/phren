@@ -9,14 +9,14 @@ import { KNOBS, age, parseFrontmatter, parseKnobs, skillsFromTree } from "./data
 import { patchChildren } from "../refresh.js";
 
 export function createDetail(ctx) {
-  const { state, body, copiesOf, sessionsFor, openInAgents, todayBlock, forgeBlock, issuesBlock, openKnobs } = ctx;
+  const { state, body, copiesOf, sessionsByKey, openInAgents, todayBlock, forgeBlock, issuesBlock, openKnobs } = ctx;
 
   async function loadDetailFiles({ force = false } = {}) {
     const detail = state.detail;
     if (!detail) return;
     const entry = state.data.get(detail.computer);
-    const project = entry?.projects.get(detail.name);
-    if (!entry || !project) return;
+    const project = entry?.projects.get(detail.ref);
+    if (!entry || !project || !project.main) return;
     if (project.loadingFiles || (project.skills && !force)) return;
     project.loadingFiles = true;
     renderDetail();
@@ -57,10 +57,10 @@ export function createDetail(ctx) {
     if (!state.visible) return;
     const detail = state.detail;
     const entry = state.data.get(detail.computer);
-    const project = entry?.projects.get(detail.name);
-    const scope = patchChildren(body, [{ key: `detail:${detail.computer}/${detail.name}`, node: el("div", "pj-detail") }]).values().next().value;
+    const project = entry?.projects.get(detail.ref);
+    const scope = patchChildren(body, [{ key: `detail:${detail.computer}/${detail.ref}`, node: el("div", "pj-detail") }]).values().next().value;
     if (!entry || !project) {
-      patchChildren(scope, [{ key: "missing", node: el("div", "pj-empty", state.loading.has(state.detail.computer) ? "Reading\u2026" : "That project is not on this computer.") }]);
+      patchChildren(scope, [{ key: "missing", node: el("div", "pj-empty", state.loading.has(state.detail.computer) ? "Reading\u2026" : "No store on the computers online has this project.") }]);
       return;
     }
     // Built afresh, but only a block that came out different replaces the one on screen.
@@ -70,8 +70,8 @@ export function createDetail(ctx) {
 
     const today = todayBlock(detail, project);
     // Agents and today's work belong to the project, on whichever computer they run.
-    const copies = copiesOf(detail.name);
-    const sessionRows = sessionsFor(detail.name);
+    const copies = copiesOf(detail);
+    const sessionRows = sessionsByKey().get(project.key) ?? [];
     const sessionsBlock = el("section", "pj-block pj-sessions");
     const sh = el("h2", "section-label", "Agents");
     sh.append(el("span", "pj-count", sessionRows.length ? String(sessionRows.length) : ""));
@@ -96,9 +96,9 @@ export function createDetail(ctx) {
     summary.append(el("h2", "section-label", "Summary"));
     summary.append(el("p", "pj-summary" + (project.knows || project.summaryLine ? "" : " muted"), project.knows || project.summaryLine || "No summary yet."));
     add(right, "summary", summary);
-    add(right, "copies", copiesBlock(copies));
-    add(right, "skills", skillsBlock(project));
-    add(right, "knobs", knobsBlock(project));
+    add(right, "copies", copiesBlock(copies.filter((copy) => copy.directory)));
+    // Skills and knobs are files of a computer's main store.
+    if (project.main) { add(right, "skills", skillsBlock(project)); add(right, "knobs", knobsBlock(project)); }
     patchChildren(columns.get("left"), left);
     patchChildren(columns.get("right"), right);
   }
@@ -110,17 +110,19 @@ export function createDetail(ctx) {
     const label = el("h2", "section-label", "Phren remembers");
     label.append(el("span", "pj-count", project.counts?.findings ? String(project.counts.findings) : ""));
     const all = el("button", "pj-btn small", "All");
-    all.addEventListener("click", () => { showSection("memory"); sectionHandle("memory")?.open?.({ computer: detail.computer, project: detail.name }); });
-    head.append(label, el("span", "pj-spacer"), all);
+    // The Memory page reads a computer's main store: one where this is it.
+    const reader = project.main ? project : copiesOf(detail).find((copy) => copy.main);
+    all.addEventListener("click", () => { showSection("memory"); sectionHandle("memory")?.open?.({ computer: reader.computer, project: reader.name }); });
+    head.append(label, el("span", "pj-spacer"), ...(reader ? [all] : []));
     block.append(head);
     const list = el("div", "pj-list");
-    for (const finding of latestFindings(detail.computer, detail.name).slice(0, 8)) {
+    for (const finding of latestFindings(detail.computer, detail.name, project.storeId).slice(0, 8)) {
       const [, type, text] = /^\s*(?:\[([a-z]+)\]\s*)?([\s\S]*)$/.exec(String(finding.text));
-      const row = el("button", "pj-row pj-finding");
-      row.type = "button";
+      const row = el(reader ? "button" : "div", `pj-row pj-finding${reader ? "" : " static"}`);
+      if (reader) row.type = "button";
       row.append(el("span", `pj-type ${type ?? ""}`, type ?? "finding"), el("span", "pj-row-title", text.replace(/\s+/g, " ").trim()));
       row.title = text.trim();
-      row.addEventListener("click", () => openSaved({ computer: detail.computer, project: detail.name, text: String(finding.text) }));
+      if (reader) row.addEventListener("click", () => openSaved({ computer: reader.computer, project: reader.name, text: String(finding.text) }));
       list.append(row);
     }
     if (!list.children.length) list.append(el("div", "pj-empty slim", project.todayError ? "Couldn't read this project's memory." : project.counts?.findings ? "Reading\u2026" : "Nothing saved yet."));
@@ -128,19 +130,20 @@ export function createDetail(ctx) {
     return block;
   }
 
-  /** The project's folder on each computer that has it. */
+  /** The project's folder on each computer it is checked out on. */
   function copiesBlock(copies) {
     const block = el("section", "pj-block pj-places");
-    block.append(el("h2", "section-label", "On these computers"));
+    block.append(el("h2", "section-label", "Checked out on"));
     const list = el("div", "pj-list");
     for (const copy of copies) {
       const row = el("div", "pj-row static");
       const name = el("span", "pj-host plain", copy.computer);
       name.style.setProperty("--host-color", hostColor(copy.computer));
       const branch = copy.forge?.data?.branch;
-      row.append(name, el("span", "pj-mono", [copy.directory ?? "only its memory", branch].filter(Boolean).join(" \u00b7 ")));
+      row.append(name, el("span", "pj-mono", [copy.directory, branch].filter(Boolean).join(" \u00b7 ")));
       list.append(row);
     }
+    if (!copies.length) list.append(el("div", "pj-empty slim", "On no computer that is online."));
     block.append(list);
     return block;
   }

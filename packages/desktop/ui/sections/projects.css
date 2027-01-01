@@ -15,9 +15,10 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 52px;
-  padding: 0 20px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 52px;
+  padding: 8px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
@@ -132,18 +133,22 @@
 .pj-agent { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 .pj-agent::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
 .pj-agent.needs::before { background: var(--waiting); }
+.pj-agent.error::before { background: var(--danger); }
 .pj-agent.done::before { background: var(--done); }
 .pj-agent.working::before { background: none; border: 2px solid var(--accent); box-sizing: border-box; }
 .pj-stat, .pj-age { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
 .pj-marks { display: flex; gap: 3px; }
 .conn-mark.none { background: var(--raised); }
-.pj-copies { display: flex; gap: 4px; min-width: 0; }
+.pj-copies { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .pj-host { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: 400 12.5px var(--prose); white-space: nowrap; cursor: pointer; }
 .pj-host::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--host-color); }
 .pj-host:hover { color: var(--text); }
 .pj-host.selected { background: var(--raised); color: var(--text); }
 .pj-host.plain { padding: 0; cursor: default; font-size: 12px; }
-.pj-line { min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-store { color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.pj-group-head.store { color: var(--muted); font-weight: 500; }
+.pj-card-name .pj-store { margin-left: 8px; }
+.pj-line { flex: 0 1 auto; max-width: 46ch; min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1100px) { .pj-card { grid-template-columns: minmax(110px, 1fr) auto auto auto 32px; } .pj-card-summary { display: none; } }
 
 /* ---------------------------------------------------------------- detail */

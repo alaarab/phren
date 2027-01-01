@@ -74,3 +74,41 @@ test("the page fits a narrow window", async ({ page }) => {
   await expect(page.locator(".cm-bar").first()).toBeVisible();
   expect(await page.evaluate(() => [...document.querySelectorAll(".computers-page *")].filter((node) => { const box = node.getBoundingClientRect(); return box.width && box.right > innerWidth + 1; }).map((node) => node.className))).toEqual([]);
 });
+
+test("two computers with the same tab open their own agent, and the one left while it was read is read again", async ({ page }) => {
+  const same = { cwd: "/Users/you/shop", lastReply: "Ready." };
+  h = await start("computers-twins", [chatRow("a", "Fix login", "idle", same)], [chatRow("a", "Fix login", "idle", same)]);
+  const asked: string[] = [];
+  let hold = true;
+  await page.route("**/v1/health/details", async (route) => {
+    asked.push(route.request().url().includes("Devbox") ? "Devbox" : "local");
+    if (hold && asked.at(-1) === "local") return; // never answers
+    await route.continue();
+  });
+  await page.goto(`${h.url}#/computers`, { waitUntil: "domcontentloaded" });
+  await expect.poll(() => asked).toContain("local");
+  await card(page, "Devbox").click();
+  await page.locator(".cm-agent").click();
+  await expect(page.locator(".doc-tab.selected")).toHaveAttribute("title", /Devbox/);
+  await page.locator('.section-pill[data-section="computers"]').click();
+  hold = false;
+  const before = asked.filter((one) => one === "local").length;
+  await page.locator(".cm-card").first().click();
+  await expect.poll(() => asked.filter((one) => one === "local").length).toBe(before + 1);
+  // Shell starts a fresh one in the home folder, not the computer's agents' terminal.
+  const shell = page.waitForEvent("websocket", (socket) => socket.url().includes("folder="));
+  await page.locator(".cm-head ~ * .cm-detail").getByRole("button", { name: "Shell" }).click();
+  expect(new URL((await shell).url()).searchParams.get("folder")).toBe("/Users/you");
+  await expect(page.locator(".doc-tab.selected")).toContainText("Shell \u00b7 ~");
+});
+
+test("the arrows go on from the chosen card, and Tab stops at the list once", async ({ page }) => {
+  h = await start("computers-keys", []);
+  await page.goto(`${h.url}#/computers`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".cm-card")).toHaveCount(2);
+  await expect(page.locator('.cm-card:not([tabindex="-1"])')).toHaveCount(1);
+  await page.locator('.cm-card:not([tabindex="-1"])').focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('.cm-card:not([tabindex="-1"])')).toBeFocused();
+  await expect(card(page, "Devbox")).toHaveAttribute("aria-selected", "true");
+});

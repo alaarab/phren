@@ -11,6 +11,7 @@ import { phrenStoreRoot } from "./transcripts.js";
 import { addProjectFromPath } from "../core/project.js";
 import { getProjectOwnershipDefault, readProjectConfig } from "../project-config.js";
 import { projectSlugFromPath } from "../phren-paths.js";
+import { getStoreProjectDirs, resolveAllStores } from "../store-registry.js";
 import { runBestEffortGit } from "../cli/session-git.js";
 import { mergeStoreUpstream, stageStoreWrites, type RunStoreGit } from "../sync/store-merge.js";
 import { countGit } from "./metrics.js";
@@ -25,7 +26,9 @@ import { storeCommitMessage } from "../machine-identity.js";
  * and pushed afterwards when it has a remote, since the phone reads the store
  * through GitHub and would otherwise never see the new project.
  */
-export interface RepoCandidate { directory: string; name: string; source: "activity" | "herdr" | "search"; registered: boolean; lastSeen?: string }
+export interface RepoCandidate { directory: string; name: string; source: "activity" | "herdr" | "search"; registered: boolean; lastSeen?: string;
+  /** The project it belongs to, in any store of this computer. */ project?: string;
+  /** A worktree of a checkout, not the checkout itself. */ worktree?: true }
 
 const exec = promisify(execFile);
 const runEnrollStoreGit: RunStoreGit = async (cwd, args) => {
@@ -42,25 +45,32 @@ function repoName(url: string): string {
   return last.replace(/\.git$/i, "");
 }
 
-async function isRepository(directory: string): Promise<boolean> {
+async function repositoryKind(directory: string): Promise<"checkout" | "worktree" | undefined> {
   // `.git` is a folder for a checkout and a file for a worktree.
-  try { await stat(path.join(directory, ".git")); return true; } catch { return false; }
+  try { return (await stat(path.join(directory, ".git"))).isDirectory() ? "checkout" : "worktree"; } catch { return undefined; }
 }
 
-/** Every store project's registered source folder (real path), and the names
- * themselves, so a candidate can be marked as already tracked. */
-async function registeredSources(env: NodeJS.ProcessEnv): Promise<{ paths: Set<string>; names: Set<string> }> {
+/** Every store project's registered source folder (real path) with its project,
+ * and the names themselves, so a candidate can be marked as already tracked.
+ * The main store's come first: it wins a folder two stores name. */
+async function registeredSources(env: NodeJS.ProcessEnv): Promise<{ paths: Map<string, string>; names: Set<string> }> {
   const store = phrenStoreRoot(env);
-  const paths = new Set<string>(), names = new Set<string>();
+  const paths = new Map<string, string>(), names = new Set<string>();
+  const add = (root: string, project: string) => {
+    names.add(project);
+    const source = readProjectConfig(root, project).sourcePath;
+    if (typeof source !== "string" || !source) return;
+    try { const dir = realpathSync.native(path.resolve(source)); if (!paths.has(dir)) paths.set(dir, project); } catch { /* not on this computer */ }
+  };
   let entries: string[] = [];
   try { entries = (await readdir(store, { withFileTypes: true })).filter(e => e.isDirectory() && !e.name.startsWith(".")).map(e => e.name); } catch { return { paths, names }; }
-  for (const project of entries) {
-    names.add(project);
-    const source = readProjectConfig(store, project).sourcePath;
-    if (typeof source === "string" && source) {
-      try { paths.add(realpathSync.native(path.resolve(source))); } catch { /* not on this computer */ }
+  for (const project of entries) add(store, project);
+  try {
+    for (const other of resolveAllStores(store, { migrateAttachments: false })) {
+      if (other.role === "primary" || other.available === false) continue;
+      for (const dir of getStoreProjectDirs(other)) add(other.path, path.basename(dir));
     }
-  }
+  } catch { /* the main store's projects still count */ }
   return { paths, names };
 }
 
@@ -73,10 +83,13 @@ export async function candidateRepos(activity: Json[], env: NodeJS.ProcessEnv = 
   const offer = async (directory: string, source: RepoCandidate["source"], lastSeen?: string) => {
     let dir = path.resolve(directory);
     try { if (!(await stat(dir)).isDirectory()) return; dir = realpathSync.native(dir); } catch { return; }
-    if (seen.has(dir) || !(await isRepository(dir))) return;
+    if (seen.has(dir)) return;
+    const kind = await repositoryKind(dir);
+    if (!kind) return;
     seen.add(dir);
     const name = projectSlugFromPath(dir);
-    found.push({ directory: dir, name, source, registered: registered.paths.has(dir) || registered.names.has(name), ...(lastSeen ? { lastSeen } : {}) });
+    const project = registered.paths.get(dir) ?? (registered.names.has(name) ? name : undefined);
+    found.push({ directory: dir, name, source, registered: !!project, ...(lastSeen ? { lastSeen } : {}), ...(project ? { project } : {}), ...(kind === "worktree" ? { worktree: true as const } : {}) });
   };
   // Where sessions ran: walk up to the repository root so a subfolder session
   // still offers the checkout itself.
