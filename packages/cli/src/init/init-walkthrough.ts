@@ -387,7 +387,7 @@ export async function runWalkthrough(phrenPath: string, options?: WalkthroughOpt
       `Storage: ${storageChoice} (${storagePath})`,
       `Existing memory clone: ${cloneAnswer}`,
       `Machine: ${cloneConfig.machine}`,
-      `Profile: ${cloneConfig.profile}`,
+      "Profile: use the cloned machine mapping when available",
       "MCP: enabled",
       "Hooks: enabled",
       "Project ownership default: phren-managed",

@@ -63,6 +63,31 @@ describe("mcp mode configuration", () => {
     expect(parseMcpMode("")).toBeUndefined();
   });
 
+  it("preserves a cloned mapping when the walkthrough supplies personal", async () => {
+    const walkthrough = await import("./init/init-walkthrough.js");
+    const destination = path.join(tmpRoot, "clone");
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    for (const name of ["personal", "work"]) fs.writeFileSync(path.join(phrenPath, "profiles", name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    fs.writeFileSync(path.join(phrenPath, "machines.yaml"), "laptop: work\n");
+    for (const args of [["init"], ["add", "."], ["-c", "user.name=fixture", "-c", "user.email=test@example.org", "commit", "-m", "fixture"]]) {
+      execFileSync("git", args, { cwd: phrenPath, timeout: 5000, stdio: "ignore" });
+    }
+    vi.stubEnv("PHREN_PATH", destination);
+    const prompt = vi.spyOn(walkthrough, "runWalkthrough").mockResolvedValue({
+      cloneUrl: phrenPath, machine: "laptop", profile: "personal", storagePath: destination,
+    } as Awaited<ReturnType<typeof walkthrough.runWalkthrough>>);
+    const cwd = process.cwd();
+    try {
+      process.chdir(homeDir);
+      await runInit({ express: true, managementPreset: "manual" });
+      expect(fs.readFileSync(path.join(destination, "machines.yaml"), "utf8")).toContain("laptop: work");
+    } finally {
+      process.chdir(cwd);
+      prompt.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("plans a clone without running git clone or creating the store", async () => {
     const destination = path.join(tmpRoot, "clone");
     execFileSync("git", ["init", "--bare", phrenPath], { timeout: 5000 });

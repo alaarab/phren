@@ -366,7 +366,8 @@ export async function runInit(opts: InitOptions = {}) {
     phrenPath = resolveInitPhrenPath(opts);
     hasExistingInstall = hasInstallMarkers(phrenPath);
     opts.machine = opts.machine || answers.machine;
-    opts.profile = opts.profile || answers.profile;
+    // Clone and express defaults are not a request to remap an existing machine.
+    if (!answers.cloneUrl && !hasExistingInstall) opts.profile = opts.profile || answers.profile;
     opts.mcp = opts.mcp || answers.mcp;
     opts.hooks = opts.hooks || answers.hooks;
     opts.projectOwnershipDefault = opts.projectOwnershipDefault || answers.projectOwnershipDefault;

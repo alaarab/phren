@@ -99,3 +99,38 @@ it("keeps a newer fallback draft after a failed backup and retries on flush", as
   state.flush();
   expect(start().entriesFor(usual)?.draft).toBe("new");
 });
+
+it("does not promote an unchanged usual port over an unbacked fallback draft", async () => {
+  const state = start();
+  const old = { draft: "old", "phren.page-revision": "1" };
+  state.save(usual, old, { usual: true });
+  await state.idle();
+  const newer = { draft: "new", "phren.page-revision": "2" };
+  vi.mocked(writeFile).mockRejectedValueOnce(new Error("full"));
+  state.save(other, newer, { usual: false });
+  await state.idle();
+  mkdirSync(file + ".last.tmp");
+  state.flush();
+  rmdirSync(file + ".last.tmp");
+  for (const [origin, storage] of [[usual, old], [other, newer]] as const) {
+    const shell = start();
+    const noop = () => {};
+    const send = (channel: string, entries: typeof old) => channel === "phren:page-state"
+      ? shell.entriesFor(origin) : shell.save(origin, entries, { usual: origin === usual });
+    let close = noop;
+    runInNewContext(readFileSync(new URL("../electron/preload.cjs", import.meta.url), "utf8"), {
+      require: () => ({ ipcRenderer: { sendSync: send, send }, contextBridge: { exposeInMainWorld: noop } }),
+      localStorage: Object.defineProperties(storage, {
+        getItem: { value: (key: keyof typeof old) => storage[key] },
+        setItem: { value: (key: keyof typeof old, value: string) => { storage[key] = value; } },
+        clear: { value: () => { storage.draft = ""; } },
+      }),
+      process: { platform: "linux", argv: [] }, sessionStorage: { getItem: noop, setItem: noop },
+      window: { addEventListener: (event: string, fn: () => void) => { if (event === "pagehide") close = fn; } },
+      document: { addEventListener: noop }, setInterval: noop,
+    });
+    close();
+    await shell.idle();
+  }
+  expect(newer.draft).toBe("new");
+});

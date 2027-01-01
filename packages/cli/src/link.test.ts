@@ -423,6 +423,62 @@ describe("link", () => {
       expect(content).toContain("clean");
     });
 
+    it.each(["foreign", "unknown", "replacement"])("leaves %s store memory and both sets of notes untouched", async owner => {
+      const { rebuildMemory, readBackNativeMemory } = await import("./link/context.js");
+      const { generatedRootMemoryPath } = await import("./init/teardown.js");
+      const other = path.join(tmpRoot, "other");
+      for (const store of [phrenPath, other]) {
+        fs.mkdirSync(path.join(store, "demo"), { recursive: true });
+        fs.writeFileSync(path.join(store, "demo/summary.md"), "**What:** " + store);
+        fs.writeFileSync(path.join(store, "demo/native-notes.md"), store);
+      }
+      rebuildMemory(phrenPath, ["demo"]);
+      readBackNativeMemory(phrenPath, ["demo"]);
+      const file = path.join(path.dirname(generatedRootMemoryPath()), "MEMORY-demo.md");
+      if (owner === "unknown") fs.writeFileSync(file, "# Demo\n## Notes\nprivate\n");
+      const rootBefore = fs.readFileSync(generatedRootMemoryPath(), "utf8");
+      const before = fs.readFileSync(file, "utf8");
+      let destination = other;
+      if (owner === "replacement") {
+        fs.renameSync(phrenPath, phrenPath + "-old");
+        fs.renameSync(other, phrenPath);
+        destination = phrenPath;
+      }
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        readBackNativeMemory(destination, ["demo"]);
+        rebuildMemory(destination, ["demo"]);
+        expect(fs.readFileSync(path.join(destination, "demo/native-notes.md"), "utf8")).toBe(other);
+        expect(fs.readFileSync(file, "utf8")).toBe(before);
+        expect(fs.readFileSync(generatedRootMemoryPath(), "utf8")).toBe(rootBefore);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("MEMORY-demo.md"));
+      } finally { warn.mockRestore(); }
+    });
+
+    it.skipIf(process.platform === "win32")("updates memory through symlinks", async () => {
+      const { rebuildMemory, readBackNativeMemory } = await import("./link/context.js");
+      const { generatedRootMemoryPath } = await import("./init/teardown.js");
+      const summary = path.join(phrenPath, "demo/summary.md");
+      fs.mkdirSync(path.dirname(summary));
+      fs.writeFileSync(summary, "**What:** original");
+      rebuildMemory(phrenPath, ["demo"]);
+      const root = generatedRootMemoryPath();
+      const files = [root, path.join(path.dirname(root), "MEMORY-demo.md")];
+      for (const file of files) {
+        fs.renameSync(file, file + ".real");
+        fs.symlinkSync(path.basename(file) + ".real", file);
+      }
+      fs.writeFileSync(summary, "**What:** updated");
+      fs.writeFileSync(path.join(phrenPath, "demo/native-notes.md"), "remote");
+      readBackNativeMemory(phrenPath, ["demo"]);
+      rebuildMemory(phrenPath, ["demo"]);
+      for (const file of files) {
+        expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(file + ".real", "utf8")).toContain("updated");
+      }
+      expect(fs.readFileSync(files[1] + ".real", "utf8")).toContain("remote");
+    });
+
     it("keeps remote notes when another home links an unchanged copy or edits concurrently", async () => {
       const { claudeProjectKey, readBackNativeMemory, rebuildMemory } = await import("./link/context.js");
       const project = path.join(phrenPath, "demo");
@@ -459,7 +515,7 @@ describe("link", () => {
       rebuildMemory(phrenPath, ["demo"]);
       const root = generatedRootMemoryPath();
       const file = kind === "root" || kind === "teardown" ? root : path.join(path.dirname(root), "MEMORY-demo.md");
-      if (kind === "legacy") fs.writeFileSync(file, "# Legacy\n");
+      if (kind === "legacy") fs.writeFileSync(file, fs.readFileSync(file, "utf8").split("\n")[0] + "\n# Legacy\n");
       fs.appendFileSync(file, "\nPersonal notes\n");
       fs.chmodSync(file, 0o600);
       const original = fs.readFileSync(file);

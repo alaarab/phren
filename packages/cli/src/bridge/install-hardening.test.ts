@@ -123,7 +123,7 @@ it.skipIf(process.platform === "win32")("leaves the Hook alone when init or link
   const store = path.join(state.home, "store"), scratch = path.join(state.home, "scratch");
   vi.stubEnv("PHREN_PATH", store);
   initializeModules(store); setModuleEnabled(store, "hook", true);
-  await install("0.2.14", true);
+  await install("0.2.14");
   expect(JSON.parse(await readFile(path.join(process.env.PHREN_BRIDGE_HOME!, "installed.json"), "utf8")).store).toBe(store);
   const settings = await readFile(claudeSettings(), "utf8");
   // A scratch store has no Hook module: before, this stopped the real service.
@@ -873,4 +873,34 @@ it.skipIf(process.platform === "win32")("bounds a stalled systemctl stop and rel
   });
   await expect(install("0.2.14", false, true)).rejects.toThrow(/systemctl.*stop.*timed out/i);
   await install("0.2.14", true);
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("retains managed service across --no-service updates on %s", async platform => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  await install("0.2.14");
+  await install("0.2.15", true);
+  state.health.mockClear();
+  await rollback();
+  expect.soft(state.health).toHaveBeenCalled();
+  state.exec.mockImplementation(async (command: string, args: string[]) => {
+    if (command === "launchctl" && args[0] === "print") throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    return { stdout: "LoadState=loaded\nActiveState=inactive", stderr: "" };
+  });
+  await uninstall();
+  const file = platform === "linux" ? ".config/systemd/user/phren-hook.service" : "Library/LaunchAgents/com.phren.hook.plist";
+  await expect(stat(path.join(state.home, file))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32")("disables a service-free Hook without systemctl", async () => {
+  const { reconcileModuleHooks } = await import("./install.js");
+  const { initializeModules, setModuleEnabled } = await import("../modules/config.js");
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const store = process.env.PHREN_PATH!;
+  initializeModules(store);
+  setModuleEnabled(store, "hook", true);
+  await install("0.2.14", true);
+  setModuleEnabled(store, "hook", false);
+  state.exec.mockClear().mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await reconcileModuleHooks(store);
+  expect(state.exec).not.toHaveBeenCalled();
 });

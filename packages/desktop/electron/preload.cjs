@@ -14,7 +14,9 @@ try {
     localStorage.clear();
     for (const [key, value] of Object.entries(copied)) localStorage.setItem(key, value);
   }
-  let saved = "";
+  // Backing up an unchanged port must not make it newer than edits stranded on another port.
+  const initial = entries();
+  let saved = JSON.stringify(initial);
   const save = (closing = false) => {
     const now = entries(), text = JSON.stringify(now);
     if (text !== saved) {
@@ -25,7 +27,7 @@ try {
     }
     if (closing) ipcRenderer.sendSync("phren:save-page-state", now);
   };
-  save();
+  ipcRenderer.send("phren:save-page-state", initial);
   setInterval(save, 2000);
   document.addEventListener("visibilitychange", () => save());
   // The window may be closing: wait until the shell has it.

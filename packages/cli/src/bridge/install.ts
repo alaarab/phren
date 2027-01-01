@@ -353,6 +353,15 @@ async function currentVersion(root: string): Promise<string | undefined> {
   return version;
 }
 
+function serviceDefinition() {
+  return process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
+}
+
+// Older --no-service updates recorded the flag even when they left a service installed.
+async function serviceFree(flag: unknown) {
+  return flag === true && !await missingFile(lstat(serviceDefinition()));
+}
+
 // A process can die after renaming current but before committing installed.json.
 // Only complete the recorded transition when both ends still match.
 async function reconcilePendingSwitch() {
@@ -365,7 +374,7 @@ async function reconcilePendingSwitch() {
   if (receipt && change.version === await currentVersion(root)) {
     const config = object(JSON.parse(receipt));
     if (config.version === change.previous && typeof change.previous === "string" && helperVersion.test(change.previous)) {
-      await atomic(file, JSON.stringify({ ...config, noService: change.noService === true, version: change.version, previous: change.previous }) + "\n");
+      await atomic(file, JSON.stringify({ ...config, noService: await serviceFree(change.noService), version: change.version, previous: change.previous }) + "\n");
     }
   }
   await unlink(pending);
@@ -477,7 +486,7 @@ async function installLocked(version: string, noService: boolean, force: boolean
   const gateway = await detectGateway();
   const shimDirectory = path.join(destination, "bridge/browser-shim");
   const shim = path.join(shimDirectory, "phren-playwright.cjs");
-  const serviceFile = process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
+  const serviceFile = serviceDefinition();
   if (!noService && !force) await waitForCodexWorkers();
   const files = [
     path.join(root, "dispatch"), path.join(root, "enroll"), scopedGatewayPath(root), askpassPath(), path.join(root, "installed.json"),
@@ -530,7 +539,7 @@ async function installLocked(version: string, noService: boolean, force: boolean
       }
       console.log(`Updated ${after.changed} Phren iPhone key(s); other keys were preserved.`);
     }
-    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, noService, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
+    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, noService: await serviceFree(noService), previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
     // Last, so a failed install restores hooks.json without leaving trust for entries it no longer has.
     await carryCodexHookTrust(program, codexHooksBefore(hookEdits));
     console.log("Agent hooks installed. In Codex, review the new Phren entries in /hooks. Existing agents may need to resume before new hooks load.");
@@ -599,6 +608,7 @@ async function uninstallLocked() {
   let noService = false;
   try { noService = !!receipt && object(JSON.parse(receipt)).noService === true; }
   catch { /* Without a reliable receipt, check the manager as before. */ }
+  noService = await serviceFree(noService);
   if (!noService) await removeService();
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
@@ -766,7 +776,7 @@ async function rollbackLocked() {
   const program = path.join(bridgeRoot(), "current/bridge-hook.mjs");
   const edits = await planAgentHooks(program, false, moduleSnapshot(config.store ?? defaultPhrenPath(), undefined, true), await hasFastHook(target), await hasFastStatusLine(target));
   await switchVersion(config.previous, config.version, edits, {
-    noService: config.noService === true,
+    noService: await serviceFree(config.noService),
     async finish() {
       await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ ...config, version: config.previous, previous: config.version }) + "\n");
       await carryCodexHookTrust(program, codexHooksBefore(edits));
@@ -783,12 +793,13 @@ export async function reconcileModuleHooks(store: string, profile?: string): Pro
   // The Hook serves the store it was installed with. `phren init` or `link`
   // on another store (a scratch store, a test's) must not stop it or rewrite
   // its agent hooks: a test run inside a Hook-launched worker did exactly that.
-  const served = (() => { try { return object(JSON.parse(installed)).store; } catch { return undefined; } })();
+  const receipt = (() => { try { return object(JSON.parse(installed)); } catch { return undefined; } })();
+  const served = receipt?.store;
   if (typeof served === "string" && path.resolve(served) !== path.resolve(store)) return;
   const program = path.join(root, "current/bridge-hook.mjs");
   const edits = await planAgentHooks(program, false, modules, await hasFastHook(path.dirname(program)), await hasFastStatusLine(path.dirname(program)));
   await applyAgentHooks(edits);
   await carryCodexHookTrust(program, codexHooksBefore(edits));
   await applyOpencodePlugin(!modules.has("hook"));
-  if (!modules.has("hook")) await stopService();
+  if (!modules.has("hook") && !await serviceFree(receipt?.noService)) await stopService();
 }
