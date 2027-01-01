@@ -468,3 +468,57 @@ it.skipIf(process.platform === "win32")("scopes glab and environment logins to t
   expect(await credentials(kind, domain, { origin: "https://api.example:9443" })).toEqual([]);
   expect(await credentials(kind, domain, { origin: "https://gitlab.example" })).toEqual([]);
 });
+
+// Stop just after the first rename, before any second file can be changed.
+async function interruptSave(operation: () => Promise<unknown>) {
+  const protocol = await import("./protocol.js");
+  const atomic = protocol.atomic;
+  vi.spyOn(protocol, "atomic").mockImplementationOnce(async (...args) => {
+    await atomic(...args);
+    throw new Error("interrupted");
+  });
+  await expect(operation()).rejects.toThrow("interrupted");
+}
+
+it.each([true, false])("keeps exactly the replacement after interruption with browser sign-in %s", async browser => {
+  const { credentials, writeHostToken } = await import("./git-host-auth.js");
+  const file = gitHostsFile();
+  const replace = (token: string, oauth: boolean) => writeHostToken(domain, kind, token, "sam", file, false, "https://" + domain, oauth);
+  await replace("private-old", !browser);
+  await interruptSave(() => replace("private-new", browser));
+  const read = async () => (await credentials(kind, domain, { cli: false })).map(row => row.token);
+  expect(await read()).toEqual(["private-new"]);
+  await writeHostToken("other.example", kind, "private-other", "lee");
+  expect(await read()).toEqual(["private-new"]);
+  for (const path of [file, file + ".accounts"]) expect(await readFile(path, "utf8")).not.toContain("private-old");
+});
+
+it("does not revive a shadowed legacy login when removal is interrupted", async () => {
+  const { credentials, removeSaved, writeHostToken } = await import("./git-host-auth.js");
+  const file = gitHostsFile();
+  await writeFile(file, JSON.stringify({ hosts: { [domain]: { kind, user: "sam", token: "private-old" } } }), { mode: 0o600 });
+  await writeFile(file + ".accounts", JSON.stringify({ hosts: {}, others: [
+    { domain, kind, user: "sam", token: "private-new", oauth: true, origin: "https://" + domain },
+    { domain, kind, user: "lee", token: "private-other" },
+  ] }), { mode: 0o600 });
+  const read = () => credentials(kind, domain, { cli: false });
+  const selected = (await read()).find(row => row.oauth)!;
+  await interruptSave(() => removeSaved(selected));
+  expect((await read()).map(row => row.user)).toEqual(["lee"]);
+  await writeHostToken("other.example", kind, "private-another", "alex");
+  expect(await readFile(file, "utf8")).not.toContain("private-old");
+  expect((await read()).map(row => row.user)).toEqual(["lee"]);
+});
+
+it("keeps the removed key hidden across an interrupted sign-in after removal", async () => {
+  const { credentials, writeHostToken, removeSaved } = await import("./git-host-auth.js");
+  const replace = (token: string, browser: boolean) => writeHostToken(domain, kind, token, "sam", gitHostsFile(), false, "https://" + domain, browser);
+  const read = () => credentials(kind, domain, { cli: false });
+  await replace("private-old", false);
+  await interruptSave(() => replace("private-browser", true));
+  const [browser] = await read();
+  await interruptSave(() => removeSaved(browser));
+  expect(await read()).toEqual([]);
+  await interruptSave(() => replace("private-latest", false));
+  expect((await read()).map(row => row.token)).toEqual(["private-latest"]);
+});
