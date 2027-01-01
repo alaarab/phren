@@ -368,7 +368,7 @@ describe("live reply previews", () => {
 
   it("keeps a running command's own rows out of the reply (recorded 2027-01-01)", () => {
     const prompt = "How is it going";
-    const command = "  ⎿  $ cd ~/work/app\n     sed -i \"s/one/two/\" list.js\n     WHERE m.Period >= 202512\n     GROUP BY … (34s · 7 lines)\n";
+    const command = "  ⎿  $ cd ~/work/app\n     sed -i \"s/one/two/\" list.js\n     echo first part\n     echo second part … (34s · 7 lines)\n";
     const screen = (summary: string) => `❯ ${prompt}\n⏺ Now the small point, then the\n  server half.\n\n${summary}${command}\n✻ Nesting… (12s · ↓ 640 tokens)\n  ⎿  Tip: Use /btw to ask without interrupting\n     Claude\n                    4% until auto-compact\n❯`;
     for (const summary of ["  Running 1 shell command · 33s…\n", "  Calling phren, running 1 shell command · waiting for\n  auto mode check…\n",
       "  Running 4 shell commands · waiting for auto mode check…\n", "  Comparing both tables week by\n  week, read-only\n"]) {
