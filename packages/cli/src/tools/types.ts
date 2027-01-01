@@ -1,6 +1,6 @@
 import { compactAnswer, compactTool } from "../mcp/answers.js";
 import type { SqlJsDatabase } from "../shared/index.js";
-import { parseStoreQualified, resolveProjectForWrite } from "../store-routing.js";
+import { parseStoreQualified, projectPlace, resolveProjectForWrite } from "../store-routing.js";
 import { canPushStore, describeUnavailableStore, resolveAllStores, type StoreEntry } from "../store-registry.js";
 import { PhrenError, parsePhrenErrorCode, withoutPhrenErrorCode } from "../phren-core.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
@@ -71,18 +71,13 @@ export function resolveStoreForProject(
   projectInput: string,
   mode: StoreAccessMode = "write",
 ): { phrenPath: string; project: string; storeRole: string } {
-  const { storeName, projectName } = parseStoreQualified(projectInput);
+  const place = projectPlace(ctx.phrenPath, { requested: projectInput, write: mode === "write" });
+  const { storeName, projectName } = parseStoreQualified(place.project ?? projectInput);
   // A registry that cannot be fully read may hide the store that owns this project, so a write stops there.
   const stores = resolveAllStores(ctx.phrenPath, { requireComplete: mode === "write" });
 
   if (!storeName) {
-    // Check if any non-readonly store claims this project via projects[] array.
-    // This enables automatic write routing: once a project is claimed by a team
-    // store (via `phren team add-project`), writes go there without needing the
-    // store-qualified prefix.
-    const claiming = stores.find(
-      (s) => s.role !== "readonly" && s.role !== "primary" && s.projects?.includes(projectName),
-    );
+    const claiming = place.claim;
     if (claiming) {
       if (claiming.available !== false) {
         return { phrenPath: claiming.path, project: projectName, storeRole: claiming.role };

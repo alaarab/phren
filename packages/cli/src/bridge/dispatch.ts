@@ -208,7 +208,7 @@ export async function registeredLaunch(base: string, store: unknown, project: un
   return {
     cwd: configured ?? await usualCheckout(name, homeDir()),
     source: configured ? "phren" : "search",
-    launchProject: ambiguous ? `${selected.name}/${name}` : undefined,
+    launchProject: isValidStoreName(selected.name) ? `${selected.name}/${name}` : undefined,
   };
 }
 

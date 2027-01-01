@@ -26,6 +26,49 @@ const WORKTREE_CONTAINER_NAMES: ReadonlySet<string> = new Set(["worktrees", ".wo
 /** Marker inside a linked worktree's gitdir path: `<repo>/.git/worktrees/<name>`. */
 const LINKED_WORKTREE_SEGMENT = `${path.sep}.git${path.sep}worktrees${path.sep}`;
 
+// Portable here as a registration can have come from a different filesystem.
+function portable(folder: string): string {
+  return folder.replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+export function containsFolder(root: string, folder: string): boolean {
+  const base = portable(root).toLowerCase();
+  const dir = portable(folder).toLowerCase();
+  return dir === base || dir.startsWith(base + "/");
+}
+
+/** Keep the package path inside a linked checkout. */
+export function checkoutPath(folder: string, worktree: string, repo: string): string {
+  const dir = portable(folder);
+  return containsFolder(worktree, dir) ? portable(repo) + dir.slice(portable(worktree).length) : dir;
+}
+
+export function realFolder(folder: string): string {
+  try { return fs.realpathSync.native(folder); } catch { return path.resolve(folder); }
+}
+
+/** Walk only the ancestors of cwd. The nearest repository is a boundary,
+ * including a submodule. Agent worktrees can also lack their .git file. */
+export function checkoutLocation(cwd: string): { folder: string; boundary?: string } {
+  const dir = realFolder(cwd);
+  const parts = dir.split(path.sep);
+  for (let i = parts.length; i > 0; i--) {
+    const current = i === 1 ? path.parse(dir).root : parts.slice(0, i).join(path.sep);
+    const git = path.join(current, ".git");
+    let marker: fs.Stats | undefined;
+    try { marker = fs.statSync(git, { throwIfNoEntry: false }); }
+    catch { return { folder: dir, boundary: current }; }
+    const linked = marker?.isFile() && repoRootFromGitFile(git);
+    const agent = WORKTREE_CONTAINER_NAMES.has(parts[i - 2]) && parentFromAgentWorktreePath(current);
+    if (linked || agent) {
+      const boundary = realFolder(linked || agent || current);
+      return { folder: path.normalize(checkoutPath(dir, current, boundary)), boundary };
+    }
+    if (marker) return { folder: dir, boundary: current };
+  }
+  return { folder: dir };
+}
+
 export interface WorktreeAttribution {
   /** Root of the repository this worktree belongs to. */
   repoRoot: string;

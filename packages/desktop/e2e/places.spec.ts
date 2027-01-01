@@ -326,9 +326,10 @@ test("an agent's browser has the whole width of a narrow panel, under the list",
   expect(stage.height).toBeGreaterThan(250);
 });
 
-for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique"]) {
+for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique", "Main copy"]) {
   test(`store launch from a second project store with ${action}`, async ({ page }) => {
     const overview = frame();
+    const main = action === "Main copy";
     const older = action.startsWith("Older Hook"), unique = action === "Older Hook unique";
     Object.assign(overview.phren.capabilities, { quickChat: true, launchStore: !older });
     const stores = [
@@ -348,8 +349,8 @@ for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook uniqu
         "POST /v1/workspaces/launch": () => ({ status: 500, json: { error: "Stopped by test" } }),
       } });
     await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
-    await page.locator(".pj-group", { hasText: "shared" }).locator('.pj-card[data-project="shop"]').click();
-    await page.locator(".pj-header").getByRole("button", { name: older ? "New agent" : action }).click();
+    await page.locator(".pj-group", { hasText: main ? "personal" : "shared" }).locator('.pj-card[data-project="shop"]').click();
+    await page.locator(".pj-header").getByRole("button", { name: older || main ? "New agent" : action }).click();
     const sheet = page.locator(".launch-sheet"), go = sheet.locator(".launch-btn.accent");
     const launches = () => calls("hook", "POST", "/v1/workspaces/launch");
     if (unique) {
@@ -368,12 +369,13 @@ for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook uniqu
     }
     await go.click();
     await expect.poll(() => launches().length).toBe(1);
-    expect(launches()[0].body).toMatchObject({ project: "shop", store: "bbbb2222", ...(action === "Quick chat" ? { kind: "phren", mode: "chat" } : {}) });
+    expect(launches()[0].body).toMatchObject({ project: "shop", store: main ? "aaaa1111" : "bbbb2222", ...(action === "Quick chat" ? { kind: "phren", mode: "chat" } : {}) });
+    if (main) return;
     await expect(sheet.getByLabel("Store", { exact: true })).toHaveValue("bbbb2222");
     await sheet.getByLabel("Project", { exact: true }).fill("docs");
     await go.click();
     await expect.poll(() => launches().length).toBe(2);
-    expect(launches()[1].body).not.toHaveProperty("store");
+    expect(launches()[1].body).toMatchObject({ project: "docs", store: "aaaa1111" });
     if (action === "New agent") {
       await sheet.getByLabel("Project", { exact: true }).fill("shop");
       await sheet.getByLabel("Store", { exact: true }).selectOption("bbbb2222");

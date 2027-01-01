@@ -11,7 +11,9 @@ import { buildScopeComment, buildSourceComment, type FindingProvenanceSource } f
 import { getCurrentActor } from "../machine-identity.js";
 import { FINDINGS_FILENAME, parseFindingsContent, type FindingItem } from "../data/access.js";
 import { singleLineFinding } from "../content/metadata.js";
-import { launchedProject, storeAwareProjectPath } from "../store-routing.js";
+import { projectPlace, storeAwareProjectPath } from "../store-routing.js";
+
+const warned = new Set<string>();
 
 interface FindingJournalEntry {
   at: string;
@@ -87,7 +89,16 @@ export function appendFindingJournal(
   text: string,
   opts: { sessionId?: string; repo?: string; commit?: string; file?: string; source?: FindingProvenanceSource } = {}
 ): PhrenResult<string> {
-  if (!isValidProjectName(project) && project !== launchedProject(phrenPath)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
+  const place = projectPlace(phrenPath, { requested: project });
+  if (place.ambiguity) {
+    if (!warned.has(place.ambiguity)) {
+      debugLog("Skipping automatic capture: " + place.ambiguity);
+      warned.add(place.ambiguity);
+    }
+    return phrenErr(place.ambiguity, PhrenError.AMBIGUOUS_MATCH);
+  }
+  project = place.claim ? place.claim.name + "/" + project : place.project ?? project;
+  if (!isValidProjectName(project) && !(project.includes("/") && storeAwareProjectPath(phrenPath, project))) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const filePath = journalFileFor(phrenPath, project, opts.sessionId);
   const entry: FindingJournalEntry = {
     at: new Date().toISOString(),

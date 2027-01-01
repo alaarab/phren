@@ -5,7 +5,7 @@ import { projectMemoryCounts } from "../content/summarize.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type McpContext, mcpResponse, resolveStoreForProject } from "./types.js";
 import { compactTool } from "../mcp/answers.js";
-import { isProjectReference, launchedProject, parseStoreQualified, storeAwareProjectPath } from "../store-routing.js";
+import { isProjectReference, launchedProject, parseStoreQualified, projectPlace, storeAwareProjectPath } from "../store-routing.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -126,7 +126,7 @@ function retiredFindingRows(db: SqlJsDatabase, query: string, project: string | 
 // Keep the relative file path in a qualified memory ID, even when the
 // selected store lives outside the main root.
 function memoryKey(doc: Pick<DocRow, "project" | "filename" | "path">, root: string): string {
-  const dir = doc.project === launchedProject(root) && storeAwareProjectPath(root, doc.project);
+  const dir = doc.project.includes("/") && storeAwareProjectPath(root, doc.project);
   if (dir && doc.path.startsWith(dir + path.sep)) {
     return doc.project + "/" + path.relative(dir, doc.path).split(path.sep).join("/");
   }
@@ -290,7 +290,7 @@ async function handleSearchKnowledge(
     const filterTag = tag?.toLowerCase();
     const filterStatus = status;
     const includeHistory = include_history ?? false;
-    const filterProject = project?.trim();
+    const filterProject = project?.trim() ? projectPlace(phrenPath, { requested: project.trim() }).project : undefined;
     const pinnedProject = filterProject ? undefined : launchedProject(phrenPath);
     if (filterProject && !isProjectReference(phrenPath, filterProject)) {
       return mcpResponse({ ok: false, error: `Invalid project name: "${filterProject}"` });
@@ -660,7 +660,7 @@ async function handleSearchKnowledge(
 }
 
 async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string }) {
-  // Support store-qualified names (e.g., "team/forge")
+  name = projectPlace(ctx.phrenPath, { requested: name }).project ?? name;
   const { storeName, projectName } = parseStoreQualified(name);
   const lookupName = projectName;
   const stores = resolveAllStores(ctx.phrenPath);

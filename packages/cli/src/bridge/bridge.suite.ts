@@ -3184,7 +3184,7 @@ schedules:
       const launch = () => api("/v1/workspaces/launch?mux=herdr:default", { project: "shop", store, label: "shop", kind: "claude" });
       expect((await locate()).data.candidates).toEqual([{ directory: cwd, source: "search" }]);
       expect((await launch()).data.cwd).toBe(cwd);
-      expect(commands.find(c => c.method === "workspace.create")?.params.env ?? {}).not.toHaveProperty("PHREN_LAUNCH_PROJECT");
+      expect(commands.find(c => c.method === "workspace.create")?.params.env).toMatchObject({ PHREN_LAUNCH_PROJECT: "shared/shop" });
       await mkdir(path.join(main, "shop"));
       expect((await locate()).status).toBe(404);
       expect((await launch()).status).toBe(404);
@@ -3207,6 +3207,7 @@ schedules:
       const request = { project: "shop", label: "shop", kind: "claude", launchId: "07de491f-e306-4059-9102-224dac0cc8df" };
       const first = await api(route, request);
       expect(first.data.cwd).toBe(await realpathAsync(path.join(root, "first")));
+      expect(commands.find(c => c.method === "workspace.create")?.params.env).toMatchObject({ PHREN_LAUNCH_PROJECT: "personal/shop" });
       const second = await api(route, { ...request, store });
       const cwd = await realpathAsync(path.join(root, "second"));
       expect(second.data).toMatchObject({ cwd });

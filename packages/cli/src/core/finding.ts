@@ -1,3 +1,4 @@
+import { isProjectReference } from "../store-routing.js";
 import { isValidProjectName } from "../utils.js";
 import {
   addFindingToFile,
@@ -38,9 +39,10 @@ export function addFinding(
   project: string,
   finding: string,
   citation?: { file?: string; line?: number; repo?: string; commit?: string; supersedes?: string },
-  findingType?: string
+  findingType?: string,
+  options?: { storeResolved: boolean },
 ): FindingResult {
-  if (!isValidProjectName(project)) {
+  if (!isProjectReference(phrenPath, project)) {
     return { ok: false, message: `Invalid project name: "${project}"` };
   }
   if (finding.length > MAX_FINDING_LENGTH) {
@@ -48,7 +50,7 @@ export function addFinding(
   }
 
   const taggedFinding = applyFindingTypePrefix(finding, findingType);
-  const result = addFindingToFile(phrenPath, project, taggedFinding, citation);
+  const result = addFindingToFile(phrenPath, project, taggedFinding, citation, options);
   if (!result.ok) {
     return { ok: false, message: result.error };
   }

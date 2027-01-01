@@ -55,7 +55,7 @@ export async function handleFindingNamespace(args: string[]) {
       process.exit(1);
     }
     const target = writeTargetOrExit(project, "add_finding");
-    const result = addFinding(target.phrenPath, target.project, text);
+    const result = addFinding(target.phrenPath, target.project, text, undefined, undefined, { storeResolved: true });
     if (!result.ok) {
       console.error(result.message);
       process.exit(1);
