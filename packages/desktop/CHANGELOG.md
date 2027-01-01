@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- **End idle shells…** in the command palette lists the open shells of all your computers and ends the ones you leave ticked. A shell where a command is running stays.
+
 ## [0.3.1] - 2027-01-01
 
 ### Added

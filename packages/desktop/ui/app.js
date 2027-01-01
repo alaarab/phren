@@ -29,6 +29,7 @@ import "./chat/find-command.js"; // registers "Find in chat" in the palette
 import "./chat/export-command.js"; // registers "Copy / Save chat as Markdown" in the palette
 import { registerPauseCommand } from "./shell/pause-all.js";
 registerPauseCommand();
+import "./shell/idle-shells.js"; // registers "End idle shells…" in the palette
 import { initTheme } from "./shell/theme.js";
 import { mountSettings, notifyEnabled, badgeEnabled, ciNotifyEnabled, prNotifyEnabled, stallNotifyEnabled, recentSwitchEnabled, titleChatEnabled } from "./sections/settings.js";
 import { quietNow } from "./shell/quiet.js";
