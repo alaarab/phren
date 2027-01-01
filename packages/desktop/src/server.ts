@@ -198,6 +198,7 @@ function vendorDirs(prefix: string): string[] {
 }
 
 function resolveStatic(pathname: string): string | null {
+  if (pathname === "/vendor/git-hosts.json") return require.resolve("@phren/cli/git-hosts.json");
   if (pathname === "/") return join(UI_DIR, "index.html");
   if (pathname === "/vendor/phren-graph.js") {
     // The CLI's 3D memory graph renderer (packages/cli/browser/graph), built by the CLI.

@@ -1,3 +1,4 @@
+import { words as hostWords } from "./git-words.js";
 import { createLedger, reviewItem, readChanges } from './changes/review.js';
 import { changeDraftKey, noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
@@ -30,7 +31,7 @@ import { keyText } from "./shell/key-text.js";
 // "Session" is what this agent changed, from the Hook's per-call capture.
 // Short labels so six fit the panel; each carries its full name as a title.
 // They stand under two tabs of the agent page, Result and History (sections/agents.js).
-const VIEWS = [["changes", "Uncommitted", "Uncommitted changes", "result"], ["session", "This agent", "What this agent changed", "result"], ["pulls", "PRs", "Pull requests and checks", "result"],
+const VIEWS = [["changes", "Uncommitted", "Uncommitted changes", "result"], ["session", "This agent", "What this agent changed", "result"], ["pulls", "", "", "result"],
   ["history", "Commits", "Commit history", "history"], ["branches", "Branches", "Branches", "history"], ["worktrees", "Workers", "Other worktrees and the workers in them", "history"]];
 const groupOf = (view) => VIEWS.find(([key]) => key === view)[3];
 // gitboy's /memory/files contract takes up to 500 paths; a working tree past that is a bulk change.
@@ -559,12 +560,12 @@ export function openChanges(el, ctx) {
   function renderTop() {
     const top = div("chg-top");
     const segs = div("chg-segs");
-    const t = terms();
+    const request = hostWords(state.pulls?.host).request;
     for (const [key, label, title, group] of VIEWS) {
       if (group !== groupOf(state.view)) continue;
       if ((key === "worktrees" || key === "session") && state.worktree) continue;
-      const seg = button(key === "pulls" ? t.short + "s" : label, "chg-seg" + (state.view === key ? " sel" : ""), () => selectView(key));
-      seg.title = key === "pulls" ? `${capitalize(t.long)}s and checks` : title;
+      const seg = button(key === "pulls" ? request.shortPlural : label, "chg-seg" + (state.view === key ? " sel" : ""), () => selectView(key));
+      seg.title = key === "pulls" ? `${capitalize(request.plural)} and checks` : title;
       seg.dataset.view = key;
       segs.appendChild(seg);
     }
@@ -1261,7 +1262,7 @@ export function openChanges(el, ctx) {
       const empty = div("chg-empty");
       empty.appendChild(hostMark(res.host && res.host.kind, 28));
       const t = hostTerms(res.host);
-      empty.appendChild(div("", `${capitalize(t.long)}s are not available here`));
+      empty.appendChild(div("", `${capitalize(hostWords(state.pulls?.host).request.plural)} are not available here`));
       empty.appendChild(div("chg-folder", res.message || `${t.name} did not answer on this computer.`));
       body.appendChild(empty);
       return body;
@@ -1271,12 +1272,12 @@ export function openChanges(el, ctx) {
     if (!pulls.length && !res.current) {
       const empty = div("chg-empty");
       empty.appendChild(hostMark(res.host && res.host.kind, 28));
-      empty.appendChild(div("", `No open ${terms().long}s`));
+      empty.appendChild(div("", `No open ${hostWords(state.pulls?.host).request.plural}`));
       body.appendChild(empty);
       return body;
     }
     const others = pulls.filter((p) => !res.current || p.number !== res.current.number);
-    if (others.length) body.appendChild(sectionHead(`OPEN ${terms().long.toUpperCase()}S`, others.length));
+    if (others.length) body.appendChild(sectionHead(`OPEN ${hostWords(state.pulls?.host).request.plural.toUpperCase()}`, others.length));
     for (const p of others) body.appendChild(renderPullRow(p));
     return body;
   }
@@ -1287,9 +1288,9 @@ export function openChanges(el, ctx) {
     const bar = div("chg-host");
     bar.appendChild(hostMark(host.kind, 18));
     const who = div("chg-host-who");
-    who.appendChild(div("chg-host-name", host.kind ? `${host.name}${host.domain && !/^(github|gitlab)\.com$/.test(host.domain) ? ` · ${host.domain}` : ""}` : "No git host"));
+    who.appendChild(div("chg-host-name", host.kind ? `${host.name}${host.domain && host.domain !== hostWords(host).publicDomain ? ` · ${host.domain}` : ""}` : "No git host"));
     const account = res.account;
-    const via = account ? { environment: "from the environment", file: "connected here", cli: "via glab" }[account.source] || "" : host.kind === "github" ? "via gh" : "";
+    const via = account ? { environment: "from the environment", file: "connected here", cli: `via ${hostWords(host).cli}` }[account.source] || "" : host.kind === "github" ? `via ${hostWords(host).cli}` : "";
     const line = account && account.user ? `@${account.user}${via ? ` · ${via}` : ""}` : via;
     if (line || (account && account.source === "file")) {
       const sub = div("chg-host-sub", line);
@@ -1312,7 +1313,7 @@ export function openChanges(el, ctx) {
     head.appendChild(hostMark(host.kind, 30));
     const words = div("");
     words.appendChild(div("chg-connect-title", `Connect ${host.name}`));
-    words.appendChild(div("chg-connect-sub", `See ${hostTerms(host).long}s, pipelines and reviews for ${host.domain} here, and merge from this pane.`));
+    words.appendChild(div("chg-connect-sub", `See ${hostWords(host).request.plural}, ${hostWords(host).checks.plural} and reviews for ${host.domain} here, and merge from this pane.`));
     words.appendChild(div("chg-connect-sub", tokenDestinationText(host)));
     head.appendChild(words);
     card.appendChild(head);
@@ -1321,7 +1322,7 @@ export function openChanges(el, ctx) {
     const one = div("chg-connect-step");
     one.appendChild(span("chg-connect-n", "1"));
     const oneBody = div("chg-connect-body");
-    oneBody.appendChild(span("", host.kind === "gitlab" ? "Create a personal access token with the api scope" : "Create a token with gitboy's Phren Hook preset (read:user, read:repo, write:repo)"));
+    oneBody.appendChild(span("", hostWords(host).token.hint));
     if (page) oneBody.appendChild(button("Open token page ↗", "chg-host-btn", () => window.open(page, "_blank", "noopener")));
     one.appendChild(oneBody);
     steps.appendChild(one);
@@ -1330,7 +1331,7 @@ export function openChanges(el, ctx) {
     const twoBody = div("chg-connect-body row");
     two.appendChild(twoBody);
     const input = document.createElement("input");
-    input.type = "password"; input.className = "chg-connect-input"; input.placeholder = host.kind === "gitlab" ? "glpat-…" : "gbp_…";
+    input.type = "password"; input.className = "chg-connect-input"; input.placeholder = hostWords(host).token.placeholder;
     input.autocomplete = "off"; input.spellcheck = false; input.value = c.token;
     input.oninput = () => { c.token = input.value; c.error = ""; };
     input.onkeydown = (e) => { if (e.key === "Enter") doConnect(c.token, host, c.repository); };
@@ -1407,7 +1408,7 @@ export function openChanges(el, ctx) {
     const box = div("chg-pipe");
     const head = div("chg-pipe-h");
     // GitHub reports checks; GitLab and gitboy run a pipeline.
-    const what = state.pulls && state.pulls.host && state.pulls.host.kind !== "github" ? "Pipeline" : "Checks";
+    const what = hostWords(state.pulls?.host).checks.status;
     const word = checksWord(p.checks, what) || "Checks";
     const label = span("chg-pipe-word " + (p.checks || ""), word);
     if (p.pipeline && p.pipeline.url) { label.classList.add("link"); label.onclick = () => window.open(p.pipeline.url, "_blank", "noopener"); label.title = p.pipeline.url; }

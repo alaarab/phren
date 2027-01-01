@@ -1,3 +1,4 @@
+import { words } from "./git-words.js";
 // Pure helpers behind the git review surfaces: hunks cut from a patch for
 // staging one at a time, which file versions a diff compares, the one sync
 // action a branch needs, branch-name rules and the checks summary. No DOM, so
@@ -177,12 +178,12 @@ export function stepChange(changes, line, delta) {
  * unknown or not yet loaded host reads as a generic "pull request" on "the
  * git host", never as any one product. */
 export function hostTerms(host) {
-  const terms = host && host.terms ? host.terms : {};
+  const terms = words(host).request;
   return {
-    short: terms.short || "PR",
-    long: terms.long || "pull request",
-    ref: terms.ref || "#",
-    name: (host && host.kind && host.name) || "the git host",
+    short: terms.short,
+    long: terms.long,
+    ref: terms.ref,
+    name: (host?.kind && (host.name || words(host).name)) || "the git host",
     supported: !!(host && host.supported),
   };
 }
@@ -219,9 +220,7 @@ export function groupRuns(runs) {
 /** The merge methods a host lets a client choose. GitLab merges or rebases by
  * the project's own setting, so it offers merge and squash. */
 export function mergeMethods(host) {
-  const kind = host && host.kind;
-  if (kind === "gitlab") return [["merge", "Merge"], ["squash", "Squash and merge"]];
-  return [["merge", "Create a merge commit"], ["squash", "Squash and merge"], ["rebase", "Rebase and merge"]];
+  return words(host).mergeMethods;
 }
 
 /** Whether a Merge button belongs on the request, and why not when it doesn't.
@@ -236,10 +235,9 @@ export function mergeAvailability(pull) {
 
 /** Where to make a token for Connect, on the remote's own domain. */
 export function tokenPage(host) {
-  if (!host || !host.domain) return null;
-  if (host.kind === "gitlab") return `https://${host.domain}/-/user_settings/personal_access_tokens?name=Phren%20Hook&scopes=api`;
-  if (host.kind === "gitboy") return `https://${host.domain}/settings/tokens?preset=phren-hook`;
-  return null;
+  if (!host?.kind || !host.domain || (host.kind === "github" && host.domain === "github.com")) return null;
+  if (!/^[a-z0-9.-]+(?::[0-9]+)?$/i.test(host.domain)) return null;
+  return `https://${host.domain}${words(host).token.path}`;
 }
 
 /** "1m 30s", "45s", "2h 5m" for a run's duration; "" without one. */

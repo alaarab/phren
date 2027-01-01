@@ -1,3 +1,4 @@
+import { words } from "../../git-words.js";
 // The Projects page's Code block: the checkout's host, branch and open pull
 // requests with checks and the token connect.
 import { el } from "../../dom.js";
@@ -104,7 +105,7 @@ export function createForge(ctx) {
     const res = forge.data;
     const host = res?.host;
     const label = el("h2", "section-label", "Code");
-    if (host?.kind) label.append(hostMark(host.kind, 14), el("span", "pj-forge-host", host.domain && !/^(github|gitlab)\.com$/.test(host.domain) ? `${host.name} · ${host.domain}` : host.name));
+    if (host?.kind) label.append(hostMark(host.kind, 14), el("span", "pj-forge-host", host.domain && host.domain !== words(host).publicDomain ? `${host.name} · ${host.domain}` : host.name));
     head.append(label, el("span", "pj-spacer"));
     if (host?.webUrl) {
       const open = el("button", "pj-btn", `Open on ${host.name} \u2197`);
@@ -134,11 +135,11 @@ export function createForge(ctx) {
         connect.addEventListener("click", () => openHostConnect(detail, host, res.directory));
         list.append(connect);
       }
-      list.append(el("div", "pj-empty slim", res.message || `${capitalize(terms.long)}s are not available from this computer.`));
+      list.append(el("div", "pj-empty slim", res.message || `${capitalize(words(host).request.plural)} are not available from this computer.`));
       return block;
     }
     const pulls = Array.isArray(res.pulls) ? res.pulls : [];
-    if (!pulls.length) { list.append(el("div", "pj-empty slim", `No open ${terms.long}s.`)); return block; }
+    if (!pulls.length) { list.append(el("div", "pj-empty slim", `No open ${words(host).request.plural}.`)); return block; }
     for (const pull of pulls.slice(0, FORGE_PULLS)) list.append(pullRow(pull, terms));
     if (pulls.length > FORGE_PULLS) list.append(el("div", "pj-empty slim", `${pulls.length - FORGE_PULLS} more on ${host?.name || "the host"}.`));
     return block;
