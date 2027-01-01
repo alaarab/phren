@@ -2568,9 +2568,15 @@ limit, stopped?, last?, mine?, error?}`. `limit` is 3; `stopped` is `limit`, `me
 agent that asks; `error` is set while the host does not answer. The Hook looks about once a minute, waits
 until the checks have finished (at most ten minutes after the first failure) and until the agent can take
 a message, and then sends one. Its first line is fixed, so a chat can draw it as a card: `Watch woke you
-(1 of 3) · Pull request #82 · Date tests failed · b4f28d1`, then the request's address, then what to do.
-Only people who may write to the repository can wake an agent, and the message never carries what they
-wrote. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
+(1 of 3) · Pull request #82 · Check "Date tests" failed · b4f28d1`, then the request's address, then what
+to do. The message never carries what somebody wrote, and a check's name stands in quotes; for a branch from
+a fork, whose author names the checks, only their number is told (`2 checks failed`).
+Only people who may write to the repository can wake an agent, by the host's own answer: GitHub's permission
+of a collaborator (`write` or `admin`), GitLab's access level (30 or more), gitboy's list of collaborators
+(`access_mode`) with the repository's owner and the signed-in account. Whoever cannot be checked does not
+wake: GitHub and gitboy tell another person's rights only to an account with enough rights of its own, and
+gitboy's list leaves out rights that come from a team. After an error the Hook waits twice as long each time,
+at most 15 minutes, before it asks the host about that request again. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
 watched carries `watching: {number, ref, wakes}`.
 
 `phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.

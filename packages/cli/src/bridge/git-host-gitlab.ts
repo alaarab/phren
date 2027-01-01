@@ -1,8 +1,8 @@
 import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
-import { watchedChecks, watchedConflict, type WatchLook, type WatchNews } from "./git-host-watch.js";
+import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
-import { apiRoot, HostApiError, hostJson, safeLink } from "./git-host-http.js";
+import { apiRoot, HostApiError, hostJson, notThere, safeLink } from "./git-host-http.js";
 import { git } from "./projects.js";
 import type { Json } from "./protocol.js";
 
@@ -141,7 +141,7 @@ async function requestDetail(ctx: Ctx, iid: number): Promise<Json> {
   const ranOn = typeof pipeline.sha === "string" ? pipeline.sha : "";
   const checksCurrent = typeof pipeline.id !== "number" || (!!ranOn && (ranOn === mr.sha
     || await call<Json>(ctx, `/repository/commits/${encodeURIComponent(ranOn)}`).then(({ json }) => { const parents = obj(json).parent_ids; return Array.isArray(parents) && parents.includes(mr.sha); }).catch(() => false)));
-  return { ...listed(mr), checks, checkRuns, ...(checksCurrent ? {} : { checksCurrent: false }),
+  return { ...listed(mr), checks, checkRuns, fork: typeof mr.source_project_id !== "number" || mr.source_project_id !== mr.target_project_id, ...(checksCurrent ? {} : { checksCurrent: false }),
     ...(reviewDecision ? { reviewDecision } : {}),
     ...gitlabMergeState(mr.detailed_merge_status ?? mr.merge_status),
     ...(typeof pipeline.id === "number" ? { pipeline: { id: pipeline.id, state: pipelineState, ...(pipelineUrl ? { url: pipelineUrl } : {}) } } : {}),
@@ -152,13 +152,13 @@ async function requestDetail(ctx: Ctx, iid: number): Promise<Json> {
 
 const DEVELOPER = 30; // GitLab's first access level that may push.
 
-async function watchRequest(ctx: Ctx, iid: number, known?: string): Promise<WatchLook> {
+async function watchRequest(ctx: Ctx, iid: number, known?: string, seen?: WatchRequest["seen"]): Promise<WatchLook> {
   const mr = await requestDetail(ctx, iid);
   const state = mr.state === "OPEN" ? "open" : mr.state === "MERGED" ? "merged" : "closed";
   // A pipeline of the commit before says nothing about this one yet.
   const current = mr.checksCurrent !== false;
   const look: WatchLook = { state, url: String(mr.url ?? ""), base: String(mr.base ?? ""), headSha: String(mr.headSha ?? ""), updated: String(mr.updated ?? ""),
-    checks: current ? mr.checks as WatchLook["checks"] : "pending", ...watchedChecks(current ? (mr.checkRuns as Json[]) : []), conflict: mr.conflicts === true ? true : watchedConflict(mr.mergeState) };
+    checks: current ? mr.checks as WatchLook["checks"] : "pending", ...watchedChecks(current ? (mr.checkRuns as Json[]) : []), fork: mr.fork !== false, conflict: mr.conflicts === true ? true : watchedConflict(mr.mergeState) };
   if (state !== "open" || (known && known === look.updated)) return look;
   const notes: Json[] = [];
   for (let page = 1; page <= 5; page++) { // newest first
@@ -172,16 +172,15 @@ async function watchRequest(ctx: Ctx, iid: number, known?: string): Promise<Watc
   const told = notes.filter(note => note.created_at && (note.system !== true || changes(note)));
   if (!told.length) { look.news = []; return look; }
   const viewer = ctx.account.user ?? String(obj((await hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: "private-token" })).json).username ?? "");
-  const people = new Map(told.map(note => [String(obj(note.author).id ?? ""), obj(note.author)]));
-  const writers = new Set((await Promise.all([...people].slice(0, 50).map(async ([id, author]) => {
-    if (!/^\d+$/.test(id) || author.bot === true || /^(project|group)_\d+_bot/.test(String(author.username))) return "";
-    const { json } = await call<Json>(ctx, `/members/all/${id}`).catch(() => ({ json: {} as Json }));
-    return Number(obj(json).access_level) >= DEVELOPER ? id : "";
-  }))).filter(Boolean));
-  look.news = told.map((note): WatchNews => {
+  const ids = new Map(told.map(note => [String(obj(note.author).username ?? ""), String(obj(note.author).id ?? "")]));
+  look.news = await trustNews(told.map((note): WatchNews => {
     const author = String(obj(note.author).username ?? "");
     return { id: `n${note.id}`, kind: changes(note) ? "review" : "comment", author, at: String(note.created_at), own: !!viewer && author.toLowerCase() === viewer.toLowerCase(),
-      trusted: writers.has(String(obj(note.author).id ?? "")), ...(changes(note) ? { changes: true } : {}) };
+      trusted: obj(note.author).bot !== true && !/^(project|group)_\d+_bot/.test(author), ...(changes(note) ? { changes: true } : {}) };
+  }), seen, async author => {
+    const id = ids.get(author) ?? "";
+    if (!/^\d+$/.test(id)) return false;
+    return Number(obj((await call<Json>(ctx, `/members/all/${id}`).catch(notThere)).json).access_level) >= DEVELOPER;
   });
   return look;
 }
@@ -258,7 +257,7 @@ export const gitlab: GitHostProvider = {
   async watch(root, request, host) {
     const ctx = await context(root, host);
     if (!("base" in ctx)) throw new Error(String(ctx.message));
-    return watchRequest(ctx, request.number, request.known);
+    return watchRequest(ctx, request.number, request.known, request.seen);
   },
 
   async merge(root, request: MergeRequest, host) {

@@ -3,7 +3,7 @@ import { execProbe as exec } from "./probe-processes.js";
 import type { Json } from "./protocol.js";
 import { git } from "./projects.js";
 import { runCombined } from "./git-publish.js";
-import { watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
+import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { gitboy } from "./git-host-gitboy.js";
 import { gitlab } from "./git-host-gitlab.js";
 import { mergeableWord, type ForgeItem } from "../forge/links.js";
@@ -305,25 +305,38 @@ const github: GitHostProvider = {
   async watch(root, request, host) {
     const repo = request.repository.replace(/^github\.com\//, ""), slug = repo.split("/").slice(-2).join("/");
     const gh = async (args: string[]) => (await exec("gh", args, { cwd: root, timeout: 15_000, maxBuffer: 4_194_304, env: ghEnv(host) })).stdout;
-    const value = JSON.parse(await gh(["pr", "view", String(request.number), "--repo", repo, "--json", "number,url,state,headRefOid,baseRefName,statusCheckRollup,mergeStateStatus,updatedAt"]) || "null") as Json | null;
+    const value = JSON.parse(await gh(["pr", "view", String(request.number), "--repo", repo, "--json", "number,url,state,headRefOid,baseRefName,isCrossRepository,statusCheckRollup,mergeStateStatus,updatedAt"]) || "null") as Json | null;
     if (!value || value.number !== request.number) throw new Error(`gh did not return pull ${request.number}.`);
     const updated = String(value.updatedAt ?? "");
     const look: WatchLook = { state: ghState(value.state), url: String(value.url ?? ""), base: String(value.baseRefName ?? ""), headSha: String(value.headRefOid ?? ""), updated,
-      checks: checkRollup(value.statusCheckRollup) as WatchLook["checks"], ...watchedChecks(checkRuns(value.statusCheckRollup)), conflict: watchedConflict(value.mergeStateStatus) };
+      checks: checkRollup(value.statusCheckRollup) as WatchLook["checks"], ...watchedChecks(checkRuns(value.statusCheckRollup)), fork: value.isCrossRepository !== false, conflict: watchedConflict(value.mergeStateStatus) };
     if (look.state !== "open" || (request.known && request.known === updated)) return look;
     // The texts are not asked for: a line per row, only who, when and what kind.
     const rows = async (route: string, at: string, extra = "") => (await gh(["api", "--paginate", `repos/${slug}/${route}?per_page=100`, "--jq",
-      `.[] | {id, at: .${at}, who: .user.login, bot: (.user.type == "Bot"), role: .author_association${extra}} | tojson`])).split("\n").filter(Boolean).map(line => JSON.parse(line) as Json);
+      `.[] | {id, at: .${at}, who: .user.login, bot: (.user.type == "Bot")${extra}} | tojson`])).split("\n").filter(Boolean).map(line => JSON.parse(line) as Json);
     const [viewer, reviews, comments, lines] = await Promise.all([
       gh(["api", "user", "--jq", ".login"]).then(text => text.trim().toLowerCase()),
       rows(`pulls/${request.number}/reviews`, "submitted_at", ", state, said: ((.body // \"\") != \"\")"),
-      rows(`issues/${request.number}/comments`, "created_at"), rows(`pulls/${request.number}/comments`, "created_at")]);
+      rows(`issues/${request.number}/comments`, "created_at"), rows(`pulls/${request.number}/comments`, "created_at", ", review: .pull_request_review_id")]);
     const news = (kind: WatchNews["kind"], prefix: string, row: Json): WatchNews => ({ id: `${prefix}${row.id}`, kind, author: String(row.who ?? ""), at: String(row.at ?? ""),
-      own: !!viewer && String(row.who ?? "").toLowerCase() === viewer, trusted: row.bot !== true && ["OWNER", "MEMBER", "COLLABORATOR"].includes(String(row.role)),
+      own: !!viewer && String(row.who ?? "").toLowerCase() === viewer, trusted: row.bot !== true,
       ...(row.state === "CHANGES_REQUESTED" ? { changes: true } : {}) });
+    const sentAt = new Map(reviews.map(row => [row.id, row.at]));
     // An approval asks for nothing, and a review without words of its own is the frame around its line comments.
-    look.news = [...reviews.filter(row => row.at && (row.state === "CHANGES_REQUESTED" || (row.state === "COMMENTED" && row.said === true))).map(row => news("review", "r", row)),
-      ...comments.map(row => news("comment", "c", row)), ...lines.map(row => news("comment", "l", row))];
+    const told = [...reviews.filter(row => row.at && (row.state === "CHANGES_REQUESTED" || (row.state === "COMMENTED" && row.said === true))).map(row => news("review", "r", row)),
+      ...comments.map(row => news("comment", "c", row)),
+      // A line comment carries the time it was drafted; what counts is when its review was sent.
+      // One whose review is not in this answer yet comes with the next look.
+      ...lines.map(row => row.review ? { ...row, at: sentAt.get(row.review) } : row).filter(row => row.at).map(row => news("comment", "l", row))];
+    // `author_association` also names people who may only read, so each author's right is asked for.
+    look.news = await trustNews(told, request.seen, async author => {
+      try { return ["admin", "write"].includes((await gh(["api", `repos/${slug}/collaborators/${encodeURIComponent(author)}/permission`, "--jq", ".permission"])).trim()); }
+      catch (error) {
+        const said = String((error as { stderr?: unknown }).stderr ?? "");
+        if (/HTTP 40[34]/.test(said) && !/rate limit/i.test(said)) return false;
+        throw error;
+      }
+    });
     return look;
   },
 
