@@ -145,7 +145,7 @@ describe("the load budget", () => {
       computers: () => Object.keys(options.repos ?? {}),
       onUpdate: (u: never) => updates.push(u),
       canRead: options.visible ?? (() => true),
-      active: options.active, ready: options.ready, cadence: options.cadence ?? (() => CADENCE_FOCUSED_MS),
+      active: options.active ?? (() => true), ready: options.ready, cadence: options.cadence ?? (() => CADENCE_FOCUSED_MS),
       now: () => clock.t,
       get: async (computer: string, route: string) => {
         calls.push(`${computer} ${route}`);
@@ -165,15 +165,17 @@ describe("the load budget", () => {
   it("reads a project with open requests every five minutes, and one without a session or request every thirty", async () => {
     const { feed, calls, clock } = feedFor({ repos: { Desk: registered("hot", "cold") }, answers: { Desk: (p) => p === "hot" ? open(1) : { available: true, host: github, pulls: [] } }, active: (_c, p) => p === "hot" });
     await feed.read();
-    expect(reads(calls)).toBe(2);
-    clock.t = CADENCE_FOCUSED_MS - 1;
-    await feed.read();
-    expect(reads(calls)).toBe(2);
+    // A start reads only what somebody works in; the rest follows with the next round.
+    expect(calls.filter((c) => c.endsWith("/git"))).toEqual(["Desk /v1/projects/hot/git"]);
     clock.t = CADENCE_FOCUSED_MS;
     await feed.read();
     expect(calls.filter((c) => c.includes("/hot/git"))).toHaveLength(2);
     expect(calls.filter((c) => c.includes("/cold/git"))).toHaveLength(1);
-    clock.t = COLD_MS;
+    clock.t = CADENCE_FOCUSED_MS * 2;
+    await feed.read();
+    expect(calls.filter((c) => c.includes("/hot/git"))).toHaveLength(3);
+    expect(calls.filter((c) => c.includes("/cold/git"))).toHaveLength(1);
+    clock.t = CADENCE_FOCUSED_MS + COLD_MS;
     await feed.read();
     expect(calls.filter((c) => c.includes("/cold/git"))).toHaveLength(2);
     expect(calls.filter((c) => c.endsWith("/repos")).length).toBeLessThanOrEqual(3);

@@ -130,6 +130,7 @@ export function createPullsFeed({
   const limit = createLimiter();
   let running = null;
   let lastRound = 0;
+  let started = false; // the first round is done
   let settled = true;
   const failedComputers = new Set();
   // A read still queued when the page is hidden never goes out.
@@ -191,6 +192,8 @@ export function createPullsFeed({
         const prev = cache.get(k);
         const hot = active(computer, repo.name) || prev?.hadPulls === true;
         const ttl = force ? 0 : hot ? hotTtl : Math.max(hotTtl, COLD_MS);
+        // The first round after a start reads only projects somebody works in; the rest follow with the next.
+        if (!force && !hot && !started) return;
         if (!force && planRead(prev, now(), ttl) !== "fetch") return;
         attempted++;
         try {
@@ -205,6 +208,7 @@ export function createPullsFeed({
       }));
     }));
     lastRound = now();
+    started = true;
     settled = true;
     emit(false);
   }
