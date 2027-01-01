@@ -26,6 +26,29 @@ describe("remembered terminal permissions", () => {
   });
   afterEach(() => { hooks.close(); vi.useRealTimers(); });
 
+  it.each(["$ ls src-old", "$ LS src", "No command shown", "$ ls src\n$ pwd"])("shows another dialog alone when its command is uncertain: %s", async line => {
+    await hooks.syncTerminalDialog(target, true, "working");
+    const id = hooks.promptId(target, { prompt: hooks.terminalPrompt(target) });
+    expect(id).toBeDefined();
+    const title = "Would you like to run this command?\n" + line;
+    vi.mocked(rpc).mockResolvedValue({ read: { text: title + "\n› 1. Yes\n  2. No" } });
+    await hooks.syncTerminalDialog(target, false, "working");
+    await hooks.syncTerminalDialog(target, true, "blocked");
+    expect(hooks.terminalPrompt(target)).toMatchObject({ toolName: "Question", message: title, choice: { title } });
+    await expect(hooks.requirePrompt(target, id)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refuses a key when the dialog changed before discovery", async () => {
+    vi.mocked(rpc).mockResolvedValue({ read: { text: "Run this command?\n$ pwd\n› 1. Yes\n  2. No" } });
+    await expect(hooks.dialogAnswerKeys(target, ["y"])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("joins a matching command to its own choices", async () => {
+    vi.mocked(rpc).mockResolvedValue({ read: { text: "Run this command?\n$ ls src\n› 1. Yes\n  2. No" } });
+    await hooks.syncTerminalDialog(target, true, "waiting");
+    expect(hooks.terminalPrompt(target)).toMatchObject({ toolName: "Bash", choice: { title: "Run this command?\n$ ls src" } });
+  });
+
   it.each([true, false])("does not count working evidence as waiting (live turn %s)", async live => {
     const record = live ? { terminal: "term", source: target.source, session: target.session, seq: 1,
       prompt: { seq: 1, at: new Date().toISOString() } } : null;

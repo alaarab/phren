@@ -57,6 +57,14 @@ export { appServerApproval, appServerDecision, conductorCall, OPENCODE_APPROVAL_
 export { agentHook, stopFacts, withinToolBudget } from "./agent-hook-callback.js";
 export { ApprovalWatchLeases, PushBindingStore, recordedSession } from "./agent-hook-stores.js";
 
+// A partial command, a wrapped line or several candidates cannot identify a permission.
+function matchesCommand(input: unknown, choice: TerminalChoice | undefined): boolean {
+  const command = object(input).command ?? object(input).cmd;
+  if (typeof command !== "string" || !command || !choice?.title || choice.title.length >= 4_000) return false;
+  const lines = choice.title.split("\n");
+  return lines.filter(line => line.startsWith("$ ")).length === 1 && lines.at(-1) === "$ " + command;
+}
+
 // Target objects arrive through several readers with different property order.
 const targetKey = (target: Target | undefined): string => target ? JSON.stringify({ server: target.server,
   workspace: target.workspace, tab: target.tab, pane: target.pane, source: target.source, session: target.session }) : "";
@@ -726,12 +734,16 @@ export class AgentHooks {
     if (prompt?.id !== promptId) throw changed();
     // Only choices read from the screen can be compared with it. A question's own walk reads
     // its dialog before every key, and a served or queued one is answered by its id.
-    if (prompt.kind !== "password" && !entry?.dialog && !entry?.released) return;
+    if (prompt.kind !== "password" && !entry?.dialog && !entry?.released && entry?.waitingSeen === undefined) return;
     const screen = await this.paneLines(target).catch(() => { throw changed(); });
     // An answer that got in between has taken the id with it.
     if (this.promptIds.current(key)?.id !== promptId) throw changed();
     if (prompt.kind === "password") {
       if (!passwordLine(screen) || passwordIdentity(screen).signature !== prompt.signature) throw changed();
+      return;
+    }
+    if (entry?.waitingSeen !== undefined && !entry.released) {
+      if (!matchesCommand(entry.input, visibleTerminalChoice(screen))) throw changed();
       return;
     }
     const expected = prompt.kind === "dialog" ? prompt.signature : dialogIdentity(entry?.choice)?.signature;
@@ -764,7 +776,8 @@ export class AgentHooks {
     try { await work; } finally { if (this.dialogFlights.get(key) === work) this.dialogFlights.delete(key); }
   }
   private async readTerminalDialog(target: Target, active: boolean): Promise<void> {
-    const key = targetKey(target), entry = this.livePrompt(key), epoch = {};
+    const key = targetKey(target), epoch = {};
+    let entry = this.livePrompt(key);
     this.dialogEpochs.set(key, epoch);
     while (this.dialogEpochs.size > 128) this.dialogEpochs.delete(this.dialogEpochs.keys().next().value!);
     // A served OpenCode pane lists its asks over its API; its screen is not read.
@@ -778,7 +791,12 @@ export class AgentHooks {
       const now = Date.now();
       if (now - (this.dialogReads.get(key) ?? 0) < DIALOG_READ_MS) return;
       this.dialogReads.set(key, now);
-      const prompt = permissionPrompt(held.tool, held.input, await this.paneLines(target));
+      const screen = await this.paneLines(target);
+      // A live MCP callback identifies its tool by name. A held shell
+      // command must match the whole command, even if the tool name matches.
+      const input = object(held.input);
+      const needsCommand = input.command !== undefined || input.cmd !== undefined;
+      const prompt = permissionPrompt(held.tool, held.input, !needsCommand || matchesCommand(input, visibleTerminalChoice(screen)) ? screen : "");
       if ([...this.pending.values()].includes(held)) {
         held.choice = prompt.choice;
         held.title = prompt.title;
@@ -795,7 +813,7 @@ export class AgentHooks {
     if (question && !active) { this.terminalPrompts.delete(key); this.passwords.delete(key); return; }
     // A released permission request that carried its own choices keeps them;
     // one without (a Bash or MCP call) reads the pane's rows below.
-    if (target.source !== "claude" && !question && entry && !entry.dialog && entry.choice && !entry.released) return;
+    if (target.source !== "claude" && !question && entry && !entry.dialog && entry.choice && !entry.released && entry.waitingSeen === undefined) return;
     if (!active) {
       if (entry) this.terminalPrompts.delete(key);
       this.passwords.delete(key);
@@ -834,6 +852,13 @@ export class AgentHooks {
       return;
     }
     let dialog = await this.screenDialog(target, text);
+    if (this.dialogEpochs.get(key) !== epoch || this.livePrompt(key) !== entry) return;
+    if (dialog && entry?.waitingSeen !== undefined && !matchesCommand(entry.input, dialog)) {
+      // The owner may have declined the old request before the first snapshot.
+      // Confirm this dialog independently and retire any previous answer path.
+      this.discardPermission(key);
+      entry = undefined;
+    }
     if (dialog && !held && (!entry || entry.dialog) && this.dialogObservations.get(key)?.signature !== JSON.stringify(dialog)) {
       const confirmation = await confirmDialogRead(async () => {
         const screen = await terminalProvider().readScreen(target.server, target.pane,
@@ -844,14 +869,14 @@ export class AgentHooks {
       dialog = confirmation.dialog;
       if (!dialog && screenDialogState(target.source, confirmation.screen) !== "gone") return;
     } else if (!dialog && screenDialogState(target.source, text) !== "gone") return;
-    if (this.dialogEpochs.get(key) !== epoch) return;
+    if (this.dialogEpochs.get(key) !== epoch || this.livePrompt(key) !== entry) return;
     const signature = JSON.stringify(dialog);
     if (dialog) this.dialogObservations.set(key, { signature, confirmed: true });
     else this.dialogObservations.delete(key);
     while (this.dialogObservations.size > 128) this.dialogObservations.delete(this.dialogObservations.keys().next().value!);
     if (target.source === "claude") {
       // A callback or a new ask may have replaced this request during the read.
-      if ((held && ![...this.pending.values()].includes(held)) || this.terminalPrompts.get(key) !== entry) return;
+      if (held && ![...this.pending.values()].includes(held)) return;
       const observed = held ?? entry;
       if (dialog?.title && observed) observed.dialogSeenAt ??= now;
       if (!dialog?.title && observed && (observed.dialogSeenAt !== undefined || (!held && now - entry!.at >= 3_000))) {
@@ -894,6 +919,15 @@ export class AgentHooks {
   async dialogAnswerKeys<K extends string>(target: Target, keys: readonly K[]): Promise<(K | "Enter")[]> {
     const entry = this.livePrompt(targetKey(target));
     const choice = entry?.choice;
+    // Older clients send raw keys without a prompt id. A different dialog
+    // may already be visible before the next discovery sweep.
+    if (entry?.waitingSeen !== undefined) {
+      const live = visibleTerminalChoice(await this.paneLines(target));
+      if (this.livePrompt(targetKey(target)) !== entry || (live && !matchesCommand(entry.input, live))
+        || (entry.released && dialogIdentity(live)?.signature !== dialogIdentity(choice)?.signature)) {
+        throw new BridgeError(409, "The terminal prompt changed. Check the request again.");
+      }
+    }
     const option = choice?.options.find(option => keys.includes(option.key as K));
     if (choice && option?.hasKey === false) {
       if (keys.length !== 1) throw new BridgeError(409, "Choose one terminal option at a time.");
