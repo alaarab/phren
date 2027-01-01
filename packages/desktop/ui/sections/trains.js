@@ -1,10 +1,11 @@
-import { dispatches } from "../shell/resources.js";
+import { dispatches, repositories } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Trains: release trains. Groups the open PRs waiting to ship per repository,
 // along with the head commit's checks, the integrator for that computer and the
 // owner's release authority. Merge and Publish appear only where the policy is
 // ask-first; pressing one confirms the action through the Hook.
 import { hookGet, hookPost } from "../api.js";
+import { insideCheckout } from "../shell/folders.js";
 import { placeKey, shownPlace } from "../shell/place.js";
 import { belongsTo, releaseSource, sameRepository } from "../shell/repository.js";
 import { projectOf, sessions, store } from "../shell/store.js";
@@ -180,13 +181,22 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   const pullTargets = new Map(); // checkout -> { at, target }, from the latest overview
   const readPulls = reader(async (key) => {
-    const { at, target } = pullTargets.get(key);
+    const { at, target, cwd, scopedCopy } = pullTargets.get(key);
     try {
-      const body = await hookPost(at.computer, "/v1/git/pulls", { target });
+      const [body, registry] = await Promise.all([
+        hookPost(at.computer, "/v1/git/pulls", { target }),
+        scopedCopy ? null : repositories.read(at.computer).catch(() => null),
+      ]);
+      // A nested folder can have a different name from the project that owns the checkout.
+      const registered = (registry?.repos ?? []).filter((repo) => repo.registered);
+      const checkout = registered.filter((repo) => insideCheckout(cwd, repo.directory))
+        .sort((a, b) => b.directory.length - a.directory.length)[0];
+      const project = checkout?.project || checkout?.name || at.project;
+      const known = scopedCopy || !!checkout || registered.some((repo) => !repo.directory && (repo.project || repo.name) === project);
       state.pulls.set(key, {
         available: body?.available === true,
         pulls: Array.isArray(body?.pulls) ? body.pulls : [],
-        current: body?.current ?? null, source: releaseSource(at, body), error: "",
+        current: body?.current ?? null, source: releaseSource({ ...at, project }, body), known, error: "",
       });
     } catch (err) {
       const last = state.pulls.get(key);
@@ -196,7 +206,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   });
 
   /** The agents whose checkouts are read: every one, or the project's own. */
-  const agentRows = () => (scoped ? state.scope?.rows ?? [] : sessions()).filter((row) => isOnline(row.computer) && projectOf(row.child));
+  const agentRows = () => (scoped ? state.scope?.rows ?? [] : sessions()).filter((row) => isOnline(row.computer));
   const place = (row) => row.place ?? { computer: row.computer, project: projectOf(row.child) };
   const pullsKey = (row) => JSON.stringify([placeKey(place(row)), row.child.cwd ?? row.child.id]);
 
@@ -206,7 +216,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       const key = pullsKey(row);
       if (keys.has(key)) continue;
       keys.add(key);
-      pullTargets.set(key, { at: place(row), target: row.child.target });
+      pullTargets.set(key, { at: place(row), target: row.child.target, cwd: row.child.cwd, scopedCopy: !!row.place });
     }
     return readPulls([...keys]);
   }
@@ -241,12 +251,13 @@ export function mountTrains(container, { scoped = false } = {}) {
     return [one];
   }
 
-  function authorityFor({ computer, project }) {
+  function authorityFor({ computer, project }, known) {
     const policy = state.authority.get(computer);
     if (!policy) return null;
     const entry = policy.byProject.get(project);
     if (entry) return entry;
-    return { project, listed: false, go: [...RELEASE_ACTIONS], ask: [] };
+    return known ? { project, listed: false, go: [...RELEASE_ACTIONS], ask: [] }
+      : { project, listed: false, go: [], ask: [...RELEASE_ACTIONS] };
   }
 
   function mergePr(group, key, data) {
@@ -257,6 +268,7 @@ export function mountTrains(container, { scoped = false } = {}) {
         draft: false, state: "", updated: "", checks: null, tests: "" };
       group.prs.set(key, pr);
     }
+    pr.known = group.known;
     if (data.number != null) pr.number = data.number;
     if (data.title) pr.title = data.title;
     if (data.head || data.branch) pr.branch = data.head || data.branch;
@@ -272,8 +284,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     return pr;
   }
 
-  function groupFor(source, repo) {
-    return { source, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
+  function groupFor(source, repo, known = true) {
+    return { source, known, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
   }
 
   function addPulls(group, { pulls, current }) {
@@ -289,9 +301,11 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   function buildRepos() {
     const groups = new Map();
-    function ensure(source, label) {
-      if (!groups.has(source.key)) groups.set(source.key, groupFor(source, label));
-      return groups.get(source.key);
+    function ensure(source, label, known = true) {
+      if (!groups.has(source.key)) groups.set(source.key, groupFor(source, label, known));
+      const group = groups.get(source.key);
+      group.known &&= known;
+      return group;
     }
     for (const [computer, list] of state.returns) {
       if (!isOnline(computer)) continue;
@@ -303,18 +317,18 @@ export function mountTrains(container, { scoped = false } = {}) {
     }
     for (const row of agentRows()) {
       const entry = state.pulls.get(pullsKey(row));
-      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project), entry);
+      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project, entry.known), entry);
     }
 
     const all = [...groups.values()];
     const list = scoped ? (state.scope ? scopedRepo(all) : []) : all;
     for (const group of list) {
       for (const pr of group.prs.values()) {
-        pr.authority = authorityFor(pr.from);
+        pr.authority = authorityFor(pr.from, pr.known);
         pr.target = JSON.stringify([pr.from.key, pr.number, pr.branch, pr.headSha]);
       }
       group.integrator = state.integrators.get(group.computer) ?? null;
-      group.authority = authorityFor(group.source);
+      group.authority = authorityFor(group.source, group.known);
     }
     list.sort((a, b) => a.repo.localeCompare(b.repo));
     return list;
@@ -544,6 +558,13 @@ export function mountTrains(container, { scoped = false } = {}) {
     const box = el("div", "trains-inline");
     const confirm = state.confirm;
     const { host, path, project, computer } = confirm.source;
+    if (!project) {
+      box.append(el("div", "trains-inline-text", "Identify the project on this computer before confirming a release."));
+      const close = el("button", "trains-btn ghost", "Cancel");
+      close.addEventListener("click", () => { state.confirm = null; renderDetail(); });
+      box.append(close);
+      return box;
+    }
     box.append(el("div", "trains-inline-text", `Allow ${confirm.action} for ${confirm.what}? This lets one agent dispatch ${confirm.action} in ${project} on ${computer} (${host}/${path}) within the next 30 minutes. Nothing is ${confirm.action === "merge" ? "merged" : "published"} by this button itself; the integrator does it.`));
     const actions = el("div", "trains-inline-actions");
     const go = el("button", "trains-btn accent", `Allow ${confirm.action}`);
