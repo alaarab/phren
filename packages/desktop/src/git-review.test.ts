@@ -207,3 +207,7 @@ describe("checksWord", () => {
     expect(checksWord(null)).toBe("");
   });
 });
+
+it("uses bundled host words even with a Hook that omits terms", () => {
+  expect(hostTerms({ kind: "gitlab" })).toMatchObject({ short: "MR", ref: "!", name: "GitLab" });
+});

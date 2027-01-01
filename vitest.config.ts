@@ -7,6 +7,7 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   resolve: {
     alias: {
+      "/vendor/git-hosts.json": path.resolve(dirname, "packages/cli/git-hosts.json"),
       "@phren/cli/code-host/content/summarize": path.resolve(dirname, "packages/cli/src/content/summarize.ts"),
       "@phren/cli/code-host/data/access": path.resolve(dirname, "packages/cli/src/data/access.ts"),
       "@phren/cli/code-host/shared/sqljs": path.resolve(dirname, "packages/cli/src/shared/sqljs.ts"),

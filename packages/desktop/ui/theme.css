@@ -90,7 +90,7 @@
   --shade-55: rgb(30 22 46 / 25%);
   --pause-shade: var(--shade-55);
   --solid-hover: var(--accent-hover);
-  --gitlab: var(--branch);
+  --gitlab: #df5000;
   --graph-panel: color-mix(in srgb, var(--surface) 96%, transparent);
   --on-accent: #FFFFFF;
   --on-highlight: var(--on-accent);

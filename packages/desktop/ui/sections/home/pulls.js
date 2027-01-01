@@ -1,3 +1,4 @@
+import { words } from "../../git-words.js";
 import { stableOrder } from "../refresh.js";
 import { el } from "../../dom.js";
 import { rowShell, age, rowCache, setText } from "./rows.js";
@@ -45,7 +46,7 @@ export function inboxRows(reads) {
         checks: CHECKS.has(pull.checks) ? pull.checks : "", review: pull.reviewDecision ?? "", mergeState: pull.mergeState ?? "",
         conflicts: pull.conflicts === true || pull.mergeState === "DIRTY", behind: pull.mergeState === "BEHIND",
         draft: pull.draft === true || pull.mergeState === "DRAFT", comments: Number(pull.comments) || 0,
-        updated: String(pull.updated ?? ""), pipeline: host?.kind === "gitlab" || host?.kind === "gitboy",
+        updated: String(pull.updated ?? ""), pipeline: words(host).checks.one === "pipeline",
         standing: pullStanding(pull), stale, at, mine: !!viewer && String(pull.author ?? "").toLowerCase() === viewer,
       };
       // A read that may be out of date is listed but never counted as needing you.
@@ -67,8 +68,10 @@ const CHECKS = new Set(["failing", "pending", "passing"]);
 /** What the card calls its requests: "pull requests", "merge requests" (every host GitLab) or both. */
 export function inboxWords(rows) {
   const longs = new Set(rows.map((row) => row.terms.long));
-  const shorts = new Set(rows.map((row) => row.terms.short));
-  if (longs.size === 1) return { plural: `${[...longs][0]}s`, short: `${[...shorts][0]}s` };
+  if (longs.size === 1) {
+    const { plural, shortPlural } = words(rows[0].host).request;
+    return { plural, short: shortPlural };
+  }
   return { plural: "pull and merge requests", short: "requests" };
 }
 
@@ -126,7 +129,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     project.title = `${item.project} · ${item.computer}`;
     meta.append(project);
     if (item.author) meta.append(el("span", `home-pull-author${item.mine ? " mine" : ""}`, item.mine ? "you" : `@${item.author}`));
-    const word = checksWord(item.checks, item.pipeline ? "Pipeline" : "Checks");
+    const word = checksWord(item.checks, words(item.host).checks.status);
     if (word) meta.append(el("span", `home-pull-checks ${item.checks}`, word));
     if (REVIEW[item.review]) meta.append(el("span", `home-pull-chip review-${item.review.toLowerCase()}`, REVIEW[item.review]));
     if (item.conflicts) meta.append(el("span", "home-pull-chip conflicts", "Conflicts"));
@@ -152,7 +155,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     const hidden = !(rows.length || loadingOnly || result.failed);
     scope.classList.toggle?.("awaiting-work", loadingOnly);
     if (scope.hidden !== hidden) scope.hidden = hidden;
-    setText(scope.querySelector(".pulls-title"), capital(rows.length ? words.plural : "pull requests"));
+    setText(scope.querySelector(".pulls-title"), capital(words.plural));
     setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const list = scope.querySelector(".home-list");
     if (!rows.length) {

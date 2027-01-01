@@ -1,3 +1,4 @@
+import { words } from "../../git-words.js";
 // Explicit preview data. No credentials, real project data or network requests.
 export function createFixture(hostKind = "github") {
   const gitboy = hostKind === "gitboy";
@@ -9,7 +10,7 @@ export function createFixture(hostKind = "github") {
   ];
   let reads = 0;
   return {
-    preview: true, hostName: gitboy ? "gitboy" : "GitHub", cadence: 5000,
+    preview: true, kind: hostKind, hostName: words({ kind: hostKind }).name, cadence: 5000,
     async runs() { return { items: runs }; },
     async detail(id) {
       const run = runs.find((r) => r.id === id);
