@@ -1,5 +1,6 @@
 import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
+import { watchedChecks, watchedConflict, type WatchLook, type WatchNews } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { fillFromCommits } from "./git-host-gitlab.js";
 import { apiRoot, HostApiError, hostJson, safeLink } from "./git-host-http.js";
@@ -186,8 +187,11 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
     .sort((a, b) => Number(stateOf(b) === "OPEN") - Number(stateOf(a) === "OPEN") || String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))[0];
   const index = mine?.index ?? mine?.number;
   if (index === undefined) return null;
-  const { json: detail } = await call<Json>(ctx, `/pulls/${index}`);
-  const pull = obj(detail);
+  return requestDetail(ctx, obj((await call<Json>(ctx, `/pulls/${index}`)).json));
+}
+
+/** A request as its page shows it, from gitboy's full answer. */
+async function requestDetail(ctx: Ctx, pull: Json): Promise<Json> {
   const { runs: jobs, pipeline } = await jobsFor(ctx, pull);
   const checkRuns = jobs.length ? jobs : statusRuns(pull);
   const reviewDecision = gitboyReviewDecision(pull);
@@ -203,6 +207,34 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
     ...(typeof pull.commits_behind === "number" ? { behind: pull.commits_behind } : {}),
     ...(typeof pull.commits_ahead === "number" ? { ahead: pull.commits_ahead } : {}),
     ...(conflicted ? { conflicts: true } : {}) };
+}
+
+/** Who may write here: on a private repository whoever can see it, else its owner and the collaborators who can push. */
+async function writersOf(ctx: Ctx): Promise<(name: string) => boolean> {
+  const repository = obj((await call<Json>(ctx, "")).json);
+  if (repository.visibility === "private") return () => true;
+  const { json } = await call<unknown>(ctx, "/collaborators").catch(() => ({ json: [] as unknown }));
+  const names = new Set([repository.owner_username, ...rows(json).filter(row => /^(write|maintain|admin|owner)$/i.test(String(row.permission ?? row.role ?? row.access ?? "")))
+    .map(row => row.username ?? obj(row.user).username)].filter(name => typeof name === "string").map(name => String(name).toLowerCase()));
+  return name => names.has(name.toLowerCase());
+}
+
+async function watchRequest(ctx: Ctx, number: number, known?: string): Promise<WatchLook> {
+  const pull = obj((await call<Json>(ctx, `/pulls/${number}`)).json);
+  const detail = await requestDetail(ctx, pull), state = stateOf(pull).toLowerCase() as WatchLook["state"], updated = String(pull.updated_at ?? "");
+  const look: WatchLook = { state, url: pullUrl(ctx, pull), base: String(pull.base_branch ?? ""), headSha: String(pull.head_sha ?? ""), updated,
+    checks: detail.checks as WatchLook["checks"], ...watchedChecks(rows(detail.checkRuns)), conflict: watchedConflict(detail.mergeState) };
+  if (state !== "open" || (known && known === updated)) return look;
+  const reviews = rows(pull.reviews).filter(row => row.created_at && (row.state === "changes_requested" || (/^comment/.test(String(row.state)) && String(row.body ?? "").trim())));
+  // gitboy files what happened to the request among its comments; only people's words have no `event_meta`.
+  const comments = rows(pull.comments).filter(row => row.created_at && !row.event_meta && (!row.kind || /comment/i.test(String(row.kind))));
+  if (!reviews.length && !comments.length) { look.news = []; return look; }
+  const [viewer, writes] = await Promise.all([ctx.account.user ? ctx.account.user
+    : hostJson<Json>(`${ctx.api}/user`, { token: ctx.token, scheme: "bearer" }).then(({ json }) => String(obj(json).username ?? "")), writersOf(ctx)]);
+  const news = (kind: WatchNews["kind"], row: Json, author: string): WatchNews => ({ id: `${kind[0]}${row.id}`, kind, author, at: String(row.created_at),
+    own: !!viewer && author.toLowerCase() === viewer.toLowerCase(), trusted: !!author && writes(author), ...(row.state === "changes_requested" ? { changes: true } : {}) });
+  look.news = [...reviews.map(row => news("review", row, String(row.reviewer_username ?? ""))), ...comments.map(row => news("comment", row, String(row.author_username ?? "")))];
+  return look;
 }
 
 function failed(error: unknown, domain: string): RequestList {
@@ -287,6 +319,12 @@ export const gitboy: GitHostProvider = {
       const result = failed(error, ctx.domain);
       return { ok: false, reason: result.reason ?? "failed", message: result.message ?? "gitboy refused the merge." };
     }
+  },
+
+  async watch(root, request, host) {
+    const ctx = await context(root, host);
+    if (!("api" in ctx)) throw new Error(String(ctx.message));
+    return watchRequest(ctx, request.number, request.known);
   },
 
   async item(root, kind, number, host) {

@@ -18,6 +18,7 @@ import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktr
 import { previewWorktreeRemoval, removeWorktree, type WorktreeRemovalLiveSession } from "./git-worktree-remove.js";
 import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation, requestFields } from "./git-publish.js";
 import { automaticMergeAllowed } from "./git-merge-rule.js";
+import type { PullWatches } from "./pull-watch.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { gitApply, gitFile, lastTurn, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
@@ -50,6 +51,7 @@ import { claudeQueueAction, transcriptTail } from "./claude-queue.js";
 
 export interface PaneRouteContext {
   turnQueue?: TurnQueue;
+  pullWatches?: PullWatches;
   gitWrites?: GitWriteDiagnostics;
   agentHooks: AgentHooks;
   modelSwitcher: ModelSwitcher;
@@ -1081,7 +1083,8 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/log") result = await gitLog(cwd, z.coerce.number().int().min(1).max(200).optional().parse(data.limit) ?? 60, z.string().min(1).max(512).optional().parse(data.ref));
     else if (url.pathname === "/v1/git/branches") result = await gitBranches(cwd);
     else if (url.pathname === "/v1/git/pulls") {
-      const pulls = await gitPulls(cwd);
+      const own = await gitPulls(cwd), current = own.current as Json | null;
+      const pulls = ctx.pullWatches && current ? { ...own, watch: await ctx.pullWatches.view(own.remote, current.number, target).catch(() => undefined) } : own;
       result = data.mergeRule === true ? { ...pulls, mergeAllowed: await automaticMergeAllowed(pulls.remote) } : pulls;
     }
     else if (url.pathname === "/v1/git/tree") result = await gitTree(cwd, z.string().max(4096).optional().parse(data.path) ?? "", z.boolean().optional().parse(data.ignored) ?? false);
@@ -1092,6 +1095,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview, publishExpectation(data));
     else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data), requestFields(data));
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
+    else if (url.pathname === "/v1/git/pr/watch") {
+      if (!ctx.pullWatches) throw new BridgeError(404, "Watch is not available on this computer.");
+      const asked = z.object({ number: z.number().int().positive(), on: z.boolean(), expectedRemote: z.string().min(1).max(1024) }).parse({ number: data.number, on: data.on, expectedRemote: data.expectedRemote });
+      result = { ok: true, watch: await ctx.pullWatches.set(cwd, target, pane.terminal_id, { number: asked.number, on: asked.on, remote: asked.expectedRemote }) };
+    }
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
     else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);
