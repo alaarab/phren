@@ -303,3 +303,8 @@ setting, APNs key or relay. Optional direct APNs remains separate.
 `PHREN_STALL_MS`: unchanged screen and transcript duration before a working
 session is flagged stalled. Default 300000 ms; 0 disables. Missing screen or
 transcript data resets the observation clock.
+
+
+## GitLab device sign-in
+
+Set `PHREN_GITLAB_CLIENT_ID` in the Hook service environment only after registering Phren's own public application on gitlab.com with the api scope. Leave it unset to use personal tokens. See [Git accounts](git-accounts.md).

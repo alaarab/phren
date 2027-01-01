@@ -3,9 +3,9 @@ import { lstat, readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { z } from "zod";
-import { homeDir } from "../home-paths.js";
 import { atomic, BridgeError, bridgeRoot, type Json } from "./protocol.js";
 import { OWNER_CONFIRM_HEADER } from "./owner-confirm.js";
+import { phoneKeyLines, PhoneKeys } from "./phone-keys.js";
 import { ownerRequest } from "./request-origin.js";
 import { STUDIO_ROUTES } from "./studio-config.js";
 
@@ -73,18 +73,8 @@ const envelopeSchema = z.object({ payload: z.string().min(1).max(8192), signatur
 export const ownerProofRoute = (method: string | undefined, pathname: string) => ROUTES.has(`${method} ${pathname}`);
 export const bodyDigest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
 
-/** Paired phone keys (iPhone and Android) on the restricted dispatch command. Scoped, computer and plain keys cannot sign. */
-export function deviceKeys(authorizedKeys: string): Set<string> {
-  const result = new Set<string>();
-  for (const line of authorizedKeys.split("\n")) {
-    const match = /^restrict,pty,command="sh ~\/\.local\/share\/phren\/bridge\/dispatch" ssh-ed25519 ([A-Za-z0-9+/]+={0,2}) phren-(?:iphone|android)\s*$/.exec(line);
-    if (!match) continue;
-    const wire = Buffer.from(match[1], "base64");
-    // SSH string("ssh-ed25519"), string(32-byte key).
-    if (wire.length === 51 && wire.readUInt32BE(0) === 11 && wire.subarray(4, 15).toString() === "ssh-ed25519" && wire.readUInt32BE(15) === 32) result.add(wire.subarray(19).toString("base64"));
-  }
-  return result;
-}
+/** The keys of every paired phone. Which of them count is `PhoneKeys`' to say. */
+export const deviceKeys = (authorizedKeys: string): Set<string> => new Set(phoneKeyLines(authorizedKeys).map(key => key.raw));
 
 export interface OwnerProofOptions {
   root?: string;
@@ -105,9 +95,12 @@ export class OwnerProof {
   private get root() { return this.options.root ?? bridgeRoot(); }
   private get file() { return path.join(this.root, "owner-proof.json"); }
   private now() { return (this.options.now ?? Date.now)(); }
-  private async keys() {
-    if (this.options.keys) return this.options.keys();
-    return deviceKeys(await readFile(path.join(homeDir(), ".ssh", "authorized_keys"), "utf8").catch(() => ""));
+  /** Told when a phone that does not count yet signs something, so that the others are asked about it. */
+  newPhone?: (raw: string) => void;
+  private async keys(): Promise<{ trusted: Set<string>; waiting: Set<string> }> {
+    if (this.options.keys) return { trusted: await this.options.keys(), waiting: new Set() };
+    const { trusted, waiting } = await new PhoneKeys({ root: this.root }).read();
+    return { trusted: new Set(trusted.map(key => key.raw)), waiting: new Set(waiting.map(key => key.raw)) };
   }
 
   private get marksFile() { return path.join(this.root, "owner-proof-marks.json"); }
@@ -162,8 +155,8 @@ export class OwnerProof {
     }
   }
 
-  /** Paired phones on this computer: none means nobody can say yes. */
-  async phones(): Promise<number> { return (await this.keys()).size; }
+  /** Phones that may say yes on this computer: none means nobody can. */
+  async phones(): Promise<number> { return (await this.keys()).trusted.size; }
 
   /** Whether the phone itself signed this request. False without a signature; one that does not hold is refused. */
   async signed(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, digest: string | undefined): Promise<boolean> {
@@ -181,11 +174,16 @@ export class OwnerProof {
       payload = payloadSchema.parse(JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8")));
     } catch { throw refused(); }
     const raw = Buffer.from(envelope.publicKey, "base64"), signature = Buffer.from(envelope.signature, "base64");
-    if (raw.length !== 32 || signature.length !== 64 || !(await this.keys()).has(raw.toString("base64"))) throw refused();
+    const keys = await this.keys(), name = raw.toString("base64"), isNew = keys.waiting.has(name);
+    if (raw.length !== 32 || signature.length !== 64 || !(keys.trusted.has(name) || isNew)) throw refused();
     const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
     if (!verify(null, Buffer.from(envelope.payload, "base64"), key, signature)) throw refused();
     const at = Date.parse(payload.at), now = this.now();
     if (payload.method !== method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
+    if (isNew) {
+      this.newPhone?.(name);
+      throw new BridgeError(403, "This phone is new on this computer. Say yes to it in Phren on a phone you paired before, then try again.", { code: "owner-phone-new" });
+    }
     const fresh = FRESH_ROUTES.has(`${method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
     if (fresh && (at < this.started || at <= ((await this.earlierMarks()).get(phone) ?? 0))) throw refused();
     // The path is signed too, so a nonce cannot be used again through the other table.

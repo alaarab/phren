@@ -29,6 +29,9 @@ import { claudeHome } from "./claude-accounts.js";
 import type { StorePulls } from "./store-pull.js";
 import type { GitboyWebhooks } from "./gitboy-webhooks.js";
 import { localMoveAvailability, moveComputers } from "./move-computers.js";
+import { accountRoute } from "./git-accounts.js";
+import type { Asker } from "./git-account-change.js";
+import type { OwnerPresses } from "./owner-press.js";
 import { ownerRequest, requestPeer, type PeerIdentity } from "./request-origin.js";
 import { bodyDigest, OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import { listMoves, moveSessionFields, readMove, type MoveRecord, type SessionMover } from "./session-move.js";
@@ -57,6 +60,7 @@ import { BUILTIN_MODULES, disabledHint } from "../modules/registry.js";
 import type { ActivityJournal } from "./activity.js";
 import type { PullWatches } from "./pull-watch.js";
 import type { RequestReviews } from "./request-review.js";
+import type { PhoneAdmission } from "./phone-keys.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
@@ -165,6 +169,8 @@ export interface RouteContext {
   pullWatches?: PullWatches;
   limitContinues?: LimitContinues;
   requestReviews?: RequestReviews;
+  ownerPresses?: OwnerPresses;
+  phoneAdmission?: PhoneAdmission;
   version: string;
   modules: ModuleSnapshot;
   info: HookInfo;
@@ -262,7 +268,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, ownerBrowser: 1, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, agentErrors: 1, shellClose: 1, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -667,6 +673,7 @@ async function peerContinuationIntent(caller: PeerIdentity, id: string, conversa
 }
 
 export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+  ownerProof.newPhone = raw => { void ctx.phoneAdmission?.look(raw); };
   const chatFiles = new ChatFiles();
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
@@ -676,6 +683,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
   const fleet = async () => fleetOverview(readWorkspaces, (await servers()).filter(row => row.running !== false).map(row => String(row.session)));
   const gitWrites = new GitWriteDiagnostics();
   const paneContext = { ...ctx, gitWrites };
+  /** Whose word an account change is: the phone's, by its signature, or one the phone is asked about. */
+  const asker = async (request: IncomingMessage, pathname: string, data: Json): Promise<Asker> => ({ signed: await ownerProof.signed(request, pathname, bodyDigests.get(request)),
+    presses: ctx.ownerPresses, ...(data.press === undefined ? {} : { press: z.string().uuid().parse(data.press) }) });
   return async (request, response) => {
     response.setHeader("X-Phren-Protocol", String(PROTOCOL));
     response.setHeader("Cache-Control", "no-store");
@@ -742,7 +752,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (request.method === "GET") await ctx.succession.authorize(z.string().uuid().parse(url.searchParams.get("id")), requestPeer(request));
       }
       const memoryRoute = PROJECT_MEMORY_ROUTE.exec(url.pathname);
-      if (memoryRoute) {
+      if (url.pathname.startsWith("/v1/git/accounts/")) {
+        if (request.method !== "POST" || url.search) throw new BridgeError(400, "Use POST without a query.");
+        if (!modules.has("git")) throw new BridgeError(404, disabledHint("git"));
+        const data = await body(request);
+        if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can manage accounts.");
+        result = await accountRoute(url.pathname.slice("/v1/git/accounts/".length), data, await asker(request, url.pathname, data));
+      } else if (memoryRoute) {
         const [, project, route] = memoryRoute;
         if (request.method !== (route === "findings" ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("memory")) throw new BridgeError(404, disabledHint("memory"));
@@ -765,8 +781,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             await ownerProof.signed(request, url.pathname, bodyDigests.get(request)));
         } else if (tokenRoute) {
           const data = await body(request);
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can manage accounts.");
           requireGitWrite("/v1/projects/:project/git/host-token", data.expectedRepository, request.headers ?? {}, gitWrites);
-          result = await projectHostToken(modules.store, project, await journal.recent(), data);
+          result = await projectHostToken(modules.store, project, await journal.recent(), data, await asker(request, url.pathname, data));
         } else result = await projectGit(modules.store, project, await journal.recent(), ctx.requestReviews);
       } else if (url.pathname === "/v1/store/directory" || url.pathname === "/v1/tasks/stores") {
         if (request.method !== "GET") throw new BridgeError(405, "Unsupported request method.");
@@ -1126,7 +1143,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           case "/v1/push/status": result = agentHooks.push.status; break;
           case "/v1/sudo": result = { requests: agentHooks.sudo.list() }; break;
           case "/v1/secrets": result = { requests: agentHooks.secrets.list() }; break;
-          case "/v1/owner-confirms": result = { requests: agentHooks.ownerConfirms.list() }; break;
+          case "/v1/owner-confirms": void ctx.phoneAdmission?.look(); result = { requests: agentHooks.ownerConfirms.list() }; break;
           case "/v1/projects/locate": {
             const project = url.searchParams.get("project") ?? "";
             const store = url.searchParams.get("store");
@@ -1644,7 +1661,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             { ...data, cwd: await launchDirectory(data.cwd ?? homeDir(), await journal.recent(), locatedDirectories) }))
             : await workspaceAction(selectedServer(url), operation, data);
         } else {
-          result = await paneRoute(paneContext, url, data, response, request.headers);
+          result = await paneRoute(paneContext, url, data, response, request.headers, url.pathname === "/v1/git/host-token" ? await asker(request, url.pathname, data) : undefined);
         }
       }
       } else if (request.method === "DELETE") {

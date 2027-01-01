@@ -458,6 +458,8 @@ describe("finished worker lifecycle", () => {
     await reportWorker({ origin, prs, dispatch });
     await event("Stop");
     expect((await workerStates({ targets: [{ ...target, dispatch }] })).workers[0]).toMatchObject({ state: "done", prs });
+    // Times are kept to the millisecond: the next turn starts later than the report.
+    const reported = Date.now(); while (Date.now() <= reported) await new Promise(resolve => setTimeout(resolve, 1));
     await event("UserPromptSubmit"); await event("Stop");
     expect((await workerStates({ targets: [target] })).workers[0]).not.toHaveProperty("prs");
   });

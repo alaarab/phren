@@ -1,3 +1,5 @@
+import { readWithAccount, withWriteAccount } from "./git-selection.js";
+import { hostInfo } from "./git-hosts.js";
 import { z } from "zod";
 import { listAcross, ForgeError, IssueListError, parseRepoForProject, providerFor, repoForProject, type Issue, type IssueEdit, type IssueList, type IssueListFailure, type IssueQuery, type IssueRef, type NewIssue, type RepoRef } from "../forge/issues.js";
 import { listAllProjects } from "../store-routing.js";
@@ -94,8 +96,17 @@ export interface IssueRouteDeps {
   now(): number;
 }
 
+async function issueHost(repo: RepoRef) {
+  const provider = await providerFor(repo);
+  return hostInfo(provider.kind, { domain: repo.split("/")[0], webUrl: "https://" + repo, source: "url", remote: null });
+}
+
 const forgeDeps: IssueRouteDeps = {
-  list: query => listAcross(query),
+  list: query => listAcross(query, async repo => {
+    const { value, account } = await readWithAccount(process.cwd(), await issueHost(repo),
+      async () => (await providerFor(repo)).list({ ...query, repos: [repo] }), () => true);
+    return account ? value.map(issue => ({ ...issue, account })) : value;
+  }),
   get: async ref => (await providerFor(ref.repo)).get(ref),
   create: async input => (await providerFor(input.repo)).create(input),
   edit: async (ref, edit) => (await providerFor(ref.repo)).edit(ref, edit),
@@ -245,12 +256,26 @@ export async function issueListRoute(url: URL, store: string): Promise<Json> {
 /** `GET /v1/issues/item`: one issue with its full body. */
 export async function issueItemRoute(url: URL, store?: string): Promise<Json> {
   const query = issueItemQuerySchema.parse({ project: param(url, "project"), repo: param(url, "repo"), number: numberParam(param(url, "number")) });
-  const issue = await mapped(async () => deps.get({ repo: await parseRepoForProject(query.repo, query.project, store), number: query.number }));
-  return { issue };
+  return mapped(async () => {
+    const repo = await parseRepoForProject(query.repo, query.project, store);
+    const { value: issue, account } = await readWithAccount(process.cwd(), await issueHost(repo),
+      () => deps.get({ repo, number: query.number }), () => true);
+    return account ? { issue, account } : { issue };
+  });
 }
 
 /** `POST /v1/issues/{create,edit,comment,claim,close}` */
-export async function issueWriteRoute(pathname: string, data: Json, computer: string, store?: string): Promise<Json> {
+export async function issueWriteRoute(pathname: string, body: Json, computer: string, store?: string): Promise<Json> {
+  const { expectedAccount, ...data } = body;
+  if (typeof data.repo !== "string") return write(pathname, data, computer, store);
+  return mapped(async () => {
+    const repo = await parseRepoForProject(repoRef.parse(data.repo), projectRef.parse(data.project), store);
+    return withWriteAccount(process.cwd(), await issueHost(repo), expectedAccount,
+      () => write(pathname, { ...data, repo }, computer, store));
+  });
+}
+
+async function write(pathname: string, data: Json, computer: string, store?: string): Promise<Json> {
   switch (pathname) {
     case "/v1/issues/create": {
       const input = issueCreateSchema.parse(data);

@@ -144,7 +144,24 @@ and the open chat stay where they are.
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
-| Settings | One page: appearance, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
+| Settings | One page: appearance, accounts, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
+
+On Home, **All** filters requests, checks and issues together when you use several
+servers. A GitLab project shows **Merge requests** and **Pipelines**. Open a
+request to see its checks. Open an issue to read it on its server.
+
+In **Settings › Accounts**, select an account to check it or disconnect it from
+its computer. **Add account** can add another login on the same server. For your
+own server, choose **Self-hosted** and enter its address, including any port.
+You can also sign in from a project or Changes. For GitHub.com, run
+`gh auth login` on the named computer and return to Phren. For GitLab.com,
+follow the sign-in code when offered. Otherwise, use the link to make a token
+and paste it into the password field. If Phren asks which service runs on an
+unfamiliar server, **Not now** leaves local Git commands available.
+
+Check the account shown before opening or merging a request. If the account
+changes, review the new name before trying again. Older computers keep their
+existing Connect button until you update them.
 
 On Home, **All** filters requests, checks and issues together when you use several
 servers. The marks identify each server. A GitLab project shows **Merge requests**
@@ -231,7 +248,8 @@ computer.
 
 Every review needs a yes on your paired phone. **Confirm on your phone** shows
 what was asked, and **Cancel** takes it back. The phone's card says what goes out,
-where and in whose name. The yes counts for exactly that: if the review, the
+where and in whose name. A notice tells you that a card waits; it names only the
+computer. The yes counts for exactly that: if the review, the
 request or the account changed meanwhile, nothing is sent and the page says why.
 Without an answer in two minutes nothing is sent either, and your draft stays. On
 a computer without a paired phone you can read and write drafts, not send. This

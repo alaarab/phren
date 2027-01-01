@@ -84,7 +84,7 @@ export function createForge(ctx) {
       ]);
       if (!shared) rememberProjectGit(detail.computer, project.name, data);
       const source = releaseSource(at, data);
-      project.forge = { data, source, fix: source && fixFor(source, data), projectHostToken: capabilities.projectHostToken === true };
+      project.forge = { data, source, gitAccounts: !!capabilities.gitAccounts, fix: source && fixFor(source, data), projectHostToken: capabilities.projectHostToken === true };
     } catch (err) {
       const code = err?.body?.code;
       if (code === "no-checkout") project.forge = { missing: true };
@@ -128,7 +128,18 @@ export function createForge(ctx) {
     if (res.current?.checks === "failing" && forge.fix) branch.append(el("span", "pj-spacer"), fixButton(ctx.shown, forge.fix));
     list.append(branch);
     if (res.available === false) {
-      if (res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {
+      if (forge.gitAccounts && res.reason === "auth") {
+        const connect = el("button", "pj-btn primary", "Sign in to " + words(host).name);
+        connect.onclick = ctx.shown.action(() => {
+          if (!connect.isConnected) return;
+          project.forge.dismissed = false;
+          state.tab = "pulls";
+          ctx.render();
+        });
+        list.append(connect);
+        return block;
+      }
+      if (!forge.gitAccounts && res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {
         const connect = el("button", "pj-btn primary", "Connect");
         const detail = state.detail;
         connect.addEventListener("click", () => openHostConnect(detail, host, res.directory));

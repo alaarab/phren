@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getProjectSourcePath } from "../project-config.js";
 import { resolveProject } from "../store-routing.js";
 import { isValidProjectName } from "../utils.js";
+import type { Asker } from "./git-account-change.js";
 import { gitHostToken } from "./git-publish.js";
 import { requireGitCheckout } from "./git-write-policy.js";
 import { gitPulls } from "./git.js";
@@ -59,8 +60,8 @@ export async function projectReview(base: string, rawProject: string, activity: 
 }
 
 /** No pull-list read here: resolve locally before passing a token to the host. */
-export async function projectHostToken(base: string, rawProject: string, activity: Json[], data: unknown): Promise<Json> {
-  const request = z.object({ token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253), expectedRepository: z.string() }).parse(data);
+export async function projectHostToken(base: string, rawProject: string, activity: Json[], data: unknown, by: Asker): Promise<Json> {
+  const request = z.object({ expectedAccount: z.string().optional(), token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253), expectedRepository: z.string() }).parse(data);
   const checkout = await projectCheckout(base, rawProject, activity);
-  return gitHostToken(requireGitCheckout(checkout.directory, request.expectedRepository), request);
+  return gitHostToken(requireGitCheckout(checkout.directory, request.expectedRepository), request, by);
 }

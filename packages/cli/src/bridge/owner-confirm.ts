@@ -60,7 +60,7 @@ export interface OwnerCard { title: string; detail?: string }
 
 interface Pending { view: OwnerConfirmView; settle: (approved: boolean | "timeout") => void; timer: NodeJS.Timeout }
 
-export interface OwnerConfirmOptions { computer: () => string; holdMs?: number; now?: () => number }
+export interface OwnerConfirmOptions { computer: () => string; /** Tells the phone that a card waits, for when Phren is not open there. */ notify?: (view: OwnerConfirmView) => unknown; holdMs?: number; now?: () => number }
 
 export class OwnerConfirmBroker {
   private pending = new Map<string, Pending>();
@@ -100,6 +100,7 @@ export class OwnerConfirmBroker {
       };
       this.pending.set(view.id, { view, settle, timer: setTimeout(() => settle("timeout"), hold) });
       this.changed();
+      void Promise.resolve().then(() => this.options.notify?.(view)).catch(() => undefined);
       // The terminal gave up (Ctrl-C): take the card off the phone.
       void closed?.then(() => settle(false));
     });

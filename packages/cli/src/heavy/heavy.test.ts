@@ -551,7 +551,11 @@ it.each(["normal", "killed", "inherited pipes"])("keeps the computer slot throug
 }, 18000);
 
 it.each(["boot", "start"])("checks surviving work on wrapper %s mismatch", async field => {
-  const held = await pool().take("reused");
+  // A busy Windows computer can take longer to say who this process is than the
+  // pool waits. Read it here with more time, and let the pool ask once more.
+  const me = groups.processIdentity(process.pid, 60_000), now = performance.now() + 60_000;
+  const known = vi.spyOn(groups, "processIdentity").mockReturnValue(me), clock = vi.spyOn(performance, "now").mockReturnValue(now);
+  const held = await pool().take("reused").finally(() => { known.mockRestore(); clock.mockRestore(); });
   const file = path.join(temp!.path, "heavy", held.id + ".json");
   const row = JSON.parse(fs.readFileSync(file, "utf8"));
   expect(row[field]).toBeTruthy();
@@ -562,7 +566,7 @@ it.each(["boot", "start"])("checks surviving work on wrapper %s mismatch", async
     probe.mockReturnValue(false);
     expect(poolStatus("heavy", temp!.path)).toEqual([]);
   } finally { probe.mockRestore(); held.release(); }
-});
+}, 90_000);
 
 it.each(["released", "open pipes"])("expires a daemon in both pools ten minutes after exit (%s) and reports the release", async mode => {
   const held = await pool().take("daemon", { fleet: true });

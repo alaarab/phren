@@ -398,7 +398,7 @@ GIT_INDEX_FILE=.git/index git add ${file}
     expect(await gitPullRequest(root, false)).toMatchObject({ ok: true, existing: true, url: "https://github.com/sam/phren/pull/51" });
 
     await writeFile(path.join(stub, "create.out"), "aborted: you must first push the current branch to a remote, or use the --head flag");
-    expect(await gitPullRequest(root, false)).toMatchObject({ ok: false, reason: "failed", output: "aborted: you must first push the current branch to a remote, or use the --head flag" });
+    expect(await gitPullRequest(root, false)).toMatchObject({ ok: false, reason: "failed", message: "Push the current branch first." });
   });
 
   // The fake gh is a /bin/sh script, which Windows cannot execute.

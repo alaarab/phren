@@ -1168,6 +1168,27 @@ async function hookCapabilities(page: import("@playwright/test").Page, capabilit
   });
 }
 
+test("New agent shows the usage of the chosen agent, and out of quota on the agent it is true of", async ({ page }) => {
+  await page.route("**/v1/harnesses", (route) => route.fulfill({ json: { harnesses: ["codex", "claude"].map((source) => ({ source, installed: true, usable: true })) } }));
+  await page.route("**/v1/dispatch/capacity", (route) => route.fulfill({ json: { working: 1, usage: [
+    { source: "codex", account: "default", leftPercent: 0, exhausted: true }, { source: "claude", account: "default", leftPercent: 62 }] } }));
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.locator("#conn-count .conn-mark").first().waitFor();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">new agent");
+  await page.keyboard.press("Enter");
+  const sheet = page.locator(".launch-sheet"), computer = sheet.locator(".launch-computer.selected");
+  await expect(sheet.locator(".launch-seg.selected", { hasText: "Claude" })).toHaveText("Claude");
+  await expect(computer).toContainText("Claude 62% left");
+  await expect(computer).not.toContainText("out of quota");
+  const codex = sheet.locator(".launch-seg", { hasText: "Codex" });
+  await expect(codex).toHaveText("Codex out of quota");
+  await page.waitForTimeout(200);
+  await sheet.screenshot({ path: test.info().outputPath("desktop-new-agent-usage.png") });
+  await codex.click();
+  await expect(computer).toContainText("Codex out of quota");
+});
+
 test("Quick chat starts phren's agent in chat mode on the project", async ({ page }) => {
   await hookCapabilities(page, { quickChat: true });
   await page.route("**/v1/dispatch/capacity", (route) => route.fulfill({ status: 404, json: { error: "not here" } }));

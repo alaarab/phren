@@ -4,6 +4,9 @@
 // Conductor's. What belongs to a computer is on the Computers page.
 // The theme picker is filled by app.js into #appearance-themes; notifications
 // and the dock badge are read back through notifyEnabled()/badgeEnabled().
+import { computers } from "../git-signin.js";
+import { buildAccounts } from "./settings/accounts.js";
+import { store } from "../shell/store.js";
 import { openExtensions } from "../extensions.js";
 import { registerPauseCommand } from "../shell/pause-all.js";
 import { button, el, heading } from "./settings/ui.js";
@@ -24,6 +27,7 @@ registerPauseCommand();
 // ------------------------------------------------------------ section
 const PAGES = [
   { id: "appearance", label: "Appearance" },
+  { id: "accounts", label: "Accounts" },
   { id: "notifications", label: "Notifications" },
   { id: "approvals", label: "Approvals" },
   { id: "rights", label: "Release rights" },
@@ -50,16 +54,36 @@ export function mountSettings(root) {
     tab.className = "settings-tab";
     tab.dataset.page = def.id;
     tab.addEventListener("click", () => jump(def.id));
-    nav.append(tab);
+    if (def.id !== "accounts") nav.append(tab);
     const page = el("section", `settings-page settings-page-${def.id}`);
     page.dataset.page = def.id;
-    body.append(page);
+    if (def.id !== "accounts") body.append(page);
     panes.set(def.id, { tab, page, refresh: null });
   }
 
   let built = false;
   let current = null;
   let jumped = false; // the list was pressed: its choice stays marked until the page is scrolled by hand
+
+  let membership;
+  const unsubscribe = store.subscribe(() => {
+    const names = computers();
+    const key = JSON.stringify(names);
+    if (key === membership) return;
+    membership = key;
+    const pane = panes.get("accounts");
+    if (!names.length) {
+      pane.refresh?.hide?.();
+      pane.tab.remove();
+      pane.page.remove();
+      if (current === "accounts") mark("appearance");
+    } else {
+      const next = panes.get("notifications");
+      nav.insertBefore(pane.tab, next.tab);
+      body.insertBefore(pane.page, next.page);
+      if (built) pane.refresh();
+    }
+  });
 
   function mark(id) {
     if (id === current) return;
@@ -85,7 +109,7 @@ export function mountSettings(root) {
     if (jumped) return;
     const top = body.getBoundingClientRect().top + 60;
     let seen = PAGES[0].id;
-    for (const [id, { page }] of panes) if (page.getBoundingClientRect().top <= top) seen = id;
+    for (const [id, { page }] of panes) if (page.isConnected && page.getBoundingClientRect().top <= top) seen = id;
     if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) seen = PAGES.at(-1).id;
     mark(seen);
   }, { passive: true });
@@ -101,12 +125,13 @@ export function mountSettings(root) {
     // Settings mounted in the background reads nothing; it is built when it is first shown.
     show() { if (!build()) for (const pane of panes.values()) pane.refresh?.(); if (!current) mark(PAGES[0].id); },
     hide() { for (const pane of panes.values()) pane.refresh?.hide?.(); },
-    close() { for (const pane of panes.values()) pane.refresh?.close?.(); },
+    close() { unsubscribe(); for (const pane of panes.values()) pane.refresh?.close?.(); },
     open(pageId) { jump(pageId); },
   };
 }
 
 const BUILDERS = {
+  accounts: buildAccounts,
   approvals: buildApprovals,
   rights: buildRights,
   keys: buildKeys,

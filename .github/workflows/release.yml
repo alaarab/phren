@@ -142,13 +142,6 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash scripts/release-publish.sh "@phren/agent" "$RUNNER_TEMP/phren-agent-$INPUT_VERSION.tgz"
 
-      - name: Publish and verify code package
-        # Code has its own version. Later CLI releases reuse published code.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CODE_VERSION: ${{ steps.pack-code.outputs.version }}
-        run: bash scripts/release-publish.sh "@phren/code" "$RUNNER_TEMP/phren-code-$CODE_VERSION.tgz" "$CODE_VERSION"
-
       - name: Create git tag
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -174,3 +167,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" -m "Release v$VERSION"
           git push origin "v$VERSION"
+
+      - name: Publish and verify code package
+        # Code has its own version. Later CLI releases reuse published code. It
+        # comes after the tag: the CLI is out by now, whatever happens here.
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          CODE_VERSION: ${{ steps.pack-code.outputs.version }}
+        run: bash scripts/release-publish.sh "@phren/code" "$RUNNER_TEMP/phren-code-$CODE_VERSION.tgz" "$CODE_VERSION"

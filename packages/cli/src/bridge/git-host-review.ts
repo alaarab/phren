@@ -22,6 +22,8 @@ export interface ReviewLook {
   standing?: "approve" | "changes";
   /** The host takes no request for changes without a sentence. */
   changesNeedWords?: boolean;
+  /** The saved account it was read with. It is sent with the same one. */
+  ref?: string;
   /** What the provider needs again to send (GitLab's and gitboy's base commits). */
   anchor?: Json;
 }

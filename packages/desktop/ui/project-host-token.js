@@ -1,4 +1,5 @@
 import { hookPost } from "./api.js";
+import { withPhone } from "./git-signin.js";
 
 /** Capture the displayed host with the project; never infer it on submit. */
 export function projectHostTokenRequest(project, host, repository, token) {
@@ -13,12 +14,17 @@ export function hostTokenError(error) {
   if (error?.code === "git-checkout-changed") return "The project checkout changed. Reopen to review it.";
   if (error?.code === "no-checkout") return "No checkout of this project on this computer.";
   if (error?.reason === "auth") return "The host refused that token.";
+  if (["denied", "timeout", "changed", "cancelled", "no-phone"].includes(error?.reason) && error.message) return error.message;
   return "Could not connect to the host. Check the token and try again.";
 }
 
-export async function connectProjectHost(computer, project, host, repository, token) {
+export function saveProjectToken(computer, project, host, repository, token, press) {
   const { route, body } = projectHostTokenRequest(project, host, repository, token);
-  const result = await hookPost(computer, route, body);
+  return hookPost(computer, route, { ...body, press });
+}
+
+export async function connectProjectHost(computer, project, host, repository, token, show) {
+  const result = await withPhone(computer, press => saveProjectToken(computer, project, host, repository, token, press), show);
   if (!result.ok) throw Object.assign(new Error(hostTokenError(result)), { reason: result.reason });
   return result;
 }

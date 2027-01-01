@@ -7,6 +7,8 @@ import { BridgeError, type Json } from "./protocol.js";
 import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
+import { questionShown, discoverHost } from "./git-discovery.js";
+import { listWithAccount } from "./git-selection.js";
 import { hostCredentialIdentity } from "./git-host-auth.js";
 import { LookupCache } from "./lookup-cache.js";
 export { checkRollup, checkRuns } from "./git-hosts.js";
@@ -497,7 +499,13 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
   const key = repositoryId(root) + "\0" + (host.domain ?? "").toLowerCase().replace(/\.$/, "") + "\0" + JSON.stringify([branch, host, credential]);
   try {
     return await pullsCache.get(key, () => withoutGitReadDeadline(async () => {
-      const list = provider ? await provider.list(root, branch, host) : unknownHost(host);
+      const discovery = !provider && host.domain ? await discoverHost(host.domain) : null;
+      if (discovery?.kind) {
+        invalidatePullsForDomain(host.domain!);
+        throw new CredentialsChanged();
+      }
+      const list = provider ? await listWithAccount(root, host, () => provider.list(root, branch, host))
+        : { ...unknownHost(host), ask: discovery?.ask ?? false, ...(discovery?.suggested ? { suggested: discovery.suggested } : {}) };
       // A sign-in or token change during the lookup: never cache what the old credentials returned.
       if (await credentialIdentity(host, true) !== credential) {
         pullsCache.invalidate(candidate => candidate === key);
@@ -512,6 +520,7 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
     })).then(list => ({
       // Outside the cache, which worktrees of one repository share: this checkout, what `expectedRepository` is checked against.
       ...list, repository: root,
+      ...(list.ask && host.domain ? { ask: !questionShown(host.domain) } : {}),
     }));
   } catch (error) {
     if (!(error instanceof CredentialsChanged)) throw error;

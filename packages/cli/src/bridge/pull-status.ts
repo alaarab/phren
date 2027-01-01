@@ -21,7 +21,7 @@ async function limited<T>(run: () => Promise<T>): Promise<T> {
 async function fetchForge(url: string): Promise<ForgeItem> {
   const parsed = parseForgeUrl(url);
   if (!parsed) throw new Error("Unrecognised forge link.");
-  const host = hostInfo(kindFromDomain(parsed.domain) ?? "github", { domain: parsed.domain, webUrl: `https://${parsed.domain}/${parsed.repo}`, remote: null, source: "url" });
+  const host = hostInfo(kindFromDomain(parsed.domain), { domain: parsed.domain, webUrl: `https://${parsed.domain}/${parsed.repo}`, remote: null, source: "url" });
   const provider = providerFor(host);
   if (!provider?.item) throw new Error(`Phren cannot read ${provider?.name ?? parsed.domain} pull requests yet.`);
   return limited(() => provider.item!(homedir(), "pull", parsed.number, host));

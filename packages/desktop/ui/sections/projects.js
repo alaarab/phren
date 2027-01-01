@@ -1,3 +1,5 @@
+import { saveProjectToken } from "../project-host-token.js";
+import { needsLogin, signIn } from "../git-signin.js";
 import { words } from "../git-words.js";
 import { capitalize } from "../git-review.js";
 import { repositories } from "../shell/resources.js";
@@ -72,7 +74,10 @@ export function mountProjects(root) {
   // Overview is `body`; each other tab has a panel immediately, with contents mounted on first use.
   markPanel(body, { ids, id: "overview" });
   const panes = new Map(); // tab -> { el, handle, on }
-  shell.append(header, tabBar, body);
+  const login = el("div", "pj-pane pj-login");
+  login.setAttribute("role", "region");
+  login.setAttribute("aria-label", "Sign in");
+  shell.append(header, tabBar, login, body);
   for (const [id] of TABS.slice(1)) {
     const panel = el("div", `pj-pane ${id}`);
     markPanel(panel, { ids, id });
@@ -206,9 +211,41 @@ export function mountProjects(root) {
     if (!state.visible) return;
     renderHeader();
     renderTabs();
+    if (showLogin()) return;
     if (state.view !== "detail" || !state.detail) renderGrid();
     else if (shownTab() === "overview") renderDetail();
     else renderPane();
+  }
+
+  function showLogin() {
+    const project = state.view === "detail" && copyAt(state.detail);
+    const forge = project?.forge;
+    const data = forge?.data;
+    login.hidden = true;
+    if (state.tab === "code" || (state.tab === "overview" && data?.reason !== "unknown-host") || !forge?.gitAccounts || !needsLogin(data, shown.hold().computer) || forge.dismissed) {
+      delete login.dataset.key;
+      login.replaceChildren();
+      return false;
+    }
+    const at = shown.hold();
+    const host = data.host;
+    const key = JSON.stringify([at.key, data.repository, host, data.account?.id]);
+    login.hidden = false;
+    body.hidden = true;
+    for (const pane of panes.values()) { pane.el.hidden = true; setOn(pane, false); }
+    if (login.firstChild && login.dataset.key === key) return true;
+    login.dataset.key = key;
+    const here = () => state.visible && at.here() && login.dataset.key === key && store.can(at.computer, "gitAccounts");
+    login.replaceChildren(signIn({ computer: at.computer, suggested: data.suggested, project: at.project, repository: data.repository, here,
+      host: { ...host, saveToken: (value, press) => saveProjectToken(at.computer, at.project, host, data.directory, value, press) },
+      cancel() { project.forge.dismissed = true; render(); },
+      done() {
+        project.forge = null;
+        void ctx.loadForge({ force: true });
+        void ctx.loadIssues({ force: true });
+      },
+    }));
+    return true;
   }
 
   /** The tab whose page is on screen. Until the project is known that is the overview, which says so: never another project's. */
@@ -236,7 +273,7 @@ export function mountProjects(root) {
     const pulls = data?.pulls?.length;
     const info = words(data?.host);
     patchChildren(tabRow, TABS.map(([id, label]) => {
-      if (id === "pulls") label = capitalize(info.request.plural);
+      if (id === "pulls") label = data?.reason === "unknown-host" ? "Requests" : capitalize(info.request.plural);
       if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
       const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
@@ -423,7 +460,7 @@ export function mountProjects(root) {
       if (state.view === "detail" && state.detail) { void loadToday(); void loadIssues(); } // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
-    hide() { state.visible = false; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
+    hide() { state.visible = false; login.replaceChildren(); delete login.dataset.key; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
     /** Every project loaded so far, each once (⌘K lists them), with the computer whose copy of its store answers for it. */
     projects() {
       return projectList().map((p) => {

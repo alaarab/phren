@@ -6,6 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { gitPulls } from "./git.js";
 import { providerFor, type GitHost } from "./git-hosts.js";
+import { readWithAccount } from "./git-selection.js";
 import { isNew, type WatchLook, type WatchNews, type WatchSeen } from "./git-host-watch.js";
 import { findPane, paneIdentity, sharedSnapshot } from "./herdr.js";
 import { handOff } from "./hand-off.js";
@@ -139,7 +140,9 @@ async function lookAt(watch: Pick<PullWatch, "root" | "host" | "remote" | "numbe
   const host = watch.host as unknown as GitHost, provider = providerFor(host);
   if (!provider?.watch) throw new BridgeError(409, `Phren cannot watch requests on ${provider?.name ?? "this host"} yet.`);
   // The folder may be gone, as a finished worktree is; the request is named in full.
-  return provider.watch(existsSync(watch.root) ? watch.root : homedir(), { number: watch.number, repository: watch.remote, ...(known ? { known } : {}), ...(seen ? { seen } : {}) }, host);
+  const root = existsSync(watch.root) ? watch.root : homedir();
+  const { value } = await readWithAccount(root, host, () => provider.watch!(root, { number: watch.number, repository: watch.remote, ...(known ? { known } : {}), ...(seen ? { seen } : {}) }, host), () => true);
+  return value;
 }
 
 export class PullWatches {

@@ -49,6 +49,7 @@
       "requestComment": true
     },
     "token": {
+      "path": "/settings/tokens/new?description=Phren%20Hook&scopes=repo",
       "hint": "Create a personal access token with the repo scope",
       "placeholder": "ghp_…",
       "instruction": "Create a personal access token with the repo scope."
@@ -102,6 +103,7 @@
       "requestComment": true
     },
     "token": {
+      "path": "/-/user_settings/personal_access_tokens?name=Phren%20Hook&scopes=api",
       "hint": "Create a personal access token with the api scope",
       "placeholder": "glpat-…",
       "instruction": "Create a personal access token with the api scope."
@@ -159,6 +161,7 @@
       "requestComment": false
     },
     "token": {
+      "path": "/settings/tokens?preset=phren-hook",
       "hint": "Create a token with gitboy's Phren Hook preset (read:user, read:repo, write:repo)",
       "placeholder": "gbp_…",
       "instruction": "Use gitboy's Phren Hook token preset (read:user, read:repo, write:repo)."

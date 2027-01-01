@@ -51,6 +51,7 @@ type APNsConfig = z.infer<typeof configSchema>;
 export interface ApprovalPush { binding: string; provider: string; question: boolean; expiresAt: string;
   project?: string; computer?: string; request?: string; requestKind?: RequestKind }
 export interface MachineHealthPush { computer: string; id: string; title: string; detail: string; fix: string }
+export interface OwnerConfirmPush { id: string; computer: string; expiresAt: string }
 export interface FanoutBlockedPush { job: string; label: string; provider: string; reason: string }
 export type SchedulePushKind = "scheduleStarted" | "scheduleFinished" | "scheduleFailed" | "scheduleBlocked";
 export interface SchedulePush {
@@ -98,6 +99,14 @@ export function sudoPushPayload(value: SudoRequestView, host?: string): Record<s
       sound: "default", category: "PHREN_SUDO", "interruption-level": "time-sensitive",
     },
     phren: { version: 1, kind: "sudo", id: value.id, ...(host ? { host } : {}), computer: value.computer, command, expiresAt: value.expiresAt },
+  };
+}
+
+/** An owner action that waits for the phone (owner-confirm.ts). What it is about stays in the app: the notice names only the computer. */
+export function ownerConfirmPushPayload(value: OwnerConfirmPush, host?: string): Record<string, unknown> {
+  return {
+    aps: { alert: { title: "Phren", body: `${value.computer} asks for your yes` }, sound: "default", category: "PHREN_CONFIRM", "interruption-level": "time-sensitive" },
+    phren: { version: 1, kind: "ownerConfirm", id: value.id, ...(host ? { host } : {}), computer: value.computer, expiresAt: value.expiresAt },
   };
 }
 
@@ -386,6 +395,14 @@ export class ApprovalPushService {
     if (!devices.length) return false;
     return (await Promise.all(devices.map(device => this.send(device, sudoPushPayload(value, device.hostID), {
       expiration: String(Math.floor(Date.parse(value.expiresAt) / 1000)), collapseId: `sudo-${value.id}`,
+    })))).some(Boolean);
+  }
+  /** Sent also while the owner is at the desk: that is where they wait for it. One notice per computer, a newer one takes its place. */
+  async notifyOwnerConfirm(value: OwnerConfirmPush): Promise<boolean> {
+    const devices = this.reachable.filter(device => device.kinds.includes("approval"));
+    if (!devices.length) return false;
+    return (await Promise.all(devices.map(device => this.send(device, ownerConfirmPushPayload(value, device.hostID), {
+      expiration: String(Math.floor(Date.parse(value.expiresAt) / 1000)), collapseId: `confirm-${device.hostID}`,
     })))).some(Boolean);
   }
   /** A headless worker whose permission the plugin refused. Approval-registered

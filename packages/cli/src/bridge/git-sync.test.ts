@@ -144,7 +144,8 @@ describe("git commit detail, branches and sync", () => {
       expect(diff.files[i].path).toBe(name(i));
       expect(diff.files[i].sections[0].patch.split("\n").filter(line => /^[+-](?:old|new)/.test(line))).toEqual([`-old ${i}`, `+new ${i}`]);
     }
-  });
+    // The time is for writing 600 files on a slow Windows computer. The number of Git calls is what is checked.
+  }, 60_000);
 
   it("gives names Git quotes, a rename and a file that became a link their own patches, whatever prefixes the user chose", async () => {
     const { root, git } = await clone();
