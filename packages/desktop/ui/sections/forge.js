@@ -16,9 +16,10 @@ function requestLabel(scope) {
 }
 
 export function runsButton(scope, className = "") {
-  const button = el("button", className, "Runs");
+  const label = words(scope.host).checks.heading;
+  const button = el("button", className, label);
   button.type = "button";
-  button.setAttribute("aria-label", `Runs for ${scope.pull ? requestLabel(scope) : scope.project}`);
+  button.setAttribute("aria-label", `${label} for ${scope.pull ? requestLabel(scope) : scope.project}`);
   button.addEventListener("click", (event) => { event.stopPropagation(); openForge(scope); });
   return button;
 }
@@ -42,7 +43,7 @@ export function mountForge(root, { scoped = false } = {}) {
     controls.append(button(`Open on ${host} ↗`, () => window.open(safe, "_blank", "noopener,noreferrer")));
   }
   function heading() {
-    header.replaceChildren(scoped ? el("h2", "", "Runs and logs") : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && requestLabel(scope), scope.branch].filter(Boolean).join(" · ")));
+    header.replaceChildren(scoped ? el("h2", "", `${words(scope.host).checks.heading} and logs`) : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && requestLabel(scope), scope.branch].filter(Boolean).join(" · ")));
     banner.textContent = source ? `Preview · ${source.hostName} sample data. These are not this project's runs.` : `CI runs and job logs need new Phren Hook routes. This computer currently exposes ${words(scope.host).request.short} checks only.`;
   }
   function unavailable() {
