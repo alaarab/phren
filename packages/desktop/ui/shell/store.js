@@ -1,3 +1,4 @@
+import { folderName } from "./folders.js";
 // The app's shared state: the merged overview of every computer, who needs
 // the owner, and each computer's Hook capabilities. Fed by the daemon's one
 // /api/overview WebSocket; every section subscribes here instead of opening
@@ -145,7 +146,7 @@ export function connectStore() {
 
 /** The project name a session row shows: the last folder of its working directory. */
 export function projectOf(child) {
-  return (child.cwd ?? "").split("/").filter(Boolean).pop() ?? child.label ?? "";
+  return folderName(child.cwd) || child.label || "";
 }
 
 /** The sidebar status, sharing the attention predicate with needsYou. */

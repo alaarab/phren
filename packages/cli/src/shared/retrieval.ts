@@ -1,4 +1,5 @@
 // shared-retrieval.ts — shared retrieval core used by hooks and MCP search.
+import { parseStoreQualified, storeAwareProjectPath } from "../store-routing.js";
 import { getProjectRemote, readProjectConfig } from "../project-config.js";
 import {
   type RetentionPolicy,
@@ -516,6 +517,9 @@ export function searchDocuments(
   searchAllProjects = false,
   phrenPath?: string
 ): DocRow[] | null {
+  const ref = detectedProject;
+  const directory = ref?.includes("/") && phrenPath ? storeAwareProjectPath(phrenPath, ref) : null;
+  if (ref && directory) detectedProject = parseStoreQualified(ref).projectName;
   // Tier 1: FTS5 — run project-scoped and global in one pass, dedup
   const ftsDocs: DocRow[] = [];
   const ftsSeenKeys = new Set<string>();
@@ -524,6 +528,7 @@ export function searchDocuments(
   const addFtsRows = (rows: DocRow[] | null) => {
     if (!rows) return;
     for (const doc of rows) {
+      if (directory && doc.project === detectedProject && !doc.path.startsWith(directory + path.sep)) continue;
       const key = doc.path || `${doc.project}/${doc.filename}`;
       if (!ftsSeenKeys.has(key)) { ftsSeenKeys.add(key); ftsDocs.push(doc); }
     }
@@ -533,8 +538,8 @@ export function searchDocuments(
     if (detectedProject) {
       addFtsRows(queryDocRows(
         db,
-        "SELECT project, filename, type, content, path FROM docs WHERE docs MATCH ? AND project = ? ORDER BY rank LIMIT 7",
-        [query, detectedProject]
+        `SELECT project, filename, type, content, path FROM docs WHERE docs MATCH ? AND project = ?${directory ? " AND instr(path, ?) = 1" : ""} ORDER BY rank LIMIT 7`,
+        directory ? [query, detectedProject, directory + path.sep] : [query, detectedProject]
       ));
     }
 
@@ -570,7 +575,7 @@ export function searchDocuments(
   // Merge with Reciprocal Rank Fusion so documents found by both tiers rank highest
   const merged = rrfMerge([ftsDocs, semanticDocs]);
   if (merged.length === 0) return null;
-  return merged.slice(0, 12);
+  return (ref && phrenPath ? projectRows(merged, ref, phrenPath) : merged)?.slice(0, 12) ?? null;
 }
 
 /**
@@ -587,15 +592,17 @@ export async function searchDocumentsAsync(
   searchAllProjects = false,
   phrenPath?: string
 ): Promise<DocRow[] | null> {
+  const lookup = detectedProject ? parseStoreQualified(detectedProject).projectName : undefined;
+  const scope = (rows: DocRow[]) => detectedProject && phrenPath ? projectRows(rows, detectedProject, phrenPath) ?? [] : rows;
   // Sync result (Tier 1 + Tier 2)
   let syncResult = searchDocuments(db, safeQuery, prompt, keywords, detectedProject, searchAllProjects, phrenPath);
   if (!syncResult || syncResult.length === 0) {
     const keywordRows = keywordFallbackSearch(
       db,
       prompt,
-      { project: detectedProject ?? undefined, limit: 8 }
+      { project: lookup, limit: 8 }
     );
-    if (keywordRows?.length) syncResult = keywordRows;
+    if (keywordRows?.length) syncResult = scope(keywordRows);
   }
 
   // Tier 3: Real vector search — only if embeddings are available and phrenPath provided
@@ -608,7 +615,7 @@ export async function searchDocumentsAsync(
     const existingPaths = new Set<string>(
       (syncResult ?? []).map((d) => d.path || `${d.project}/${d.filename}`)
     );
-    const vectorDocs = await vectorFallback(phrenPath, `${prompt}\n${keywords}`, existingPaths, 8, detectedProject, () => indexedDocuments(db));
+    const vectorDocs = scope(await vectorFallback(phrenPath, `${prompt}\n${keywords}`, existingPaths, 8, lookup ?? null, () => indexedDocuments(db)));
     if (vectorDocs.length === 0) return syncResult;
 
     // RRF-merge all three tiers
@@ -623,6 +630,18 @@ export async function searchDocumentsAsync(
   }
 }
 
+// The shared index stores bare names. Scope every search tier, including
+// canonical documents, by its source path without changing the cached index.
+export function projectRows(rows: DocRow[] | null, project: string, root: string): DocRow[] | null {
+  if (!rows || !project.includes("/")) return rows;
+  const dir = storeAwareProjectPath(root, project);
+  const { projectName } = parseStoreQualified(project);
+  return rows.flatMap(row => {
+    if (row.project !== projectName) return [row];
+    return dir && row.path.startsWith(dir + path.sep) ? [{ ...row, project }] : [];
+  });
+}
+
 function indexedDocuments(db: SqlJsDatabase): Map<string, Pick<DocRow, "project" | "filename" | "type">> {
   return new Map((queryDocRows(db, "SELECT project, filename, type, '' AS content, path FROM docs", []) ?? []).map((row) => [row.path, row]));
 }
@@ -631,6 +650,7 @@ export interface SearchKnowledgeRowsOptions {
   query: string;
   maxResults: number;
   fetchLimit?: number;
+  pinnedProject?: string;
   filterProject?: string | null;
   filterType?: string | null;
   phrenPath: string;
@@ -650,10 +670,10 @@ export async function searchKnowledgeRows(
     query,
     maxResults,
     fetchLimit = maxResults,
-    filterProject,
     filterType,
     phrenPath,
   } = options;
+  const filterProject = options.filterProject && parseStoreQualified(options.filterProject).projectName;
   const queryVariants = buildFtsQueryVariants(query, filterProject, phrenPath);
   const safeQuery = queryVariants[0] ?? "";
   if (!safeQuery) return { safeQuery, rows: null, usedFallback: false };
@@ -663,6 +683,19 @@ export async function searchKnowledgeRows(
   if (filterProject) {
     sql += " AND project = ?";
     params.push(filterProject);
+    if (options.filterProject?.includes("/")) {
+      const dir = storeAwareProjectPath(phrenPath, options.filterProject);
+      if (!dir) return { safeQuery, rows: null, usedFallback: false };
+      sql += " AND instr(path, ?) = 1";
+      params.push(dir + path.sep);
+    }
+  }
+  // Exclude other copies before LIMIT so they cannot displace a matching result.
+  if (!filterProject && options.pinnedProject) {
+    const dir = storeAwareProjectPath(phrenPath, options.pinnedProject);
+    sql += dir ? " AND (project <> ? OR instr(path, ?) = 1)" : " AND project <> ?";
+    params.push(parseStoreQualified(options.pinnedProject).projectName);
+    if (dir) params.push(dir + path.sep);
   }
   if (filterType) {
     sql += " AND type = ?";
@@ -763,7 +796,7 @@ export async function searchKnowledgeRows(
     }
   }
 
-  return { safeQuery, rows, usedFallback };
+  return { safeQuery, rows: options.filterProject ? projectRows(rows, options.filterProject, phrenPath) : rows, usedFallback };
 }
 
 // ── Federation search ─────────────────────────────────────────────────────────
@@ -1116,11 +1149,11 @@ export function rankResults(
 
     // Always-inject: truths for detected project are prepended regardless of search
     // relevance. Dedup against rows already in the result set.
-    const canonicalRows = queryDocRows(
+    const canonicalRows = projectRows(queryDocRows(
       db,
       "SELECT project, filename, type, content, path FROM docs WHERE project = ? AND type = 'canonical'",
-      [detectedProject]
-    );
+      [parseStoreQualified(detectedProject).projectName]
+    ), detectedProject, phrenPathLocal);
     if (canonicalRows) {
       const existingPaths = new Set(ranked.map((r) => r.path));
       const newCanonicals = canonicalRows.filter((r) => !existingPaths.has(r.path));

@@ -102,6 +102,9 @@ export function projectKeyOf(copies, computer, { cwd = "", project = "", inside 
   return (here.find((copy) => copy.folders.some((folder) => inside(cwd, folder))) ?? byName(here) ?? byName(copies.filter((copy) => copy.main)) ?? byName(copies))?.key ?? null;
 }
 
+/** A copy as a place (shell/place.js): the main store's goes without a store, so an older Hook is asked as before. */
+export const placeOfCopy = (copy) => ({ computer: copy.computer, store: copy.main ? "" : copy.store.id ?? copy.store.name ?? "", project: copy.name });
+
 /** The names of every project, once each, for a field that completes them. */
 export function projectNames(copies) {
   const names = new Map();

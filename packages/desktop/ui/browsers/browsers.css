@@ -2,6 +2,18 @@
 .br-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--border); }
 .br-header h1 { font-size: 16px; margin: 0; }
 .br-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); flex: 1; min-height: 0; }
+/* Inside another page, which names the computer; a narrow one stacks. */
+.br-layout.scoped { height: 100%; }
+.br-layout.scoped .br-computer h2 { display: none; }
+/* Nothing open: the list has the whole width. */
+.br-layout.scoped:has(.br-docs:empty) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.br-layout.scoped:has(.br-docs:empty) .br-stage { display: none; }
+.br-layout.scoped:has(.br-docs:empty) .br-rail { max-height: none; border: 0; }
+.pages-view { container-type: inline-size; }
+@container (max-width: 760px) {
+  .br-layout.scoped { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .br-layout.scoped .br-rail { max-height: 200px; border-right: 0; border-bottom: 1px solid var(--border); }
+}
 .br-rail { overflow: auto; padding: 12px; border-right: 1px solid var(--border); }
 .br-computer h2 { font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
 .br-computer h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-top: 20px; }

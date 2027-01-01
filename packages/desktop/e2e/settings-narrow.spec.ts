@@ -4,7 +4,7 @@ import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./he
 let h: Harness | undefined;
 let unlinkUi: () => void;
 
-const PAGES = ["Approvals", "Keys", "Extensions", "Studio", "Appearance", "Notifications", "Diagnostics", "About"];
+const PAGES = ["Appearance", "Notifications", "Approvals", "Release rights", "Keys", "Extensions", "Studio", "About"];
 
 test.beforeAll(() => { unlinkUi = linkUi(); });
 test.afterAll(() => { unlinkUi(); });
@@ -24,9 +24,10 @@ for (const width of [360, 390, 420]) {
     for (const name of PAGES) {
       await page.locator(".settings-tab", { hasText: name }).click();
       await page.waitForTimeout(250);
-      const report = await page.evaluate(() => {
+      await expect(page.locator(".settings-tab.selected")).toHaveText(name);
+      const report = await page.evaluate((label) => {
         const doc = document.scrollingElement!;
-        const shown = document.querySelector(".settings-page:not([hidden])")!;
+        const shown = document.querySelector(`.settings-page[data-page="${[...document.querySelectorAll<HTMLElement>(".settings-tab")].find((tab) => tab.textContent === label)!.dataset.page}"]`)!;
         const out: string[] = [];
         for (const e of [...document.querySelectorAll(".settings-tab"), ...shown.querySelectorAll("button, input, select, textarea, a[href]")]) {
           const r = (e as HTMLElement).getBoundingClientRect();
@@ -50,7 +51,7 @@ for (const width of [360, 390, 420]) {
         if (body.scrollWidth > body.clientWidth) out.push(`.settings-body scrolls ${body.scrollWidth}/${body.clientWidth}`);
         if (body.getBoundingClientRect().width < innerWidth - document.querySelector("#list")!.getBoundingClientRect().width - 1) out.push(`.settings-body only ${body.getBoundingClientRect().width} wide`);
         return { scroll: doc.scrollWidth, inner: innerWidth, out };
-      });
+      }, name);
       expect(report.scroll, `${name} document width`).toBeLessThanOrEqual(report.inner);
       expect(report.out, `${name} controls outside the viewport`).toEqual([]);
     }

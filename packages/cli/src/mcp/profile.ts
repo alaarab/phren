@@ -108,7 +108,7 @@ export function decorateAddFinding(entry: CatalogEntry, catalog: Catalog): Catal
 
 // Keep optional filters and citations callable directly via passthrough.
 // dispatch() below applies the real schema, including preprocessors, once.
-const conciseMemory: Record<string, ToolConfig> = {
+const conciseMemory = (project: z.ZodType = z.string()): Record<string, ToolConfig> => ({
   search_knowledge: {
     description: "Search project memory for decisions, fixes and conventions.",
     inputSchema: z.object({ query: z.string(), project: z.string().optional(), limit: z.number().optional() }).passthrough(),
@@ -120,11 +120,11 @@ const conciseMemory: Record<string, ToolConfig> = {
   add_finding: {
     description: "Save project knowledge or a daily note.",
     inputSchema: z.object({
-      project: z.string(), finding: z.union([z.string(), z.array(z.string())]),
+      project, finding: z.union([z.string(), z.array(z.string())]),
       kind: z.enum(["finding", "note"]).optional(),
     }).passthrough(),
   },
-};
+});
 
 export interface ToolGate {
   /** Drop-in for McpServer.registerTool: records every tool, exposes only what the profile allows. */
@@ -186,11 +186,14 @@ export function createToolGate(opts: {
       catalog.set(tool.name, { name: tool.name, config: tool.config, handler: tool.handler });
       if (!compact) expose(tool.name, tool.config, tool.handler);
     }
+    // Reuse the registered default, including the launch folder check.
+    const finding = catalog.get("add_finding");
+    const memoryTools = conciseMemory(finding && schemaOf(finding)?.shape.project as z.ZodType | undefined);
     for (const name of compact ?? []) {
       const entry = catalog.get(name);
       if (!entry) continue;
       if (name === "phren_admin") expose(name, entry.config, entry.handler);
-      else expose(name, { ...entry.config, ...conciseMemory[name] }, args => dispatch(catalog, name, args));
+      else expose(name, { ...entry.config, ...memoryTools[name] }, args => dispatch(catalog, name, args));
     }
   };
   return { registerTool, finish, catalog, exposed, profile: opts.profile };

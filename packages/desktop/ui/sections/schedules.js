@@ -1,3 +1,4 @@
+import { folderName } from "../shell/folders.js";
 import { schedules } from "../shell/resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
@@ -798,7 +799,8 @@ export function mountSchedules(root) {
     for (const entry of state.entries.values()) set.add(entry.project);
     for (const row of store.sessions()) {
       const cwd = row.child.cwd;
-      if (cwd) set.add(cwd.split("/").filter(Boolean).pop());
+      const name = folderName(cwd);
+      if (name) set.add(name);
     }
     return [...set].filter(Boolean).sort((a, b) => a.localeCompare(b));
   }

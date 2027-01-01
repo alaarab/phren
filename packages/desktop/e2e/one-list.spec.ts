@@ -149,8 +149,12 @@ test("in the narrow strip every page stays in reach, and the sidebar key folds t
   await page.setViewportSize({ width: 860, height: 800 });
   h = await startHarness("one-list-strip", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "shop", "working")])] });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
-  await page.locator("#list-more > summary").click();
-  await page.locator('#list-more .section-pill[data-section="trains"]').click();
-  await expect(page).toHaveURL(/#\/trains$/);
-  await expect(page.locator('#list-more .section-pill[data-section="trains"]')).toHaveClass(/selected/);
+  await page.locator('.section-pill[data-section="computers"]').click();
+  await expect(page).toHaveURL(/#\/computers$/);
+  // A page that is part of a project's page still opens by its address, across all projects, and marks Projects.
+  for (const [address, parent] of [["code", "projects"], ["forge", "projects"], ["trains", "projects"], ["previews", "computers"], ["browsers", "computers"]]) {
+    await page.evaluate((id) => { location.hash = `#/${id}`; }, address);
+    await expect(page.locator(`.section-${address}`)).toBeVisible();
+    await expect(page.locator(`.section-pill[data-section="${parent}"]`)).toHaveClass(/selected/);
+  }
 });

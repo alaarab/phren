@@ -3,7 +3,9 @@ import { sectionHandle, showSection } from "../shell/sections.js";
 import { createFixture } from "./forge/fixture.js";
 import { ansiSpans, duration, matches, statusOf, terminal, webUrl } from "./forge/presentation.js";
 
+/** The runs of a project, pull request or branch: on the project's page, or on their own page when no store has the project. */
 export function openForge(scope) {
+  if (sectionHandle("projects")?.openChecks?.(scope)) return;
   showSection("forge");
   sectionHandle("forge")?.open(scope);
 }
@@ -15,12 +17,13 @@ export function runsButton(scope, className = "") {
   return button;
 }
 
-export function mountForge(root) {
+export function mountForge(root, { scoped = false } = {}) {
   if (!document.getElementById("forge-styles")) {
     const link = el("link"); link.id = "forge-styles"; link.rel = "stylesheet";
     link.href = new URL("forge.css", import.meta.url).href; document.head.append(link);
   }
   root.classList.add("forge");
+  root.classList.toggle("scoped", scoped);
   const header = el("header", "forge-header"), banner = el("div", "forge-notice"), controls = el("div", "forge-controls"), body = el("div", "forge-body");
   root.replaceChildren(header, banner, controls, body);
   let scope = {}, source = null, run = null, job = null, visible = false, timer = null, generation = 0;
@@ -33,11 +36,19 @@ export function mountForge(root) {
     controls.append(button(`Open on ${host} ↗`, () => window.open(safe, "_blank", "noopener,noreferrer")));
   }
   function heading() {
-    header.replaceChildren(el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && `PR #${scope.pull}`, scope.branch].filter(Boolean).join(" · ")));
+    header.replaceChildren(scoped ? el("h2", "", "Runs and logs") : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && `PR #${scope.pull}`, scope.branch].filter(Boolean).join(" · ")));
     banner.textContent = source ? `Preview · ${source.hostName} sample data. These are not this project's runs.` : "CI runs and job logs need new Phren Hook routes. This computer currently exposes PR checks only.";
   }
   function unavailable() {
     stop(); source = null; run = null; job = null; heading(); controls.replaceChildren();
+    // On a project's page only what is real: the host has the runs and their logs.
+    banner.hidden = scoped;
+    if (scoped) {
+      const host = scope.host?.name || "code host";
+      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The runs and their logs are on ${host}.` : "This project's runs and logs are on its code host."));
+      openWeb(scope.webUrl, host);
+      return;
+    }
     const disabled = button("Live CI unavailable", () => {}); disabled.disabled = true;
     disabled.title = "Needs a newer Phren Hook with Forge run and log routes";
     controls.append(disabled);

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { noteBrowserLaunch } from "./browser-watch.js";
 import { markPaneClosed } from "./worker-close.js";
 import { mkdir, mkdtemp, readFile, realpath, rmdir } from "node:fs/promises";
+import { projectPlace } from "../store-routing.js";
 import { phrenStoreRoot } from "./transcripts.js";
 import path from "node:path";
 import { z } from "zod";
@@ -324,6 +325,8 @@ async function requireAvailable(kind: string, account: string | undefined): Prom
 }
 
 export interface LaunchOptions {
+  /** The store selected by the client, resolved by the receiving Hook. */
+  launchProject?: string;
   /** Persist a newly created pane before starting or prompting its harness. */
   onPlaced?: (paneTarget: Json) => Promise<void>;
   canary?: boolean;
@@ -370,7 +373,7 @@ async function launchAdmitted(server: string, data: Json, options: LaunchOptions
   if (!launchId) return startSession(server, data, options);
   const now = Date.now();
   for (const [key, entry] of launchesById) if (now - entry.at > LAUNCH_ID_TTL_MS) launchesById.delete(key);
-  const key = `${server}\u0000${launchId}`;
+  const key = JSON.stringify([server, launchId, data.store]);
   const earlier = launchesById.get(key);
   // Reserve the id before checking the old pane. Two retries after a closed
   // chat must share its replacement, just as they share the initial launch.
@@ -605,6 +608,10 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     });
   }
   const envVariables = keyedEnv ?? { ...variables };
+  if (role === "agent" && projectDirectory) {
+    const place = projectPlace(phrenStoreRoot(), { cwd: projectDirectory, pin: options.launchProject ?? null });
+    if (place.qualified) Object.assign(envVariables, { PHREN_LAUNCH_PROJECT: place.qualified });
+  }
   const env = Object.keys(envVariables).length ? envVariables : undefined;
   // Claude's folder-trust screen defaults to "No, exit" and Codex's holds the
   // agent too. Trust the actual launch directory, including a newly created worktree.

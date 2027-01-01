@@ -5,7 +5,7 @@ import { findPhrenPath } from "@phren/cli/paths";
 import { resolveRuntimeProfile } from "@phren/cli/runtime-profile";
 import { buildIndex, detectProject } from "@phren/cli/shared";
 import { searchKnowledgeRows, rankResults, isInjectableDocType } from "@phren/cli/shared/retrieval";
-import { storeAwareProjectPath } from "@phren/cli/store-routing";
+import { projectPlace, storeAwareProjectPath } from "@phren/cli/store-routing";
 import { readFindings } from "@phren/cli/data/access";
 
 export interface PhrenContext {
@@ -25,7 +25,7 @@ export async function buildPhrenContext(projectOverride?: string): Promise<Phren
       profile = resolveRuntimeProfile(phrenPath) ?? "";
     } catch { /* no profile */ }
 
-    let project: string | null = projectOverride ?? null;
+    let project = projectOverride ? projectPlace(phrenPath, { requested: projectOverride }).project ?? null : null;
     if (!project) {
       try {
         // The CLI's own resolver: reads phren.project.yaml sourcePath entries,
@@ -46,9 +46,8 @@ export function readTruths(phrenPath: string, project: string): string[] {
   try {
     // Store-aware: upsertCanonical writes via storeAwareProjectPath, so team-store
     // truths live under the store root, not necessarily <phrenPath>/<project>/.
-    const truthsPath = storeAwareProjectPath(phrenPath, project, "truths.md")
-      ?? path.join(phrenPath, project, "truths.md");
-    if (!fs.existsSync(truthsPath)) return [];
+    const truthsPath = storeAwareProjectPath(phrenPath, project, "truths.md");
+    if (!truthsPath || !fs.existsSync(truthsPath)) return [];
     const content = fs.readFileSync(truthsPath, "utf-8");
     return content.split("\n").filter((line) => line.startsWith("- "));
   } catch {

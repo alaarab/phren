@@ -85,7 +85,9 @@ test("Conductor keeps an open grant form, a pending confirm and unchanged rows t
   await watch(page, '[data-panel="dispatches"]');
   await nextPoll(page, "/v1/dispatch");
   expect(await churn(page)).toBe(0);
-  await page.locator(".conductor-tab", { hasText: "Grants" }).click();
+  // What it may do stands in Settings; the Conductor page leads there.
+  await page.locator(".conductor-tab", { hasText: "What it may do" }).click();
+  await expect(page.locator(".settings-tab.selected")).toHaveText("Release rights");
   await page.getByRole("button", { name: "Add grant" }).click();
   await page.getByPlaceholder(/Computers \(names/).fill("Devbox, Mac");
   await page.locator(".conductor-card-row").getByRole("button", { name: "Revoke" }).click();
@@ -95,7 +97,8 @@ test("Conductor keeps an open grant form, a pending confirm and unchanged rows t
   await expect(page.getByPlaceholder(/Computers \(names/)).toHaveValue("Devbox, Mac");
   await expect(page.getByPlaceholder(/Computers \(names/)).toBeFocused();
   await expect(page.locator(".conductor-ask")).toHaveText("Revoke?");
-  await page.locator(".conductor-tab", { hasText: "Sets" }).click();
+  await page.locator('.section-pill[data-section="conductor"]').click();
+  await page.locator(".conductor-tab", { hasText: "Works across" }).click();
   await page.getByPlaceholder("Set name").fill("Studio");
   await nextPoll(page, "/v1/sets");
   await expect(page.getByPlaceholder("Set name")).toHaveValue("Studio");
@@ -132,7 +135,10 @@ test("a computer that does not answer holds up neither Conductor nor Review nor 
 });
 
 test("Trains keeps its rows and an open confirmation through identical polls", async ({ page }) => {
-  h = await startHarness("sec-trains", { routes: {
+  h = await startHarness("sec-trains", { overviewFrames: [overview([chatRow("worker", "Fix login", "working")])], routes: {
+    "POST /v1/git/pulls": () => ({ json: { available: true, pulls: [
+      { number: 7, head: "fix", headSha: "a".repeat(40), url: "https://git.example.com/you/phren/pull/7" },
+    ] } }),
     "GET /v1/dispatch": () => ({ json: { dispatches: [receipt("r1", "Fix the login guard", 70, {
       returned: { state: "done", at: iso(70), prs: [{ repo: "you/phren", branch: "fix", url: "https://git.example.com/you/phren/pull/7" }] } })] } }),
     "GET /v1/authority": () => ({ json: { source: "store", projects: [{ project: "phren", go: [], ask: ["merge"] }] } }),
@@ -441,4 +447,16 @@ test("Schedules flags cached rows until a failed refresh recovers", async ({ pag
   await page.locator(".sch [data-refresh]").click();
   await expect(warning).toBeHidden();
   await expect(row).not.toContainText("stale");
+});
+
+test("Conductor's jobs are the open ones and the last day's; Show all brings the rest", async ({ page }) => {
+  const old = (id: string, state: string) => ({ ...receipt(id, `Old ${state}`, 70), sentAt: "2026-01-02T10:00:00.000Z", at: "2026-01-02T10:00:00.000Z", state: "accepted", returned: { state, at: "2026-01-02T11:00:00.000Z" } });
+  h = await startHarness("sec-jobs", { routes: { "GET /v1/dispatch": () => ({ json: { dispatches: [receipt("r1", "Fresh job", 70), old("r2", "done"), old("r3", "needs-you")] } }) } });
+  await open(page, "conductor");
+  const titles = page.locator(".conductor-row-title");
+  await expect(titles).toHaveText(["Fresh job", "Old needs-you"]);
+  await page.getByRole("button", { name: "Show all 3" }).click();
+  await expect(titles).toHaveCount(3);
+  await page.getByRole("button", { name: "Show only open and recent jobs" }).click();
+  await expect(titles).toHaveCount(2);
 });

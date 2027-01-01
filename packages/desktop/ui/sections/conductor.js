@@ -8,21 +8,18 @@ import { HARNESS_LABELS } from "../harness.js";
 import { hookGet, hookPost } from "../api.js";
 import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
+import { shownPlace } from "../shell/place.js";
+import { markPanel, markTab, tabKeys, tabsId } from "../shell/tablist.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { readAhead } from "../shell/read-ahead.js";
 import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
-const MAX_DISPATCHES = 60;
 const HARNESSES = ["codex", "claude", "opencode"].map((source) => [source, HARNESS_LABELS[source]]);
-const TABS = [
-  ["dispatches", "Dispatches"],
-  ["inbox", "Inbox"],
-  ["grants", "Grants"],
-  ["sets", "Sets"],
-  ["authority", "Authority"],
-];
+const TABS = [["dispatches", "Jobs"], ["inbox", "Inbox"], ["sets", "Works across"]];
+// What it may do stands in Settings, Release rights: each as a part of its own.
+const PARTS = [...TABS, ["authority", "Release actions"], ["grants", "The conductor may"]];
 
 /** Add this section's stylesheet once (index.html does not load it). */
 function ensureCss() {
@@ -57,7 +54,16 @@ function scopeTitle(scope) {
 }
 
 
-export function mountConductor(root) {
+// Release rights are one computer's own rules. Settings keeps to the one picked there, or the one the
+// Conductor page was on when it led there, whatever the Conductor page shows later.
+const rights = { computer: null, followers: new Set() };
+export function chooseRights(computer) {
+  rights.computer = computer || null;
+  for (const follow of rights.followers) follow();
+}
+
+/** The Conductor page; with `only`, one of PARTS by itself inside another page, which hears of a change of computer. */
+export function mountConductor(root, { only = null, onComputer } = {}) {
   ensureCss();
   root.innerHTML = `
     <div class="conductor">
@@ -85,7 +91,11 @@ export function mountConductor(root) {
   const cardEl = root.querySelector("[data-card]");
   const tabsEl = root.querySelector("[data-tabs]");
   const errorEl = root.querySelector("[data-error]");
-  const panels = new Map(TABS.map(([id]) => [id, root.querySelector(`[data-panel="${id}"]`)]));
+  root.querySelector(".conductor").classList.toggle("part", Boolean(only));
+  const ids = tabsId();
+  if (!only) tabKeys(tabsEl);
+  const panels = new Map(PARTS.map(([id]) => [id, root.querySelector(`[data-panel="${id}"]`)]));
+  if (!only) for (const [id] of TABS) markPanel(panels.get(id), { ids, id });
 
   let grantFormOpen = false;
   const state = {
@@ -98,12 +108,13 @@ export function mountConductor(root) {
     grants: null,           // [grant]
     sets: null,             // { sets, unlinked, peerError }
     canLink: false,         // the sets' Hook takes POST /v1/sets/link
-    linking: null,          // the member being linked
+    linking: new Map(),     // initiating computer -> member being linked
     linkNotes: new Map(),   // member -> what the last link left undone
     authority: null,        // { source, projects, confirmations }
     error: "",              // what the last action said; the next poll clears it
     loadErrors: new Map(),  // tab id -> why its last read failed, until one succeeds
     visible: false,
+    allJobs: false,         // the older finished jobs are shown too
     harness: "",            // the harness picked for Start
     loadedFor: null,        // the computer the non-dispatch tabs were read from
     loaded: {}, // tab id -> true once its data has arrived
@@ -113,12 +124,19 @@ export function mountConductor(root) {
 
   const onlineComputers = () => (store.merged?.computers ?? []).filter((c) => c.state === "online");
 
-  /** The active computer: the conductor's, the owner's pick, or the first online. */
+  /** The active computer: the conductor's, the owner's pick, or the first online. Rights stay with the computer chosen for them. */
   function activeComputer() {
+    if (only && rights.computer) return rights.computer;
     if (state.conductor) return state.conductor.computer;
     if (state.pick && onlineComputers().some((c) => c.computer === state.pick)) return state.pick;
     return onlineComputers()[0]?.computer ?? null;
   }
+
+  // The tabs but Jobs show one computer's own lists: an action goes to the one its row was drawn for.
+  const shown = shownPlace(() => ({ computer: activeComputer() }));
+  const draw = (panel, nodes) => { const { key } = shown.hold(); return patchChildren(panel, nodes.map((one) => ({ ...one, data: [key, one.data] }))); };
+  /** What an action said; for a computer no longer shown it is dropped. */
+  const fail = (at, text) => { if (at.here()) setError(text); };
 
   function setError(text) {
     state.error = text ?? "";
@@ -145,7 +163,9 @@ export function mountConductor(root) {
       renderActiveTab();
       renderTabs();
       if (load && state.visible && state.tab !== "dispatches") void loadActiveTab();
+      onComputer?.();
     }
+    if (only) return;
     if (state.conductor) renderRunning();
     else renderNone();
     updateSub();
@@ -294,25 +314,23 @@ export function mountConductor(root) {
   // ---- tabs -----------------------------------------------------------
 
   function tabCount(id) {
-    if (id === "dispatches") return dispatchRows().length;
+    if (id === "dispatches") return dispatchRows().filter(isCurrent).length;
     if (id === "inbox") return state.inbox?.items?.length ?? 0;
-    if (id === "grants") return state.grants?.length ?? 0;
     if (id === "sets") return state.sets?.sets?.length ?? 0;
-    if (id === "authority") return state.authority?.projects?.length ?? 0;
     return 0;
   }
 
   function renderTabs() {
-    patchChildren(tabsEl, TABS.map(([id, label]) => {
+    if (only) return;
+    patchChildren(tabsEl, [...TABS.map(([id, label]) => {
       const tab = el("button", `conductor-tab${state.tab === id ? " selected" : ""}`);
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(state.tab === id));
+      markTab(tab, { ids, id, on: state.tab === id });
       tab.append(document.createTextNode(label));
       const count = tabCount(id);
       if (count) tab.append(el("span", "conductor-tab-count", String(count)));
       tab.addEventListener("click", () => { selectTab(id); void loadActiveTab(); });
       return { key: id, node: tab };
-    }));
+    }), { key: "rights", node: button("What it may do", "conductor-tab", () => { chooseRights(activeComputer()); showSection("settings")?.open?.("rights"); }) }]);
   }
 
   function selectTab(id) {
@@ -324,6 +342,8 @@ export function mountConductor(root) {
   }
 
   const renderActiveTab = () => ({ dispatches: renderDispatches, inbox: renderInbox, grants: renderGrants, sets: renderSets, authority: renderAuthority })[state.tab]();
+  /** Nothing is known because the read failed: the error line says so, and no list claims to be empty. */
+  const unread = (tab, rows) => state.loadErrors.has(tab) && !rows?.length;
   const oneNote = (panel, text) => { patchChildren(panel, [{ key: "note", node: el("div", "conductor-empty", text) }]); };
 
   // ---- dispatch rows --------------------------------------------------
@@ -405,18 +425,31 @@ export function mountConductor(root) {
     openConductor(now.computer, now.child);
   }
 
+  /** Still out or waiting for an answer, or back within a day, as on Home; the others stand behind "Show all". */
+  function isCurrent({ receipt }) {
+    return !["done", "failed", "gone", "closed", "idle"].includes(rowState(receipt)) || Date.now() - rowStamp(receipt) < 86_400_000;
+  }
+
   function renderDispatches() {
     const panel = panels.get("dispatches");
-    const rows = dispatchRows().slice(0, MAX_DISPATCHES);
+    const rows = dispatchRows();
     // Empty is only an answer once every online computer has given one.
     const waiting = !store.merged || onlineComputers().some((c) => !state.receipts.has(c.computer));
     if (!rows.length) { oneNote(panel, waiting ? "Loading dispatches\u2026" : "No dispatches yet."); return; }
-    patchChildren(panel, rows.map((entry) => ({ key: entry.receipt.id, node: dispatchRow(entry), data: entry.receipt.target })));
+    const shown = state.allJobs ? rows : rows.filter(isCurrent);
+    const nodes = shown.map((entry) => ({ key: entry.receipt.id, node: dispatchRow(entry), data: entry.receipt.target }));
+    if (!shown.length) nodes.push({ key: "none", node: el("div", "conductor-empty", "No open jobs, and none came back in the last day.") });
+    const label = state.allJobs ? "Show only open and recent jobs" : `Show all ${rows.length}`;
+    if (state.allJobs || shown.length < rows.length) nodes.push({ key: "all", node: button(label, "conductor-btn ghost conductor-all", () => { state.allJobs = !state.allJobs; renderDispatches(); }), data: state.allJobs });
+    patchChildren(panel, nodes);
   }
 
   // ---- inbox ----------------------------------------------------------
 
   function inboxRow(item) {
+    // "local" is the computer this inbox was read from.
+    const at = shown.hold();
+    const host = !item.inboxComputer || item.inboxComputer === "local" ? at.computer : item.inboxComputer;
     const row = el("div", "conductor-row");
     const main = el("div", "conductor-row-main");
     main.append(el("div", "conductor-row-title", item.title));
@@ -435,12 +468,12 @@ export function mountConductor(root) {
     const match = overviewChild(item.target);
     if (match) actions.append(button("Open", "conductor-btn ghost", () => openLive(match)));
     if (item.actionId && item.source?.startsWith("schedule-approval:")) {
-      actions.append(button("Approve", "conductor-btn accent", () => { void approveSchedule(item); }));
+      actions.append(button("Approve", "conductor-btn accent", () => { void approveSchedule(at, host, item); }));
     } else if (item.actionId && item.dispatch) {
-      actions.append(button("Approve", "conductor-btn accent", () => { void answerInbox(item, "approve"); }));
-      actions.append(button("Deny", "conductor-btn danger", () => { void answerInbox(item, "deny"); }));
+      actions.append(button("Approve", "conductor-btn accent", () => { void answerInbox(at, host, item, "approve"); }));
+      actions.append(button("Deny", "conductor-btn danger", () => { void answerInbox(at, host, item, "deny"); }));
     }
-    actions.append(button("Resolve", "conductor-btn ghost", () => { void resolveInbox(item); }));
+    actions.append(button("Resolve", "conductor-btn ghost", () => { void resolveInbox(at, host, item); }));
     row.append(actions);
     return row;
   }
@@ -449,6 +482,7 @@ export function mountConductor(root) {
     const panel = panels.get("inbox");
     if (!state.loaded.inbox) { oneNote(panel, "Loading inbox\u2026"); return; }
     const items = state.inbox?.items ?? [];
+    if (unread("inbox", items)) { draw(panel, []); return; }
     const nodes = [];
     if (!items.length) nodes.push({ key: "empty", node: el("div", "conductor-empty", "The owner inbox is empty.") });
     // The buttons post the item's own ids, so any change in it redraws the row.
@@ -456,12 +490,12 @@ export function mountConductor(root) {
     for (const bad of state.inbox?.unreachable ?? []) {
       nodes.push({ key: `bad:${bad.computer}`, node: el("div", "conductor-note", `${bad.computer}: ${bad.error ?? "unreachable"}`) });
     }
-    patchChildren(panel, nodes);
+    draw(panel, nodes);
   }
 
   // ---- grants ---------------------------------------------------------
 
-  function grantRow(grant, index, computer) {
+  function grantRow(grant, index, at) {
     const row = el("div", "conductor-card-row");
     const main = el("div", "conductor-row-main");
     main.append(el("div", "conductor-row-title", scopeTitle(grant.scope)));
@@ -475,7 +509,7 @@ export function mountConductor(root) {
     const wrap = el("span", "conductor-confirm");
     const revoke = button("Revoke", "conductor-btn danger", () => {
       wrap.replaceChildren(el("span", "conductor-ask", "Revoke?"),
-        button("Revoke", "conductor-btn danger", () => { void revokeGrant(computer, index, grant); }),
+        button("Revoke", "conductor-btn danger", () => { void revokeGrant(at, index, grant); }),
         button("Keep", "conductor-btn ghost", () => wrap.replaceChildren(revoke)));
     });
     wrap.append(revoke);
@@ -484,7 +518,7 @@ export function mountConductor(root) {
     return row;
   }
 
-  function grantForm(computer) {
+  function grantForm(at) {
     const form = el("div", "conductor-form");
     const scopeKind = el("select", "conductor-select");
     for (const [id, label] of [["global", "Everywhere"], ["project", "One project"]]) {
@@ -503,7 +537,7 @@ export function mountConductor(root) {
     const expires = el("input", "conductor-input");
     expires.type = "datetime-local";
     const note = el("span", "conductor-form-note");
-    const save = button("Add grant", "conductor-btn accent", () => { void addGrant(computer, { scopeKind, slug, dispatch, handOff, computers, expires }, save, note); });
+    const save = button("Add grant", "conductor-btn accent", () => { void addGrant(at, { scopeKind, slug, dispatch, handOff, computers, expires }, save, note); });
     const cancel = button("Cancel", "conductor-btn ghost", () => { grantFormOpen = false; renderGrants(); });
     const fields = el("div", "conductor-form-fields");
     fields.append(labelWrap("Scope", scopeKind), slug, labelWrap("Actions", rowOf(dispatch.node, handOff.node)), computers, labelWrap("Expires", expires));
@@ -536,20 +570,22 @@ export function mountConductor(root) {
   function renderGrants() {
     const panel = panels.get("grants");
     if (!state.loaded.grants) { oneNote(panel, "Loading grants\u2026"); return; }
-    const computer = activeComputer();
+    if (unread("grants", state.grants)) { draw(panel, []); return; }
+    const at = shown.hold();
+    const { computer } = at;
     const nodes = [];
     const head = el("div", "conductor-panel-head");
-    head.append(el("span", "conductor-panel-on", computer ? `On ${computer}` : "No computer online"));
+    if (!only) head.append(el("span", "conductor-panel-on", `On ${computer}`));
     head.append(el("span", "conductor-spacer"));
     if (!grantFormOpen) head.append(button("Add grant", "conductor-btn", () => { grantFormOpen = true; renderGrants(); }));
     nodes.push({ key: "head", node: head });
     const grants = state.grants ?? [];
     if (!grants.length) nodes.push({ key: "empty", node: el("div", "conductor-empty", "No standing grants. A conductor in auto mode does not need one.") });
     // Revoke names a grant by its place and content: keep a row (and its open confirm) only while both hold.
-    else nodes.push(...grants.map((grant, index) => ({ key: `grant:${index}`, node: grantRow(grant, index, computer), data: [computer, grant] })));
+    else nodes.push(...grants.map((grant, index) => ({ key: `grant:${index}`, node: grantRow(grant, index, at), data: grant })));
     // The form keeps what is typed in it until it is saved, cancelled or its computer changes.
-    if (grantFormOpen) nodes.push({ key: "form", node: grantForm(computer), data: computer });
-    patchChildren(panel, nodes);
+    if (grantFormOpen) nodes.push({ key: "form", node: grantForm(at) });
+    draw(panel, nodes);
   }
 
   // ---- sets -----------------------------------------------------------
@@ -579,41 +615,43 @@ export function mountConductor(root) {
    * `phren bridge link <name>` over its own ssh login. Asks inline first. */
   function linkButton(name) {
     const wrap = el("span", "conductor-confirm");
-    const host = activeComputer();
-    if (state.linking === name) { wrap.append(el("span", "conductor-ask", "Linking\u2026")); return wrap; }
+    const at = shown.hold(), host = at.computer;
+    if (state.linking.get(host) === name) { wrap.append(el("span", "conductor-ask", "Linking\u2026")); return wrap; }
     const link = button("Link", "conductor-btn", () => {
       wrap.replaceChildren(el("span", "conductor-ask", `Link ${host} and ${name} both ways?`),
-        button("Link", "conductor-btn accent", () => { void linkMember(name); }),
+        button("Link", "conductor-btn accent", () => { void linkMember(at, name); }),
         button("Cancel", "conductor-btn ghost", () => wrap.replaceChildren(link)));
     });
-    link.disabled = !!state.linking;
+    link.disabled = state.linking.has(host);
     link.title = `${host} and ${name} link both ways, so each can list and start agents on the other. This can take a minute.`;
     wrap.append(link);
     return wrap;
   }
 
-  async function linkMember(name) {
-    const computer = activeComputer();
-    if (!computer || state.linking) return;
-    state.linking = name;
+  async function linkMember(at, name) {
+    const { computer } = at;
+    if (!computer || state.linking.has(computer) || !at.here()) return;
+    const note = (text) => { if (at.here()) state.linkNotes.set(name, text); };
+    state.linking.set(computer, name);
     state.linkNotes.delete(name);
     renderSets();
     try {
       const reply = await hookPost(computer, "/v1/sets/link", { name });
       // The phone's wording (SetLinkReply.problem): linked, but a side did not answer.
-      if (!reply.reachable) state.linkNotes.set(name, `${reply.name ?? name} was linked but didn't answer: ${reply.error ?? "no reply"}.`);
-      else if (reply.remote && reply.remote.reachable === false) state.linkNotes.set(name, `${reply.name ?? name} was linked but can't reach back: ${reply.remote.error ?? "no reply"}.`);
+      if (!reply.reachable) note(`${reply.name ?? name} was linked but didn't answer: ${reply.error ?? "no reply"}.`);
+      else if (reply.remote && reply.remote.reachable === false) note(`${reply.name ?? name} was linked but can't reach back: ${reply.remote.error ?? "no reply"}.`);
     } catch (err) {
-      state.linkNotes.set(name, `Could not link: ${err?.body?.error || err?.message || err}`);
+      note(`Could not link: ${err?.body?.error || err?.message || err}`);
     } finally {
-      state.linking = null;
+      state.linking.delete(computer);
     }
-    await loadSets();
+    if (at.here()) await loadSets();
   }
 
   function renderSets() {
     const panel = panels.get("sets");
     if (!state.loaded.sets) { oneNote(panel, "Loading sets\u2026"); return; }
+    if (unread("sets", state.sets?.sets)) { draw(panel, []); return; }
     const snapshot = state.sets ?? { sets: [], unlinked: [] };
     const nodes = [];
     if (snapshot.peerError) nodes.push({ key: "error", node: el("div", "conductor-note", `Peer directory: ${snapshot.peerError}`) });
@@ -632,11 +670,11 @@ export function mountConductor(root) {
         nodes.push({ key: `unlinked:${row.name}`, node: item });
       }
     }
-    const live = patchChildren(panel, nodes);
+    const live = draw(panel, nodes);
     // The head (with a name being typed) and each member change on their own.
     for (const [key, set] of sets) {
       patchChildren(live.get(key), [{ key: "head", node: setHead(set), data: set.name ?? "" },
-        ...(set.computers ?? []).map((computer) => ({ key: computer.name, node: setRow(computer), data: activeComputer() }))]);
+        ...(set.computers ?? []).map((computer) => ({ key: computer.name, node: setRow(computer) }))]);
     }
   }
 
@@ -650,13 +688,14 @@ export function mountConductor(root) {
   }
 
   function setRename(set) {
+    const at = shown.hold();
     const wrap = el("span", "conductor-rename");
     const input = el("input", "conductor-input");
     input.value = set.name ?? "";
     input.placeholder = "Set name";
     input.maxLength = 60;
     const note = el("span", "conductor-form-note");
-    const save = button("Rename", "conductor-btn ghost", () => { void renameSet(input.value, save, note); });
+    const save = button("Rename", "conductor-btn ghost", () => { void renameSet(at, input.value, save, note); });
     wrap.append(input, save, note);
     return wrap;
   }
@@ -666,6 +705,8 @@ export function mountConductor(root) {
   function renderAuthority() {
     const panel = panels.get("authority");
     if (!state.loaded.authority) { oneNote(panel, "Loading release authority\u2026"); return; }
+    if (unread("authority", state.authority?.projects)) { draw(panel, []); return; }
+    const at = shown.hold();
     const policy = state.authority ?? { projects: [], confirmations: [] };
     const nodes = [];
     const push = (key, node, data) => nodes.push({ key, node, data });
@@ -683,7 +724,7 @@ export function mountConductor(root) {
       row.append(main);
       if (project.ask?.length) {
         const actions = el("div", "conductor-row-actions");
-        actions.append(button("Confirm", "conductor-btn", () => { void confirmAuthority(project.project, project.ask); }));
+        actions.append(button("Confirm", "conductor-btn", () => { void confirmAuthority(at, project.project, project.ask); }));
         row.append(actions);
       }
       push(`project:${project.project}`, row, project.ask ?? []);
@@ -701,7 +742,7 @@ export function mountConductor(root) {
         push(`confirmation:${confirmation.project}`, row);
       }
     }
-    patchChildren(panel, nodes);
+    draw(panel, nodes);
   }
 
   // ---- data loaders ---------------------------------------------------
@@ -782,7 +823,9 @@ export function mountConductor(root) {
       take: (body) => ({ source: body.source, projects: list(body.projects), confirmations: list(body.confirmations) }) },
   };
 
+  let connection = 0;
   const readSingle = createReads(async (key) => {
+    const started = connection;
     const at = key.indexOf(":");
     const tab = key.slice(0, at), computer = key.slice(at + 1);
     const def = SINGLE[tab];
@@ -794,8 +837,8 @@ export function mountConductor(root) {
     } catch (err) {
       failure = err;
     }
-    // Another computer was picked while this one answered.
-    if (computer !== activeComputer()) return;
+    // A reply from before a disconnect is stale even if the computer is back.
+    if (started !== connection || computer !== activeComputer() || !isOnline(computer)) return;
     if (tab === "sets") state.canLink = canLink;
     if (failure) {
       if (failure.status === 404 || !state[tab]) state[tab] = def.empty();
@@ -817,7 +860,14 @@ export function mountConductor(root) {
   async function loadTab(tab) {
     if (tab === "dispatches") { await loadDispatches(); return; }
     const computer = activeComputer();
-    if (!computer) { state[tab] = SINGLE[tab].empty(); showTab(tab); return; }
+    if (!computer || !isOnline(computer)) {
+      connection++;
+      // Nobody to ask: that is not an empty list.
+      state[tab] = SINGLE[tab].empty();
+      state.loadErrors.set(tab, `${computer ? `${computer} is not` : "No computer is"} online, so ${SINGLE[tab].what} cannot be read.`);
+      showTab(tab);
+      return;
+    }
     await readSingle([`${tab}:${computer}`]);
   }
 
@@ -841,6 +891,7 @@ export function mountConductor(root) {
   async function poll() {
     setError("");
     conductorCard({ load: false });
+    if (only) { await loadActiveTab(); return; }
     const jobs = [loadDispatches(), loadConductorStatus()];
     if (state.tab !== "dispatches") jobs.push(loadActiveTab());
     await Promise.all(jobs);
@@ -849,18 +900,18 @@ export function mountConductor(root) {
 
   // ---- grant, set, authority, inbox actions ---------------------------
 
-  async function revokeGrant(computer, index, grant) {
+  async function revokeGrant(at, index, grant) {
     try {
-      await hookDelete(computer, "/v1/conductor/grants", { index, expected: grant });
+      await hookDelete(at.computer, "/v1/conductor/grants", { index, expected: grant });
       await loadGrants();
     } catch (err) {
-      setError(err?.status === 409 ? "The grants list changed. Refresh it before revoking." : `Could not revoke: ${err?.message || err}`);
+      fail(at, err?.status === 409 ? "The grants list changed. Refresh it before revoking." : `Could not revoke: ${err?.message || err}`);
       await loadGrants();
     }
   }
 
-  async function addGrant(computer, form, save, note) {
-    if (!computer) return;
+  async function addGrant(at, form, save, note) {
+    if (!at.computer) return;
     const actions = [];
     if (form.dispatch.input.checked) actions.push("dispatch");
     if (form.handOff.input.checked) actions.push("hand_off");
@@ -874,8 +925,8 @@ export function mountConductor(root) {
     if (form.expires.value) grant.until = new Date(form.expires.value).toISOString();
     save.disabled = true;
     try {
-      await hookPost(computer, "/v1/conductor/grants", grant);
-      grantFormOpen = false;
+      await hookPost(at.computer, "/v1/conductor/grants", grant);
+      if (at.here()) grantFormOpen = false;
       await loadGrants();
     } catch (err) {
       note.textContent = err?.status === 409 ? (err?.message || "That grant is already listed.") : `Could not add: ${err?.message || err}`;
@@ -883,8 +934,7 @@ export function mountConductor(root) {
     }
   }
 
-  async function renameSet(name, save, note) {
-    const computer = activeComputer();
+  async function renameSet({ computer }, name, save, note) {
     if (!computer) return;
     const trimmed = name.trim();
     save.disabled = true;
@@ -900,35 +950,27 @@ export function mountConductor(root) {
     }
   }
 
-  async function confirmAuthority(project, actions) {
-    const computer = activeComputer();
-    if (!computer) return;
+  async function confirmAuthority(at, project, actions) {
+    if (!at.computer || !at.here()) return;
     try {
-      await hookPost(computer, "/v1/authority/confirm", { project, actions });
+      await hookPost(at.computer, "/v1/authority/confirm", { project, actions });
       await loadAuthority();
     } catch (err) {
-      setError(`Could not confirm: ${err?.message || err}`);
+      fail(at, `Could not confirm: ${err?.message || err}`);
     }
   }
 
-  function itemHost(item) {
-    if (!item?.inboxComputer || item.inboxComputer === "local") return activeComputer();
-    return item.inboxComputer;
-  }
-
-  async function resolveInbox(item) {
-    const computer = itemHost(item);
+  async function resolveInbox(at, computer, item) {
     if (!computer) return;
     try {
       await hookPost(computer, "/v1/owner-inbox", { action: "resolve", id: item.id });
       await loadInbox();
     } catch (err) {
-      setError(`Could not resolve: ${err?.message || err}`);
+      fail(at, `Could not resolve: ${err?.message || err}`);
     }
   }
 
-  async function approveSchedule(item) {
-    const computer = itemHost(item);
+  async function approveSchedule(at, computer, item) {
     if (!computer) return;
     const [, project, id] = item.source.split(":");
     try {
@@ -936,19 +978,18 @@ export function mountConductor(root) {
       await loadInbox();
     } catch (err) {
       await loadInbox();
-      setError(err?.status === 409 ? (err.message || "That schedule changed.") : `Could not approve: ${err?.message || err}`);
+      fail(at, err?.status === 409 ? (err.message || "That schedule changed.") : `Could not approve: ${err?.message || err}`);
     }
   }
 
-  async function answerInbox(item, decision) {
-    const computer = itemHost(item);
+  async function answerInbox(at, computer, item, decision) {
     if (!computer || !item.dispatch || !item.actionId) return;
     try {
       await hookPost(computer, "/v1/dispatch/approve", { id: item.dispatch, decision, actionId: item.actionId });
       dispatches.invalidate(computer);
       await loadInbox();
     } catch (err) {
-      setError(err?.status === 409 ? "That approval changed or is gone." : `Could not answer: ${err?.message || err}`);
+      fail(at, err?.status === 409 ? "That approval changed or is gone." : `Could not answer: ${err?.message || err}`);
     }
   }
 
@@ -970,7 +1011,9 @@ export function mountConductor(root) {
     else conductorCard();
   });
 
-  selectTab("dispatches");
+  selectTab(only ?? "dispatches");
+  const follow = () => conductorCard();
+  if (only) rights.followers.add(follow);
   const ahead = readAhead(poll);
   // The first poll comes from show(), which the section shell calls right after
   // mounting a visible section (and a hidden one waits for it).
@@ -979,6 +1022,8 @@ export function mountConductor(root) {
     prefetch: ahead.prefetch,
     show() { state.visible = true; onlineKey = names().sort().join("\n"); conductorCard({ load: false }); timer.start(); ahead.show(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
+    /** The computer these lists are read from. */
+    computer: activeComputer,
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); rights.followers.delete(follow); },
   };
 }

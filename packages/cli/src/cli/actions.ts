@@ -53,7 +53,7 @@ export async function handleAddFinding(project: string, learning: string) {
 
   const target = writeTargetOrExit(project, "add_finding");
   try {
-    const result = addFindingCore(target.phrenPath, target.project, learning);
+    const result = addFindingCore(target.phrenPath, target.project, learning, undefined, undefined, { storeResolved: true });
     if (!result.ok) {
       console.error(result.message);
       process.exit(1);

@@ -1,4 +1,9 @@
 .forge { display: flex; flex-direction: column; min-height: 0; height: 100%; padding: var(--space-section); gap: var(--space-md); }
+/* On a project's page it is one part of the Checks tab. */
+.forge.scoped { height: auto; padding: 0; }
+.forge-notice[hidden] { display: none; }
+.forge.scoped .forge-header h2 { margin: 0; font-size: 13.5px; }
+.forge.scoped .forge-log { max-height: 60vh; }
 .forge-header, .forge-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 .forge h1 { font-size: 20px; margin: 0; }
 .forge h2 { font-size: 16px; margin: var(--space-md) 0; }
