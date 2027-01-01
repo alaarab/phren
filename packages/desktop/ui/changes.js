@@ -24,6 +24,7 @@ import { age } from "./time.js";
 import { CHANGES_CSS } from "./changes/styles.js";
 import { basename, button as makeButton, dirname, div as makeDiv, escapeHtml, hostMark, hunkHeader, icon, planPublish, prReason, pushReason, span, tileClass } from "./changes/util.js";
 import { countOf } from "./text.js";
+import { keyText } from "./shell/key-text.js";
 
 // The phone's Changes tabs, minus Working tree (the Files pane owns that here).
 // "Session" is what this agent changed, from the Hook's per-call capture.
@@ -958,7 +959,7 @@ export function openChanges(el, ctx) {
       row.appendChild(ta);
       commitBtn = button("✓ Commit", "chg-btn commit", doCommit);
       commitBtn.disabled = !state.draft.trim() || !!state.busy;
-      commitBtn.title = state.draft.trim() ? "Commit the staged files (⌘Enter)" : "Write a commit message first.";
+      commitBtn.title = state.draft.trim() ? `Commit the staged files (${keyText("cmd+enter")})` : "Write a commit message first.";
       row.appendChild(commitBtn);
       foot.appendChild(row);
     } else if (plan.stageAll > 0) {

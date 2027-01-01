@@ -304,6 +304,10 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   // The right panel has exactly Changes · Files · Search; Extensions moved to Settings.
   await expect(page.locator("#side .bench-bar .segment")).toHaveText(["Result", "Files", "History", "Memory"]);
 
+  // Key names follow the computer: the Mac's symbols there, Ctrl elsewhere.
+  const mac = await page.evaluate(() => /mac/i.test(navigator.userAgent));
+  await expect(page.locator('[data-act="split-down"]')).toHaveAttribute("title", `Split top and bottom (${mac ? "⌘⇧" : "Ctrl+Shift+"}\\)`);
+
   // ⌘K opens the palette; typing a session title and Enter opens it.
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.locator(".palette-input")).toBeFocused();
