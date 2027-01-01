@@ -872,7 +872,8 @@ button.handoff-link:hover { color: var(--accent); }
 
 /* Narrow windows: pane actions fold into the "⋯" menu and the right panel
    opens on demand over the centre (agents.js reads the same 760 px). */
-.layout-more, .layout-panel { display: none; }
+.layout-more { display: none; }
+@media (min-width: 761px) { .layout-panel[aria-expanded="true"] { display: none; } } /* wide: the open panel has its own close button */
 .layout-actions { display: contents; }
 @media (max-width: 760px) {
   .layout-bar { position: relative; gap: 4px; padding: 0 6px; }

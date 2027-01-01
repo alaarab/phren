@@ -1654,6 +1654,27 @@ test("the narrow Changes panel is remembered per chat tab", async ({ page }) => 
   await expect(page.locator(".layout-panel")).toHaveAttribute("aria-expanded", "true");
 });
 
+test("a closed wide Changes panel stays closed for other sessions and after a reload", async ({ page }) => {
+  await openNarrowChat(page, 1280);
+  const side = page.locator("#side");
+  await expect(side).toBeVisible(); // open until the person closes it
+  await side.getByRole("button", { name: "Close the panel" }).click();
+  await expect(side).toBeHidden();
+  await page.locator(".sb-row", { hasText: "Ship release" }).click();
+  await expect(page.locator(".chat-title:visible")).toHaveText("Ship release 0.3.34");
+  await expect(side).toBeHidden();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator(".sb-row", { hasText: "Fix login" }).click();
+  await expect(page.locator(".chat-title:visible")).toHaveText("Fix login");
+  await expect(side).toBeHidden();
+  await page.locator(".layout-panel").click();
+  await expect(side).toBeVisible();
+  await page.locator(".sb-row", { hasText: "Ship release" }).click();
+  await expect(page.locator(".chat-title:visible")).toHaveText("Ship release 0.3.34");
+  await expect(side).toBeVisible(); // and an open one stays open
+});
+
 test("crossing the narrow breakpoint restores the wide layout and closes the narrow overlay and menu", async ({ page }) => {
   await openNarrowChat(page, 390);
   await page.locator(".layout-more").click();
