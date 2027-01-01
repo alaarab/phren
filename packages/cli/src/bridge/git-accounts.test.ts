@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -240,15 +240,18 @@ it("posts form data to a fake GitLab, keeps the device code on the Hook and uses
   }
 });
 
-it("identifies a server only from an anonymous answer, without following a redirect", async () => {
+it("suggests what a server says it is from one anonymous answer, and leaves the choice to the person", async () => {
   const { discoverHost } = await import("./git-discovery.js");
   const fetch = vi.fn(async () => new Response(null, { headers: { "x-gitlab-meta": "{}" } }));
   vi.stubGlobal("fetch", fetch);
-  const domain = "code.example";
-  expect(await discoverHost(domain)).toMatchObject({ kind, ask: false });
-  expect(await discoverHost(domain)).toMatchObject({ kind, ask: false });
+  const domain = "forge.example";
+  expect(await discoverHost(domain)).toEqual({ kind: null, ask: true, suggested: kind });
+  await accountRoute("host", { domain, shown: true });
+  expect(await discoverHost(domain)).toEqual({ kind: null, ask: false, suggested: kind });
+  await accountRoute("host", { domain, kind: "gitboy" });
+  expect(await discoverHost(domain)).toEqual({ kind: "gitboy", ask: false });
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect(fetch).toHaveBeenCalledWith("https://code.example/", expect.objectContaining({ redirect: "manual", credentials: "omit", method: "HEAD" }));
+  expect(fetch).toHaveBeenCalledWith("https://forge.example/", expect.objectContaining({ redirect: "manual", credentials: "omit", method: "HEAD" }));
 });
 
 it.skipIf(process.platform === "win32")("selects the gh user who can read and sends only that identity on merge", async () => {
@@ -463,6 +466,7 @@ it.skipIf(process.platform === "win32")("scopes glab and environment logins to t
   vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
   await writeFile(path.join(dir, "global"), '[phren "gitlab.example"]\n api = https://api.example:8443/api/v4\n');
   await writeFile(path.join(dir, "glab"), '#!/bin/sh\necho private-cli\n', { mode: 0o700 });
+  await writeFile(path.join(dir, "config.yml"), "hosts:\n  gitlab.example: {}\n");
   const rows = await credentials(kind, domain, { origin: "https://api.example:8443" });
   expect(rows.map(row => row.source)).toEqual(["environment", "cli"]);
   expect(await credentials(kind, domain, { origin: "https://api.example:9443" })).toEqual([]);
@@ -521,4 +525,83 @@ it("keeps the removed key hidden across an interrupted sign-in after removal", a
   expect(await read()).toEqual([]);
   await interruptSave(() => replace("private-latest", false));
   expect((await read()).map(row => row.token)).toEqual(["private-latest"]);
+});
+
+it("adds an account at the API address the owner configured, and finds it there", async () => {
+  const { credentials } = await import("./git-host-auth.js");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
+  await writeFile(path.join(dir, "global"), '[phren "gitlab.example"]\n api = https://api.example:8443/git/api/v4\n');
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return Response.json({ username: "sam" }); });
+  expect((await accountRoute("add", { domain, kind, token: "private-one" })).account).toMatchObject({ address: "api.example:8443", state: "connected" });
+  expect((await accountRoute("list", {})).accounts).toMatchObject([{ user: "sam", state: "connected" }]);
+  expect(new Set(asked)).toEqual(new Set(["https://api.example:8443/git/api/v4/user"]));
+  expect(await credentials(kind, domain, { origin: "https://api.example:8443" })).toHaveLength(1);
+});
+
+it("leaves short environment values alone in a host's answer", async () => {
+  vi.stubEnv("SOME_KEY", "1");
+  vi.stubGlobal("fetch", async () => Response.json({ sha: "1f2e3d1" }));
+  expect((await hostJson("https://gitlab.example/api/v4/test", { scheme: "bearer" })).json).toEqual({ sha: "1f2e3d1" });
+});
+
+describe("a browser sign-in after its two hours", () => {
+  let now: number, renewals: string[], answer: () => Response;
+  const user = (init: RequestInit) => new Headers(init.headers).get("authorization")?.replace("Bearer ", "");
+  const signIn = async () => {
+    vi.stubEnv("PHREN_GITLAB_CLIENT_ID", "test-app");
+    now = Date.now(); renewals = [];
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    answer = () => Response.json({ access_token: "private-second", refresh_token: "private-refresh-2", expires_in: 7200 });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("authorize_device")) return Response.json({ device_code: "private-code", user_code: "ABCD", verification_uri: "https://gitlab.com/oauth/device", expires_in: 100 });
+      if (url.endsWith("/user")) return user(init) === (now < first ? "private-first" : "private-second") ? Response.json({ username: "sam" }) : Response.json({}, { status: 401 });
+      const fields = init.body as URLSearchParams;
+      if (fields.get("grant_type") !== "refresh_token") return Response.json({ access_token: "private-first", refresh_token: "private-refresh-1", expires_in: 7200 });
+      expect(fields.get("client_id")).toBe("test-app");
+      renewals.push(fields.get("refresh_token")!);
+      return answer();
+    });
+    const first = now + 7_200_000;
+    const { id } = await accountRoute("device", {});
+    now += 5000;
+    return (await accountRoute("poll", { id })).account as { id: string };
+  };
+  const list = async () => (await accountRoute("list", {})).accounts as { id: string; state: string }[];
+
+  it("renews the token once for everybody who asks, and stays the same account", async () => {
+    const { id } = await signIn();
+    expect(await list()).toMatchObject([{ id, state: "connected" }]);
+    expect(renewals).toEqual([]);
+    now += 7_300_000;
+    const all = await Promise.all([list(), list(), accountRoute("check", { id })]);
+    expect(all.slice(0, 2)).toMatchObject([[{ id, state: "connected" }], [{ id, state: "connected" }]]);
+    expect(all[2]).toMatchObject({ account: { id, state: "connected" } });
+    expect(renewals).toEqual(["private-refresh-1"]);
+    expect(JSON.stringify(all)).not.toContain("private-");
+    const file = await readFile(gitHostsFile() + ".accounts", "utf8");
+    expect(file).toContain("private-refresh-2");
+    expect(file).not.toContain("private-refresh-1");
+  });
+
+  it("keeps a renewed token that could not be saved, and saves it with the next call", async () => {
+    const protocol = await import("./protocol.js");
+    await signIn();
+    now += 7_300_000;
+    vi.spyOn(protocol, "atomic").mockRejectedValueOnce(new Error("disk full"));
+    expect(await list()).toMatchObject([{ state: "connected" }]);
+    expect(await readFile(gitHostsFile() + ".accounts", "utf8")).toContain("private-refresh-1");
+    expect(await list()).toMatchObject([{ state: "connected" }]);
+    expect(await readFile(gitHostsFile() + ".accounts", "utf8")).toContain("private-refresh-2");
+    expect(renewals).toEqual(["private-refresh-1"]);
+  });
+
+  it("asks to sign in again when GitLab refuses, and says unreachable when it does not answer", async () => {
+    await signIn();
+    now += 7_300_000;
+    answer = () => new Response(null, { status: 503 });
+    expect(await list()).toMatchObject([{ state: "unreachable" }]);
+    answer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    expect(await list()).toMatchObject([{ state: "sign-in-again" }]);
+  });
 });

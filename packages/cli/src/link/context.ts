@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
 import { loadYamlDocument } from "../phren-core.js";
 import { isValidProjectName } from "../utils.js";
-import { atomicWriteText, homeDir, homePath } from "../shared.js";
+import { atomicWriteText, homeDir, homePath, runtimeFile } from "../shared.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
+import { registeredStoreIdentity } from "../store-registry.js";
 import { log } from "../init/shared.js";
 
 function contextFilePath(): string {
@@ -141,10 +143,32 @@ export function writeContextClean(machine: string, profile: string, mcpStatus: s
 
 // ── Memory management ───────────────────────────────────────────────────────
 
-export function readBackNativeMemory(phrenPath: string, projects: string[]) {
+const notesHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+function memoryOwner(store: string) {
+  // A new checkout can replace another store at the same path.
+  const id = registeredStoreIdentity(store);
+  const info = fs.statSync(store);
+  const identity = id ?? `${info.ino}:${info.birthtimeMs}`;
+  return `<!-- phren:store:${notesHash(fs.realpathSync(store) + ":" + identity)} -->`;
+}
+
+function ownsMemory(owner: string, file: string, content: string) {
+  if (content.startsWith(owner + "\n")) return true;
+  console.warn(`Skipping ${file}: cannot verify that this store owns the memory file.`);
+  return false;
+}
+
+function writeMemory(file: string, text: string) {
+  const target = fs.lstatSync(file, { throwIfNoEntry: false }) ? fs.realpathSync(file) : file;
+  atomicWriteText(target, text, { mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
+}
+
+export function readBackNativeMemory(phrenPath: string, projects: string[], refresh = true) {
   const projectKey = claudeProjectKey();
   const memoryDir = homePath(".claude", "projects", projectKey, "memory");
   if (!fs.existsSync(memoryDir)) return;
+  const owner = memoryOwner(phrenPath);
 
   for (const project of projects) {
     if (project === "global") continue;
@@ -156,21 +180,55 @@ export function readBackNativeMemory(phrenPath: string, projects: string[]) {
     if (!fs.existsSync(nativeFile)) continue;
 
     const content = fs.readFileSync(nativeFile, "utf8");
-    const notesMatch = content.match(/^## Notes\n([\s\S]*)$/m);
+    if (!ownsMemory(owner, nativeFile, content)) continue;
+    const offset = Math.max(0, content.indexOf("<!-- phren:summary:end -->"));
+    const notesMatch = /^## Notes\n(?:<!-- Session findings, patterns, decisions -->\n?)?/m.exec(content.slice(offset));
     if (!notesMatch) continue;
-
-    const notes = notesMatch[1]
-      .replace(/<!-- Session findings, patterns, decisions -->\n?/, "")
-      .trim();
-    if (!notes) continue;
-
+    const start = offset + notesMatch.index + notesMatch[0].length;
+    const notes = content.slice(start).trim();
     const targetFile = path.join(phrenPath, project, "native-notes.md");
     const existing = fs.existsSync(targetFile) ? fs.readFileSync(targetFile, "utf8").trim() : "";
-    if (existing === notes) continue;
+    // Without self-heal we cannot publish a merge back to Claude. Keep one-way readback.
+    if (!refresh) {
+      if (notes && notes !== existing) {
+        fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+        writeMemory(targetFile, notes + "\n");
+        log(`  synced native memory notes for ${project}`);
+      }
+      continue;
+    }
+    if (!notes && !existing) continue;
 
-    fs.mkdirSync(path.join(phrenPath, project), { recursive: true });
-    fs.writeFileSync(targetFile, notes + "\n");
-    log(`  synced native memory notes for ${project}`);
+    const baseline = runtimeFile(phrenPath, `native-notes-${notesHash(nativeFile)}`);
+    const last = fs.existsSync(baseline) ? fs.readFileSync(baseline, "utf8") : "";
+    let merged = notes;
+    if (existing !== notes) {
+      if (!notes || last === notesHash(notes)) {
+        if (!existing) continue;
+        merged = existing;
+      } else {
+        // Merge only appends to the same verified block of complete lines.
+        if (existing && last !== notesHash(existing)) {
+          let shared = 0;
+          for (let i = 0; i < Math.min(existing.length, notes.length) && existing[i] === notes[i]; i++) {
+            if (notes[i] === "\n") shared = i;
+          }
+          if (!shared || notesHash(notes.slice(0, shared)) !== last) {
+            console.warn(`Skipping ${targetFile}: notes differ from ${nativeFile}. Reconcile both files before linking again.`);
+            continue;
+          }
+          merged = existing + notes.slice(shared);
+        }
+        if (merged !== existing) {
+          writeMemory(targetFile, merged + "\n");
+          log(`  synced native memory notes for ${project}`);
+        }
+      }
+      if (merged !== notes) {
+        writeMemory(nativeFile, content.slice(0, start) + merged + "\n");
+      }
+    }
+    if (last !== notesHash(merged)) atomicWriteText(baseline, notesHash(merged));
   }
 }
 
@@ -190,6 +248,8 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
   const projectsStart = "<!-- phren:projects:start -->";
   const projectsEnd = "<!-- phren:projects:end -->";
 
+  const owner = memoryOwner(phrenPath);
+  let conflict = false;
   let managed = "<!-- phren:projects:start -->\n<!-- Auto-generated by phren link. Do not edit below this line. -->\n\n## Active Projects\n\n| Project | What | Memory |\n|---------|------|--------|\n";
   for (const project of projects) {
     if (project === "global") continue;
@@ -215,12 +275,6 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
   } else if (start !== -1 && end > start) {
     updated = existing.slice(0, start) + managed + existing.slice(end + projectsEnd.length);
   }
-  // Incomplete or reversed markers cannot establish ownership: leave them alone.
-  if (updated !== existing) {
-    fs.writeFileSync(memoryFile, updated);
-    log(`  rebuilt ${memoryFile} (pointer format)`);
-  }
-
   const SUMMARY_START = "<!-- phren:summary:start -->";
   const SUMMARY_END = "<!-- phren:summary:end -->";
 
@@ -235,12 +289,18 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
       // Create fresh file with managed summary section and user-editable notes block
       fs.writeFileSync(
         projectMemory,
-        `# ${displayName(project)}\n\n${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}\n\n## Notes\n<!-- Session findings, patterns, decisions -->\n`
+        `${owner}\n# ${displayName(project)}\n\n${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}\n\n## Notes\n<!-- Session findings, patterns, decisions -->\n`,
+        { flag: "wx" }
       );
       log(`  created ${projectMemory}`);
     } else {
       // Refresh only the managed summary section; preserve user-editable content outside it
       const existing = fs.readFileSync(projectMemory, "utf8");
+      if (!ownsMemory(owner, projectMemory, existing)) {
+        // Leave the root pointer table alone too: it would point into another store.
+        conflict = true;
+        continue;
+      }
       const startIdx = existing.indexOf(SUMMARY_START);
       const endIdx = existing.indexOf(SUMMARY_END);
       if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
@@ -248,7 +308,7 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
         const after = existing.slice(endIdx + SUMMARY_END.length);
         const updated = `${before}${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}${after}`;
         if (updated !== existing) {
-          fs.writeFileSync(projectMemory, updated);
+          writeMemory(projectMemory, updated);
           log(`  refreshed ${projectMemory} (summary section updated)`);
         }
       } else if (startIdx === -1) {
@@ -259,9 +319,15 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
           existing.slice(0, insertAt) +
           `\n\n${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}` +
           existing.slice(insertAt);
-        fs.writeFileSync(projectMemory, updated);
+        writeMemory(projectMemory, updated);
         log(`  refreshed ${projectMemory} (added managed summary section)`);
       }
     }
+  }
+
+  // Incomplete or reversed markers cannot establish ownership: leave them alone.
+  if (!conflict && updated !== existing) {
+    writeMemory(memoryFile, updated);
+    log(`  rebuilt ${memoryFile} (pointer format)`);
   }
 }

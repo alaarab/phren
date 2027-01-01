@@ -254,7 +254,11 @@ describe("agent-loop", () => {
 
     const result = await runAgent("long task", makeConfig({ provider }));
 
-    expect(result.finalText).toBe("...completed.");
+    expect(result.finalText).toBe("partial......completed.");
+    expect(result.messages.filter(m => m.role === "assistant").map(m => m.content)).toEqual([
+      [{ type: "text", text: "partial..." }],
+      [{ type: "text", text: "...completed." }],
+    ]);
     expect(result.turns).toBe(2);
     // Second call should include the continuation prompt as a user message
     const lastUserMsg = messagesReceived[1]?.findLast(m => m.role === "user");
@@ -551,4 +555,13 @@ describe("plan approval gates", () => {
     expect(result.turns).toBe(1);
     expect(result.messages.some((message) => message.content === "Plan approved. Proceed with execution.")).toBe(false);
   });
+});
+
+it("reports the turn cap to the caller", async () => {
+  const { runAgent } = await import("../agent-loop.js");
+  const result = await runAgent("task", {
+    provider: { name: "mock", async chat() { return { content: [], stop_reason: "max_tokens" }; } },
+    systemPrompt: "", registry: new ToolRegistry(), maxTurns: 1, verbose: false,
+  });
+  expect(result).toMatchObject({ stopReason: "max_turns" });
 });

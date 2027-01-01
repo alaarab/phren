@@ -192,7 +192,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       state.pulls.set(key, {
         available: body?.available === true,
         pulls: Array.isArray(body?.pulls) ? body.pulls : [],
-        current: body?.current ?? null, source: releaseSource(project ? { ...at, project } : at, body), known: !!project, error: "",
+        host: body?.host, current: body?.current ?? null, source: releaseSource(project ? { ...at, project } : at, body), known: !!project, error: "",
       });
     } catch (err) {
       const last = state.pulls.get(key);
@@ -297,7 +297,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     return { source, known, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
   }
 
-  function addPulls(group, { pulls, current }, heads) {
+  function addPulls(group, { pulls, current, host }, heads) {
+    group.host = host;
     for (const pull of pulls ?? []) {
       if (pull?.number == null || !belongsTo(group.source, pull)) continue;
       const pr = mergePr(group, `#${pull.number}`, pull, heads);
@@ -410,7 +411,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   function renderRepos() {
     if (!repos.length) {
       const text = !onlineComputers().length ? "No computer online."
-        : state.error || (state.settled ? "No open pull requests waiting." : "Loading\u2026");
+        : state.error || (state.settled ? `No open ${words(state.scope?.forge?.data?.host).request.plural} waiting.` : "Loading\u2026");
       patchChildren(reposEl, [{ key: "empty", node: el("div", "trains-empty", text) }]);
       return;
     }
@@ -421,7 +422,7 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   function prRow(group, pr) {
     const forge = state.scope?.forge;
-    const request = words(forge?.gitAccounts ? forge.data.host : null).request;
+    const request = words(forge?.data?.host ?? group.host).request;
     const wrap = el("div", "trains-pr");
     const main = el("div", "trains-pr-main");
     const body = el("div", "trains-pr-main-body");
@@ -439,7 +440,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     if (pr.draft) meta.append(el("span", "trains-chip", "draft"));
     if (pr.checks) {
       const chip = checksChip(pr.checks);
-      if (forge?.gitAccounts && !pr.checks.counts) {
+      if (forge?.data?.host?.kind && !pr.checks.counts) {
         chip.textContent = cap(pr.checks.state);
         main.append(chip);
       } else meta.append(chip);
@@ -502,11 +503,11 @@ export function mountTrains(container, { scoped = false } = {}) {
     if (scoped) { renderScoped(group, head, prs); return; }
     const section = el("section");
     const label = el("h3", "trains-section-label");
-    label.append(document.createTextNode("Pull requests"), el("span", "trains-section-count", String(group.prs.size)));
+    label.append(document.createTextNode(cap(words(group.host).request.plural)), el("span", "trains-section-count", String(group.prs.size)));
     const live = patchChildren(detailEl, [{ key: `head:${group.key}`, node: head }, { key: `prs:${group.key}`, node: section }]);
     const body = patchChildren(live.get(`prs:${group.key}`), [{ key: "label", node: label }, prs.length
       ? { key: "list", node: el("div", "trains-prs") }
-      : { key: "none", node: el("div", "trains-note", "No open pull requests for this repository.") }]);
+      : { key: "none", node: el("div", "trains-note", `No open ${words(group.host).request.plural} for this repository.`) }]);
     // A row carries its own confirmation, so it is redrawn when that changes and left alone otherwise.
     if (prs.length) patchChildren(body.get("list"), prs.map((pr) => shown.hold().row(pr.target, prRow(group, pr), rowData(pr))));
   }
@@ -567,7 +568,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   function askConfirm(group, pr, action) {
     state.confirm = {
       id: ++confirmationId, groupKey: group.key, prKey: pr.target, action, source: pr.from, headSha: pr.headSha,
-      what: `${repoBasename(pr.from.path)} #${pr.number} ${pr.title || pr.branch}`.trim(),
+      what: `${repoBasename(pr.from.path)} ${words(state.scope?.forge?.data?.host ?? group.host).request.ref}${pr.number} ${pr.title || pr.branch}`.trim(),
       status: "idle", note: "",
     };
     renderDetail();

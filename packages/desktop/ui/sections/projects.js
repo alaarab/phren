@@ -1,7 +1,5 @@
-import { knownHosts } from "../git-inventory.js";
-import { hostMark } from "../changes/util.js";
-import { signIn, needsLogin } from "../git-signin.js";
 import { connectProjectHost } from "../project-host-token.js";
+import { needsLogin, signIn } from "../git-signin.js";
 import { words } from "../git-words.js";
 import { capitalize } from "../git-review.js";
 import { repositories } from "../shell/resources.js";
@@ -238,7 +236,7 @@ export function mountProjects(root) {
     if (login.firstChild && login.dataset.key === key) return true;
     login.dataset.key = key;
     const here = () => state.visible && at.here() && login.dataset.key === key && store.can(at.computer, "gitAccounts");
-    login.replaceChildren(signIn({ computer: at.computer, project: at.project, repository: data.repository, here,
+    login.replaceChildren(signIn({ computer: at.computer, suggested: data.suggested, project: at.project, repository: data.repository, here,
       host: { ...host, saveToken: value => connectProjectHost(at.computer, at.project, host, data.directory, value) },
       cancel() { project.forge.dismissed = true; render(); },
       done() {
@@ -271,14 +269,12 @@ export function mountProjects(root) {
     }
     if (!open) return;
 
-    const forge = copyAt(state.detail)?.forge;
-    const pulls = forge?.data?.pulls?.length;
+    const data = copyAt(state.detail)?.forge?.data;
+    const pulls = data?.pulls?.length;
+    const info = words(data?.host);
     patchChildren(tabRow, TABS.map(([id, label]) => {
-      if (forge?.gitAccounts && forge.data.host?.kind) {
-        const info = words(forge.data.host);
-        if (id === "pulls") label = capitalize(info.request.plural);
-        if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
-      } else if (id === "pulls" && forge?.gitAccounts && forge.data?.reason === "unknown-host") label = "Requests";
+      if (id === "pulls") label = data?.reason === "unknown-host" ? "Requests" : capitalize(info.request.plural);
+      if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
       const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
       button.dataset.tab = id;
@@ -347,12 +343,6 @@ export function mountProjects(root) {
       const launch = el("button", "pj-btn accent", "New agent");
       launch.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, title: `New agent in ${at.project}` })));
       const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
-      const git = here?.forge;
-      if (git?.gitAccounts && git.data.host?.kind && knownHosts().size > 1) {
-        const icon = hostMark(git.data.host.kind, 16);
-        icon.title = git.data.host.domain;
-        title.append(" ", icon);
-      }
       const start = [back, title, ...(storeName ? [storeName] : []), line, spacer, ...(host.childElementCount ? [host] : [])];
       const folder = here?.directory;
       const shellBtn = el("button", "pj-btn", "Shell");

@@ -263,3 +263,12 @@ describe("what changed", () => {
     expect(changed.find(item => item.name === "Point")).toBeUndefined();
   });
 });
+
+it("matches Git-quoted UTF-8 paths to the indexed filename", async () => {
+  const { addedLinesByFile } = await import("./query.js");
+  const file = "café日本.ts";
+  fs.writeFileSync(path.join(repo, file), "export function greet() {}\n");
+  git("add", file);
+  const patch = execFileSync("git", ["-c", "core.quotePath=true", "diff", "--cached"], { cwd: repo, encoding: "utf8", timeout: 10_000 });
+  expect(addedLinesByFile(patch).get(file)).toEqual([1]);
+});

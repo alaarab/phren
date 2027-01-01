@@ -22,6 +22,12 @@ function checkedUrl(raw: string) {
   return url;
 }
 
+/** For a question whose refusal is an answer: a 403 or 404 is "nothing there", any other failure stays one. */
+export function notThere(error: unknown): { json: unknown } {
+  if (error instanceof HostApiError && (error.status === 403 || error.status === 404)) return { json: null };
+  throw error;
+}
+
 /** The API root for a domain: `git config --global phren.<domain>.api` when
  * set (a self-hosted server on another port or path), else the host's
  * default. Only the user's global config counts: a repository's own config is
@@ -47,7 +53,8 @@ export async function tokenDestination(root: string, host: { kind: string | null
 }
 
 export function hostRedactor(token?: string) {
-  const keys = Object.entries(process.env).filter(([key]) => /(?:_TOKEN|_PASSWORD|_SECRET|_KEY)$/i.test(key)).map(([, value]) => value);
+  // A short value is no key, and would be found inside commit ids and words.
+  const keys = Object.entries(process.env).filter(([key, value]) => /(?:_TOKEN|_PASSWORD|_SECRET|_KEY)$/i.test(key) && (value?.length ?? 0) >= 8).map(([, value]) => value);
   const secrets = [...new Set([token, ...keys].filter((value): value is string => !!value))].sort((a, b) => b.length - a.length);
   return (text: string) => {
     for (const secret of secrets) text = text.replaceAll(secret, "[redacted]");

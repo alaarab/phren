@@ -1,15 +1,13 @@
-import { computers, knownHosts, readAccounts } from "../../git-inventory.js";
 import { webUrl } from "../forge/presentation.js";
 import { hookGet } from "../../api.js";
 import { hostMark } from "../../changes/util.js";
 import { el } from "../../dom.js";
-import { control } from "../../git-signin.js";
 import { words } from "../../git-words.js";
 import { store } from "../../shell/store.js";
 import { age, rowCache, rowShell, setText } from "./rows.js";
 
 // One selection for all three lists. Domains distinguish two servers
-// running the same software. An older computer doesn't opt into this UI.
+// running the same software.
 export function homeHosts(block, repaint) {
   let selected = "";
   let hosts = new Map();
@@ -28,34 +26,38 @@ export function homeHosts(block, repaint) {
     icon.setAttribute("aria-label", host.domain);
     node.prepend(icon);
   };
-  function update(reads) {
-    const next = knownHosts();
-    for (const { computer, data } of reads) {
-      if (store.can(computer, "gitAccounts") && data.host?.kind) next.set(data.host.domain, data.host);
-    }
-    for (const { domain } of issues) {
-      if (!next.has(domain)) next.set(domain, { domain, kind: domain === "github.com" ? "github" : domain === "gitlab.com" ? "gitlab" : null });
+  function update(reads, checks, loading) {
+    const next = new Map();
+    for (const host of [...reads.map(row => row.data.host), ...checks.map(row => row.host)]) {
+      if (host?.domain && host.kind) next.set(host.domain, host);
     }
     hosts = next;
-    block("pulls").closest?.(".home")?.classList.toggle("git-home", computers().length > 0);
+    const online = [...new Set(reads.filter(row => row.data.host?.kind && store.can(row.computer, "issues")).map(row => row.computer))];
+    // Never start an issue scan for a GitHub-only workspace.
     const key = JSON.stringify([...hosts].map(([domain, host]) => [domain, host.kind]));
+    const scope = JSON.stringify(reads.map(({computer, project, directory, data}) => [computer, project, directory, data.host?.webUrl]));
+    if (!loading) void load(hosts.size > 1 || [...hosts.values()].some(h => h.kind !== "github") ? online : [], scope);
     if (key === signature) return;
     signature = key;
     if (hosts.size < 2 || !hosts.has(selected)) selected = "";
-    const header = block("pulls").querySelector(".section-label");
+    const header = block("filter");
     header.querySelector(".host-filter")?.remove();
     if (hosts.size < 2) return;
     const menu = el("details", "host-filter");
     const summary = el("summary", "", "All");
     const options = el("div", "git-options");
     function option(label, domain = "", kind) {
-      const button = control(label, () => {
+      const button = el("button", "", label);
+      if (kind) button.prepend(hostMark(kind, 17));
+      if (selected === domain) summary.textContent = label;
+      button.onclick = () => {
+        summary.textContent = label;
         selected = domain;
         for (const item of options.children) item.setAttribute("aria-pressed", String(item === button));
         menu.open = false;
         summary.focus();
         repaint();
-      }, kind);
+      };
       button.setAttribute("aria-pressed", String(selected === domain));
       options.append(button);
     }
@@ -71,10 +73,10 @@ export function homeHosts(block, repaint) {
   }
   function renderIssues() {
     const scope = block("issues");
-    const rows = issues.filter(include);
-    scope.hidden = !rows.length;
+    const rows = issues.filter(issue => hosts.has(issue.domain) && include(issue));
+    if (scope.hidden !== !rows.length) scope.hidden = !rows.length;
     setText(scope.querySelector(".count"), String(rows.length));
-    cache.place(scope.querySelector(".home-list"), rows.map(issue => cache.get(issue.url, JSON.stringify([issue, signature]), () => {
+    cache.place(scope.querySelector(".home-list"), rows.map(issue => cache.get(issue.url, JSON.stringify([issue, signature, age(issue.updatedAt)]), () => {
       const { button, title } = rowShell({});
       mark(button, hosts.get(issue.domain));
       title.textContent = "#" + issue.number + " " + issue.title;
@@ -85,31 +87,33 @@ export function homeHosts(block, repaint) {
       return button;
     })));
   }
-  async function load(names, force = false) {
-    const online = computers().filter(name => names.includes(name));
-    const key = JSON.stringify(online);
-    if (!force && last === key && Date.now() < expires) return;
+  async function load(online, scope) {
+    const key = JSON.stringify([online, scope]);
+    if (last === key && Date.now() < expires) return;
+    if (last !== key) issues = [];
     last = key;
     expires = Date.now() + 300000;
     const mine = ++generation;
-    const inventory = Promise.all(online.map(name => readAccounts(name, force))).then(() => {
-      if (mine === generation) repaint();
-    });
-    const results = await Promise.all(online.filter(name => store.can(name, "issues")).map(async computer => {
+    if (!online.length) return;
+    let failed = false;
+    const results = await Promise.all(online.map(async computer => {
       const data = await hookGet(computer, "/v1/issues", { state: "open", limit: 20 }).catch(() => null);
-      return (data?.issues ?? []).flatMap(issue => {
-        if (!webUrl(issue.url)) return [];
+      // A computer that did not answer keeps its rows and is asked again soon.
+      if (!data) { failed = true; return issues.filter(issue => issue.computer === computer); }
+      return (Array.isArray(data?.issues) ? data.issues : []).flatMap(issue => {
+        if (typeof issue?.repo !== "string" || !webUrl(issue.url)) return [];
         const url = new URL(issue.url);
         return [{ ...issue, computer, domain: url.host }];
       });
     }));
-    await inventory;
     if (mine !== generation) return;
+    if (failed) expires = Math.min(expires, Date.now() + 30000);
     issues = [...new Map(results.flat().map(issue => [issue.url, issue])).values()].sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     repaint();
   }
   return {
-    update, include, mark, load, renderIssues,
+    update, include, mark, renderIssues,
+    invalidate() { expires = 0; },
     get mixed() { return hosts.size > 1; },
     get single() { return hosts.size === 1 ? hosts.values().next().value : null; },
   };

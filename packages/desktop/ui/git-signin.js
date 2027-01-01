@@ -1,10 +1,15 @@
 import { hookPost } from "./api.js";
 import { el } from "./dom.js";
+import { store } from "./shell/store.js";
 import { words } from "./git-words.js";
 import { tokenPage } from "./git-review.js";
 import { hostMark } from "./changes/util.js";
 
 export const accounts = (computer, action, body = {}) => hookPost(computer, "/v1/git/accounts/" + action, body);
+
+/** The computers that can hold accounts now. */
+export const computers = () => (store.merged?.computers ?? [])
+  .filter(c => c.state === "online" && store.can(c.computer, "gitAccounts")).map(c => c.computer);
 
 // A login from the computer's environment may have no local username.
 export async function verifiedLogin(computer, id) {
@@ -33,7 +38,8 @@ export function needsLogin(data, computer) {
 
 // Keep one form across redraws of the same checkout. A detached form may
 // finish a write but cannot advance a different page or keep polling.
-export function signIn({ computer, host, project, repository, done, cancel, here, device, user }) {
+/** `suggested` is what an unknown server says it is. It is shown as that, and only a press decides. */
+export function signIn({ computer, host, suggested, project, repository, done, cancel, here, device, user }) {
   const { domain, kind } = host;
   const info = words(host);
   const where = computer === "This computer" ? "this computer" : computer;
@@ -81,9 +87,10 @@ export function signIn({ computer, host, project, repository, done, cancel, here
       });
       seen.observe(card);
     }
-    for (const k of ["github", "gitlab", "gitboy"]) {
-      body.append(control(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, () => choose(k), k));
-    }
+    const nameOf = k => k === "github" ? "GitHub Enterprise" : words({ kind: k }).name;
+    const kinds = ["github", "gitlab", "gitboy"];
+    if (kinds.includes(suggested)) card.insertBefore(el("div", "git-caption", `The server itself says it is ${nameOf(suggested)}.`), body);
+    for (const k of kinds) body.append(control(nameOf(k), () => choose(k), k));
     card.append(control("Not now", () => choose("later")));
     return card;
   }

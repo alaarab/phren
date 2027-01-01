@@ -658,7 +658,7 @@ export async function runLink(phrenPath: string, opts: LinkOptions = {}) {
   }
 
   // Step 8: Memory (read back native changes, then rebuild)
-  readBackNativeMemory(phrenPath, projects);
+  readBackNativeMemory(phrenPath, projects, caps.selfHeal);
   if (caps.selfHeal) rebuildMemory(phrenPath, projects);
 
   log(`\nDone. Profile '${profile}' is active.`);

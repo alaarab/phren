@@ -73,10 +73,16 @@ export function priorityName(priority: number): PriorityName {
 }
 
 const CHILD_LIMIT_MS = 10 * 60_000;
-let self: ProcessIdentity | undefined;
+let self: ProcessIdentity | undefined, selfAsked = 0;
+/** This process's own identity never changes, so it is read once. An answer
+ * that did not come is asked again a minute later, not kept for good. */
 function identity(pid: number) {
   if (pid !== process.pid) return processIdentity(pid);
-  return self ??= processIdentity(pid);
+  if (!self || ((!self.boot || !self.start) && performance.now() - selfAsked >= 60_000)) {
+    self = processIdentity(pid, 10_000);
+    selfAsked = performance.now();
+  }
+  return self;
 }
 type QueueTicket = Ticket & ProcessIdentity & { pgid?: number; groupStart?: string; endedAt?: number; groupOnly?: boolean; lease?: { token: string; until: number; budget: Budget; pool: string } };
 

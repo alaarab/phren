@@ -1,9 +1,8 @@
-import { accounts, control, signIn } from "../../git-signin.js";
+import { accounts, computers, control, signIn } from "../../git-signin.js";
 import { words } from "../../git-words.js";
 import { hostMark } from "../../changes/util.js";
 import { store } from "../../shell/store.js";
 import { el, heading, input } from "./ui.js";
-import { computers, rememberAccounts } from "../../git-inventory.js";
 
 const labels = { connected: "Connected", "sign-in-again": "Sign in again", unreachable: "Cannot be reached" };
 
@@ -34,7 +33,6 @@ export function buildAccounts(page) {
     const mixed = new Set(results.flatMap(item => item.accounts.map(row => row.address))).size > 1;
     list.replaceChildren();
     for (const place of results) {
-      if (!place.failed) rememberAccounts(place.computer, place);
       if (place.failed) list.append(control(place.computer + " · Cannot be reached · Retry", refresh));
       for (const account of place.accounts) {
         const row = control("", () => {

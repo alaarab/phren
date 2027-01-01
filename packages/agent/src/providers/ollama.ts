@@ -112,7 +112,7 @@ export class OllamaProvider implements LlmProvider {
       }
     }
 
-    const stop_reason = toolCalls && toolCalls.length > 0 ? "tool_use" : "end_turn";
+    const stop_reason = data.done_reason === "length" ? "max_tokens" : toolCalls && toolCalls.length > 0 ? "tool_use" : "end_turn";
     return { content, stop_reason };
   }
 
@@ -180,7 +180,10 @@ export class OllamaProvider implements LlmProvider {
           }
         }
 
-        if (chunk.done === true) finished = true;
+        if (chunk.done === true) {
+          finished = true;
+          if (chunk.done_reason === "length") stopReason = "max_tokens";
+        }
       }
     }
 

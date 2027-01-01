@@ -4,7 +4,7 @@
 // Conductor's. What belongs to a computer is on the Computers page.
 // The theme picker is filled by app.js into #appearance-themes; notifications
 // and the dock badge are read back through notifyEnabled()/badgeEnabled().
-import { computers } from "../git-inventory.js";
+import { computers } from "../git-signin.js";
 import { buildAccounts } from "./settings/accounts.js";
 import { store } from "../shell/store.js";
 import { openExtensions } from "../extensions.js";

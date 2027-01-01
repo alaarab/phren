@@ -522,7 +522,8 @@ it.each(["normal", "killed", "inherited pipes"])("keeps the computer slot throug
     }, 25);
     fs.writeFileSync(${JSON.stringify(ready)}, "");
   `;
-  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ${mode === "inherited pipes"} ? "inherit" : "ignore" });
+  // Node on Windows ends its children with itself unless they are detached.
+  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: ${process.platform === "win32"}, stdio: ${mode === "inherited pipes"} ? "inherit" : "ignore" });
     if (${mode !== "killed"}) descendant.unref();`;
   const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { runHeavy } from ${JSON.stringify(command)};

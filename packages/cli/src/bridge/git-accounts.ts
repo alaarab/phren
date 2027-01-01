@@ -1,15 +1,24 @@
 import { z } from "zod";
 import { address, chooseHost, markQuestionShown } from "./git-discovery.js";
 import { pollDevice, startDevice } from "./git-device.js";
-import { allCredentials, type Credential, materialize, removeSaved, setConnected, writeHostToken } from "./git-host-auth.js";
-import { HostApiError, hostJson } from "./git-host-http.js";
+import { allCredentials, type Credential, type Grant, materialize, removeSaved, setConnected, writeHostToken } from "./git-host-auth.js";
+import { HostApiError, hostJson, tokenDestination } from "./git-host-http.js";
 import { invalidatePullsForDomain } from "./git.js";
 import { BridgeError, type Json } from "./protocol.js";
 import type { HostKind } from "./git-remote-url.js";
 
-async function identity(kind: HostKind, origin: string, token: string, oauth = false) {
-  const base = kind === "github" ? (origin === "https://github.com" ? "https://api.github.com" : origin + "/api/v3")
-    : origin + (kind === "gitlab" ? "/api/v4" : "/api/v1");
+/** The API an account of this address answers on: the one the owner's `phren.<domain>.api` names, unless the account is pinned to another. */
+async function accountApi(kind: HostKind, domain: string, pinned?: string) {
+  if (kind === "github") {
+    const origin = pinned ?? "https://" + domain;
+    return { origin, base: origin === "https://github.com" ? "https://api.github.com" : origin + "/api/v3" };
+  }
+  const { api } = await tokenDestination(process.cwd(), { kind, domain });
+  const origin = new URL(api!).origin;
+  return pinned && pinned !== origin ? { origin: pinned, base: pinned + (kind === "gitlab" ? "/api/v4" : "/api/v1") } : { origin, base: api! };
+}
+
+async function identity(kind: HostKind, base: string, token: string, oauth = false) {
   const { json } = await hostJson<Json>(base + "/user", {
     token, scheme: kind === "gitlab" && !oauth ? "private-token" : "bearer", timeoutMs: 5000,
   });
@@ -25,7 +34,8 @@ function publicAccount(row: Credential, user = row.user) {
 
 async function check(row: Credential) {
   try {
-    const { user } = await identity(row.kind, row.origin, (await materialize(row)).token, row.oauth);
+    const { base } = await accountApi(row.kind, row.domain, row.origin);
+    const { user } = await identity(row.kind, base, (await materialize(row)).token, row.oauth);
     if (row.user && row.user !== user) throw new HostApiError("auth", "Account changed.");
     return { ...publicAccount(row, user), state: "connected" };
   } catch (error) {
@@ -33,14 +43,14 @@ async function check(row: Credential) {
   }
 }
 
-export async function addAccount(kind: HostKind, domain: string, token: string, oauth = false) {
+export async function addAccount(kind: HostKind, domain: string, token: string, oauth = false, grant?: Grant) {
   if (domain === "github.com") throw new BridgeError(400, "Use gh auth login for github.com.");
   if (domain === "gitlab.com" && kind !== "gitlab") throw new BridgeError(400, "Choose GitLab for gitlab.com.");
-  const origin = "https://" + domain;
-  const result = await identity(kind, origin, token, oauth).catch(error => {
+  const { origin, base } = await accountApi(kind, domain);
+  const result = await identity(kind, base, token, oauth).catch(error => {
     throw new BridgeError(error instanceof HostApiError && error.reason === "auth" ? 400 : 502, "Could not verify this account.");
   });
-  const row = await writeHostToken(domain, kind, token, result.user, undefined, result.agent, origin, oauth);
+  const row = await writeHostToken(domain, kind, token, result.user, undefined, result.agent, origin, oauth, grant);
   await chooseHost(domain, kind);
   return { ...publicAccount(row), state: "connected" };
 }
@@ -61,7 +71,7 @@ export async function accountRoute(action: string, data: Json) {
       return { ok: true, domain, kind };
     }
     case "device": return startDevice();
-    case "poll": return pollDevice(z.string().uuid().parse(data.id), token => addAccount("gitlab", "gitlab.com", token, true));
+    case "poll": return pollDevice(z.string().uuid().parse(data.id), (token, grant) => addAccount("gitlab", "gitlab.com", token, true, grant));
     case "add": {
       const domain = address(z.string().parse(data.domain));
       const kind = z.enum(["github", "gitlab", "gitboy"]).parse(data.kind);

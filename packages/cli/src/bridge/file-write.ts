@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileVersion, MAX_FILE_RANGE } from "./file-range.js";
 import { isGitDirName } from "./git-dir-name.js";
@@ -81,6 +81,9 @@ async function writeRepoFileNow(base: string, requested: string, content: string
       return fileVersion(opened) === expectedVersion && pathVersion(metadata, opened) === expectedVersion;
     } finally { await handle.close(); }
   }
+  // The version is read again once the handle is closed: Windows moves a
+  // file's change time when a written handle closes, and the editor's next
+  // save names the version it was given here.
   async function savedFile(handle: FileHandle, before?: Stats) {
     const written = await handle.stat();
     const saved = await lstat(file).catch(() => undefined);
@@ -89,31 +92,48 @@ async function writeRepoFileNow(base: string, requested: string, content: string
         || (before && (written.size !== before.size || written.mtimeMs !== before.mtimeMs))) {
       throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
     }
-    return { path: requested, version: fileVersion(written), size: written.size, created: !before };
+    await handle.close();
+    const closed = await lstat(file).catch(() => undefined);
+    if (!closed?.isFile() || closed.ino !== written.ino || closed.size !== written.size || closed.mtimeMs !== written.mtimeMs
+        || (process.platform !== "win32" && fileVersion(closed) !== fileVersion(written))) throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
+    return { path: requested, version: pathVersion(closed, written), size: written.size, created: !before };
   }
 
   if (expectedVersion === undefined) {
     if (existing) throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
-    // Exclusive create: a file that appears in between is never overwritten.
-    const handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
-      throw error;
-    });
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync();
-      return await savedFile(handle);
-    } finally { await handle.close(); }
+  } else {
+    if (!existing) throw new BridgeError(409, "The file is gone. It changed since you opened it.", { code: "file-changed" });
+    if (!await unchanged(existing)) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
   }
-
-  if (!existing) throw new BridgeError(409, "The file is gone. It changed since you opened it.", { code: "file-changed" });
-  if (!await unchanged(existing)) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
-  const temporary = path.join(directory, `.${parts[parts.length - 1]}.phren-${randomBytes(6).toString("hex")}.tmp`);
-  const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
+  const temporary = path.join(directory, `.phren-${randomBytes(6).toString("hex")}.tmp`);
+  const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing ? existing.mode & 0o777 : 0o644);
+  let cleanup = true;
   try {
     await handle.writeFile(bytes);
-    await handle.chmod(existing.mode & 0o777); // Creation mode is filtered by the Hook's umask.
+    if (existing) await handle.chmod(existing.mode & 0o777); // Creation mode is filtered by the Hook's umask.
     await handle.sync();
+    if (!existing) {
+      // Prefer atomic publication. FAT and exFAT lack links, so use an
+      // direct exclusive create there. Keep its handle through validation.
+      const noClobber = (error: NodeJS.ErrnoException): never => {
+        if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
+        throw error;
+      };
+      try { await link(temporary, file); }
+      catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL"].includes(failure.code ?? "")) noClobber(failure);
+        const created = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644).catch(noClobber);
+        try {
+          await created.writeFile(bytes);
+          await created.sync();
+          return await savedFile(created);
+        } finally { await created.close(); }
+      }
+      await rm(temporary);
+      cleanup = false;
+      return await savedFile(handle);
+    }
     const before = await handle.stat();
     // Recheck right before the swap so a write that landed meanwhile is not lost.
     const current = await lstat(file).catch(() => undefined);
@@ -121,8 +141,9 @@ async function writeRepoFileNow(base: string, requested: string, content: string
       throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
     }
     await rename(temporary, file);
+    cleanup = false;
     return await savedFile(handle, before);
   } finally {
-    try { await handle.close(); } finally { await rm(temporary, { force: true }); }
+    try { await handle.close(); } finally { if (cleanup) await rm(temporary, { force: true }); }
   }
 }

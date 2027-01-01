@@ -497,6 +497,8 @@ export function mountAgents(root) {
     if (ev.key !== "Escape" || root.hidden) return;
     if (moreOpen()) { ev.preventDefault(); ev.stopPropagation(); setMoreOpen(false); moreBtn.focus(); return; }
     const focus = document.activeElement;
+    // An open menu or window inside the panel closes first, by itself.
+    if (focus?.closest?.("[data-own-escape]")) return;
     if (panelOverlays() && !sideEl.hidden && !ev.defaultPrevented && (sideEl.contains(focus) || focus === panelBtn)) {
       ev.preventDefault(); closePanel(); panelBtn.focus();
     }

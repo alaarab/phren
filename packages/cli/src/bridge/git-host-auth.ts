@@ -7,6 +7,7 @@ import { tryFileLock } from "../governance/locks.js";
 import { homeDir } from "../home-paths.js";
 import { apiRoot } from "./git-host-http.js";
 import { address } from "./git-discovery.js";
+import { renewToken } from "./git-oauth.js";
 import { invalidatePullsForDomain } from "./git.js";
 import type { GitHost, HostKind } from "./git-hosts.js";
 import { execProbe as exec } from "./probe-processes.js";
@@ -15,9 +16,11 @@ import { atomic, bridgeRoot, BridgeError } from "./protocol.js";
 export type TokenHostKind = HostKind;
 export type TokenSource = "environment" | "file" | "cli";
 export interface HostToken { token: string; source: TokenSource; user?: string; agent?: true; oauth?: boolean }
-interface StoredHost extends Omit<HostToken, "source"> { kind: HostKind; savedAt?: string; origin?: string }
+/** A browser sign-in whose token runs out. `id` names it for as long as it lives, through every new token. */
+export interface Grant { id: string; client: string; refresh: string; expires: number }
+interface StoredHost extends Omit<HostToken, "source"> { kind: HostKind; savedAt?: string; origin?: string; grant?: Grant }
 interface Saved extends StoredHost { domain: string }
-export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string; useActiveGh?: boolean }
+export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string; useActiveGh?: boolean; grant?: Grant }
 export const currentAccount = new AsyncLocalStorage<Credential>();
 
 export function gitHostsFile(): string { return path.join(bridgeRoot(), "git-hosts.json"); }
@@ -33,7 +36,7 @@ function normalDomain(domain: string): string {
 function credential(row: Saved, source: TokenSource): Credential {
   const origin = row.origin ?? "https://" + row.domain;
   // Opaque identity also changes on replacement of an anonymous/environment credential.
-  const id = createHash("sha256").update(JSON.stringify([row.kind, row.domain, origin, source, row.user, row.token])).digest("hex");
+  const id = createHash("sha256").update(JSON.stringify([row.kind, row.domain, origin, source, row.user, row.grant?.id ?? row.token])).digest("hex");
   return { ...row, origin, source, id };
 }
 
@@ -155,9 +158,9 @@ function update(file: string, change: (rows: Saved[]) => Saved[]) {
   }
 }
 
-export async function writeHostToken(domain: string, kind: HostKind, token: string, user?: string, file = gitHostsFile(), agent?: boolean, origin?: string, oauth?: boolean) {
+export async function writeHostToken(domain: string, kind: HostKind, token: string, user?: string, file = gitHostsFile(), agent?: boolean, origin?: string, oauth?: boolean, grant?: Grant) {
   domain = normalDomain(domain);
-  const entry: Saved = { domain, kind, token: token.trim(), user, savedAt: new Date().toISOString(), origin, oauth, ...(agent ? { agent: true } : {}) };
+  const entry: Saved = { domain, kind, token: token.trim(), user, savedAt: new Date().toISOString(), origin, oauth, ...(grant ? { grant } : {}), ...(agent ? { agent: true } : {}) };
   await update(file, rows => {
     if (!entry.token) {
       if (rows.filter(row => row.domain === domain).length > 1) throw new BridgeError(409, "Choose one account to remove.");
@@ -196,20 +199,35 @@ function fromEnv(kind: HostKind, domain: string, env: NodeJS.ProcessEnv) {
 
 const configDir = () => process.env.XDG_CONFIG_HOME || path.join(homeDir(), ".config");
 const ghFile = () => path.join(process.env.GH_CONFIG_DIR || path.join(configDir(), "gh"), "hosts.yml");
-const glabFile = () => path.join(process.env.GLAB_CONFIG_DIR || path.join(configDir(), "glab-cli"), "config.yml");
 
-interface Login { user?: string; oauth_token?: string; users?: Record<string, { oauth_token?: string } | null> }
-async function logins(file: string, nested = false): Promise<Record<string, Login>> {
-  try {
-    const data = load(await readFile(file, "utf8")) as Record<string, Login>;
-    return (nested ? data?.hosts as Record<string, Login> : data) ?? {};
-  } catch { return {}; }
+/** Where glab keeps its config: GLAB_CONFIG_DIR alone when set, else its old folder, the system's config folder, and the one for all users. */
+function glabFiles(): string[] {
+  const { GLAB_CONFIG_DIR, XDG_CONFIG_HOME, XDG_CONFIG_DIRS, LOCALAPPDATA } = process.env, home = homeDir();
+  if (GLAB_CONFIG_DIR) return [path.join(GLAB_CONFIG_DIR, "config.yml")];
+  return [path.join(home, ".config"), XDG_CONFIG_HOME, process.platform === "darwin" ? path.join(home, "Library", "Application Support") : undefined,
+    process.platform === "win32" ? LOCALAPPDATA : undefined, ...(XDG_CONFIG_DIRS || "/etc/xdg").split(path.delimiter)]
+    .flatMap(dir => dir ? [path.join(dir, "glab-cli", "config.yml")] : []);
 }
 
+interface Login { user?: string; oauth_token?: string; users?: Record<string, { oauth_token?: string } | null> }
+async function logins(file: string): Promise<Record<string, Login>> {
+  try { return load(await readFile(file, "utf8")) as Record<string, Login> ?? {}; } catch { return {}; }
+}
+
+/** The hosts glab's own config names. */
+async function glabHosts(): Promise<string[]> {
+  const found = await Promise.all(glabFiles().map(async file => {
+    const { hosts } = await logins(file) as { hosts?: unknown };
+    return hosts && typeof hosts === "object" && !Array.isArray(hosts) ? Object.keys(hosts) : [];
+  }));
+  return [...new Set(found.flat().flatMap(host => { try { return [normalDomain(host)]; } catch { return []; } }))];
+}
+
+/** What gh or glab itself holds for a host. The environment's tokens are `fromEnv`'s to match to a host. */
 async function cliToken(kind: HostKind, domain: string, user?: string) {
-  if (kind === "gitboy") return undefined;
-  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", GH_PROMPT_DISABLED: "1", GLAB_NO_PROMPT: "1" };
-  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GL_TOKEN", "GITLAB_TOKEN"]) delete env[key];
+  if (kind === "gitboy" || (kind === "gitlab" && !(await glabHosts()).includes(domain))) return undefined;
+  const env: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/TOKEN|^GLAB_ENABLE_CI_AUTOLOGIN$/i.test(name))),
+    NO_COLOR: "1", GH_PROMPT_DISABLED: "1", GLAB_NO_PROMPT: "1" };
   try {
     const result = kind === "github"
       ? await exec("gh", ["auth", "token", "--hostname", domain, "--user", user!], { timeout: 5000, env })
@@ -234,9 +252,39 @@ export async function setConnected(row: Credential, connected: boolean) {
   invalidatePullsForDomain(row.domain);
 }
 
+// GitLab takes a refresh token once: one renewal at a time, and what it gave
+// is kept here until the file has it.
+const RENEW_BEFORE = 120_000;
+const renewing = new Map<string, Promise<Credential>>();
+const unsaved = new Map<string, Saved>();
+
+function renewed(row: Credential, { id }: Grant): Promise<Credential> {
+  const running = renewing.get(id);
+  if (running) return running;
+  const task = (async () => {
+    // Another process, or an earlier call, may have renewed it since this row was read.
+    const rows = await readStore();
+    const kept = unsaved.get(id) ?? (rows === "unsafe" ? undefined : rows.find(item => item.grant?.id === id));
+    if (!kept?.grant) throw new BridgeError(409, "Reconnect the account before continuing.", { code: "git-account-changed" });
+    let now = kept;
+    if (kept.grant.expires - RENEW_BEFORE <= Date.now()) {
+      const next = await renewToken(kept.grant.client, kept.grant.refresh);
+      // Refused: the old token goes out once more, and the host's own answer says to sign in again.
+      if (next) { now = { ...kept, token: next.token, grant: { ...kept.grant, refresh: next.refresh, expires: next.expires } }; unsaved.set(id, now); }
+    }
+    if (unsaved.has(id)) {
+      await update(gitHostsFile(), rows => rows.map(item => item.grant?.id === id ? now : item)).then(() => unsaved.delete(id), () => { /* kept above for the next call */ });
+    }
+    return { ...row, token: now.token, grant: now.grant };
+  })().finally(() => renewing.delete(id));
+  renewing.set(id, task);
+  return task;
+}
+
 // A keyring login has a stable identity in hosts.yml. Only retrieve a key
 // when this login actually needs one (including every pinned write).
 export async function materialize(row: Credential, read = false): Promise<Credential> {
+  if (row.grant) return renewed(row, row.grant);
   if (row.token || (read && row.useActiveGh)) return row;
   const token = await cliToken("github", row.domain, row.user);
   if (!token) throw new BridgeError(409, "Reconnect the account before continuing.", { code: "git-account-changed" });
@@ -295,7 +343,7 @@ export async function allCredentials(includeDisconnected = false) {
   if (saved === "unsafe") throw new BridgeError(409, "Check git-hosts.json and its permissions.");
   const result = await Promise.all(saved.map(async row => credential({ ...row, origin: row.origin ?? await legacyOrigin(row.kind, row.domain) }, "file")));
   for (const kind of ["github", "gitlab", "gitboy"] as const) {
-    const domains = new Set([envHost(kind, process.env), ...Object.keys(kind === "github" ? await logins(ghFile()) : kind === "gitlab" ? await logins(glabFile(), true) : {})]);
+    const domains = new Set([envHost(kind, process.env), ...(kind === "github" ? Object.keys(await logins(ghFile())) : kind === "gitlab" ? await glabHosts() : [])]);
     if (kind === "github" && process.env.GH_HOST) domains.add(process.env.GH_HOST.toLowerCase());
     for (const domain of domains) {
       if (!domain) continue;
@@ -309,8 +357,9 @@ export async function allCredentials(includeDisconnected = false) {
 export async function resolveHostToken(kind: HostKind, domain: string, options: TokenLookup = {}): Promise<HostToken | undefined> {
   const selected = currentAccount.getStore();
   if (selected) return selected.domain === domain && selected.kind === kind && selected.origin === (options.origin ?? "https://" + domain) ? selected : undefined;
-  const account = (await credentials(kind, domain, options))[0];
-  if (!account) return undefined;
+  const found = (await credentials(kind, domain, options))[0];
+  if (!found) return undefined;
+  const account = found.grant ? await materialize(found) : found;
   const { token, source, user, agent, oauth } = account;
   return { token, source, ...(user ? { user } : {}), ...(agent ? { agent } : {}), ...(oauth ? { oauth } : {}) };
 }
@@ -347,7 +396,7 @@ export async function hostCredentialIdentity(host: GitHost) {
     if (host.kind === "github") hash.update(ghHostBlock(await readFile(ghFile(), "utf8").catch(() => ""), domain));
     const store = await readStore();
     hash.update(JSON.stringify([fromEnv(host.kind, domain, process.env) ?? fromEnv(host.kind, host.apiHost ?? domain, process.env),
-      store === "unsafe" ? store : store.filter(row => row.domain === domain),
+      store === "unsafe" ? store : store.filter(row => row.domain === domain).map(row => credential(row, "file").id),
       host.kind === "gitlab" ? await cliToken("gitlab", domain) : null]));
   }
   return hash.digest("hex");
@@ -362,6 +411,6 @@ export async function configuredKind(domain: string, legacyOnly = false): Promis
   if (fromEnv("gitlab", domain, process.env)) return "gitlab";
   if (fromEnv("gitboy", domain, process.env)) return "gitboy";
   if (Object.hasOwn(await logins(ghFile()), domain)) return "github";
-  if (Object.hasOwn(await logins(glabFile(), true), domain)) return "gitlab";
+  if ((await glabHosts()).includes(domain)) return "gitlab";
   return null;
 }

@@ -28,6 +28,7 @@ const initConfigureSrc = path.resolve(here, "..", "init", "init-configure.ts");
 describe("store .gitignore templates", () => {
   it("lists the credential store, session transcripts and .env", () => {
     expect(STORE_SECRET_GITIGNORE_LINES).toContain(".runtime/");
+    expect(STORE_SECRET_GITIGNORE_LINES).toContain(".phren-import-*/");
     expect(STORE_SECRET_GITIGNORE_LINES).toContain(".sessions/");
     expect(STORE_SECRET_GITIGNORE_LINES).toContain(".env");
     expect(STORE_SECRET_GITIGNORE_LINES).toContain(".config/auth-profiles.json");

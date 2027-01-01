@@ -333,3 +333,13 @@ button.home-quota-row:hover .handoff-link { color: var(--accent); }
   .home.git-home .home-cols { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 26px; }
   .home.git-home .home-col:nth-child(2) > .home-block:first-child > .section-label { padding-right: 150px; }
 }
+.home-git .chg-mark { display: inline-flex; flex: none; color: var(--text); }
+.home-git .chg-mark.gitlab { color: var(--gitlab); }
+.home-git .chg-mark.gitboy { color: var(--accent); }
+.home-git [data-block="filter"]:not(:empty) { display: flex; justify-content: flex-end; padding: 12px 0 6px; border-bottom: 1px solid var(--border); }
+.host-filter { position: relative; }
+.host-filter summary, .host-filter button { display: flex; align-items: center; gap: 9px; padding: 6px 12px; border: none; border-radius: 7px; background: var(--raised); color: var(--text); cursor: pointer; font: inherit; }
+.host-filter summary::after { content: "⌄"; }
+.host-filter .git-options { position: absolute; z-index: 4; right: 0; top: calc(100% + 4px); padding: 5px; min-width: 160px; background: var(--surface); border-radius: 10px; box-shadow: 0 4px 20px #0003; }
+.host-filter button { background: transparent; width: 100%; }
+.host-filter button:hover { background: var(--raised); }

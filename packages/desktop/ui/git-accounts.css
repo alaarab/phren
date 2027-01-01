@@ -1,5 +1,5 @@
 /* Git accounts and the same sign-in card inside a checkout. */
-.git-options, .git-signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+:is(.git-signin, .settings-page-accounts) .git-options, .git-signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .git-signin, .settings-page-accounts .git-options { width: min(100%, 510px); }
 .git-signin {
   margin: 40px auto auto; padding: 22px; border-radius: 12px; background: var(--surface);
@@ -8,8 +8,8 @@
 .git-signin h2 { margin: 0; font-size: 18px; }
 .git-signin a { color: var(--link); }
 .git-caption, .git-message, .account-row small, .account-state { color: var(--muted); font-size: 12px; }
-.git-message:empty, .git-options:empty { display: none; }
-.git-control, .git-options input, .git-options select, .git-address {
+.git-message:empty, :is(.git-signin, .settings-page-accounts) .git-options:empty { display: none; }
+.git-control, :is(.git-signin, .settings-page-accounts) .git-options :is(input, select), .git-address {
   display: flex; gap: 9px; align-items: center; min-width: 0; width: 100%; padding: 10px 12px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--sunken); color: var(--text);
   font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere;
@@ -37,10 +37,6 @@
 .account-state.connected::before { color: var(--done); }
 .git-add { max-width: 510px; margin: 10px 0; color: var(--link); }
 .git-add::before { content: "+"; }
-.chg-mark { display: inline-flex; flex: none; color: var(--text); }
-.chg-mark.gitlab { color: var(--gitlab); }
-.chg-mark.gitboy { color: var(--accent); }
-.host-filter { position: relative; margin-left: auto; font-size: 12px; letter-spacing: normal; text-transform: none; }
-.host-filter summary { cursor: pointer; padding: 4px 12px; border-radius: 16px; background: var(--raised); color: var(--text); list-style: none; }
-.host-filter summary::after { content: " ⌄"; }
-.host-filter .git-options { position: absolute; right: 0; z-index: 5; min-width: 175px; background: var(--card); border-radius: 10px; padding: 6px; gap: 3px; }
+.git-control .chg-mark { display: inline-flex; flex: none; color: var(--text); }
+.git-control .chg-mark.gitlab { color: var(--gitlab); }
+.git-control .chg-mark.gitboy { color: var(--accent); }

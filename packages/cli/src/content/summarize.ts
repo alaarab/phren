@@ -18,6 +18,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
+import { parseFindingId } from "./metadata.js";
 import { callLlm } from "./dedup.js";
 import { bootstrapPhrenDotEnv } from "../phren-dotenv.js";
 import { readProjectTopics, topicReferencePath } from "../project-topics.js";
@@ -301,7 +302,20 @@ export function splitTopicFile(filePath: string, maxBullets = TOPIC_SPLIT_AT): s
   // from it): read and rewrite it under its lock, always taken after the topic's.
   withFileLock(olderPath, () => {
     const prior = fs.existsSync(olderPath) ? fs.readFileSync(olderPath, "utf8").trimEnd() + "\n\n" : `${title} (older archive)\n\nSections moved here from ${path.basename(filePath)} once it passed ${maxBullets} bullets. Still indexed; still searchable.\n\n`;
-    atomicWriteText(olderPath, prior + moved.map((sec) => sec.join("\n").trimEnd()).join("\n\n") + "\n");
+    const batch = moved.map(sec => sec.join("\n").trimEnd());
+    // A failed source write may leave a prefix of this batch at the archive's end.
+    const archived = prior.trimEnd().split(/\n(?=## Archived \d{4}-\d{2}-\d{2})/).slice(1).map(sec => sec.trimEnd());
+    let overlap = Math.min(archived.length, batch.length);
+    for (; overlap > 0; overlap--) {
+      if (archived.slice(-overlap).every((section, i) => section === batch[i])) break;
+    }
+    if (overlap === batch.length) return;
+    const key = (line: string) => parseFindingId(line) ?? line.trim();
+    const existing = new Set(prior.split("\n").filter(line => line.startsWith("- ")).map(key));
+    if (moved.slice(overlap).some(section => section.some(line => line.startsWith("- ") && existing.has(key(line))))) {
+      throw new Error(`Overlapping findings in ${olderPath}. Reconcile the two files before retrying the split.`);
+    }
+    atomicWriteText(olderPath, prior + batch.slice(overlap).join("\n\n") + "\n");
   });
   atomicWriteText(filePath, [...head, ...keep.flat()].join("\n").trimEnd() + "\n");
   return olderPath;
@@ -468,11 +482,20 @@ export async function summarizeProject(phrenPath: string, project: string, opts:
   }
   const stamp = (opts.now ?? (() => new Date()))().toISOString();
   const rendered = block(KNOWS_START, KNOWS_END, "## What phren knows", lines.join("\n"), stamp);
-  const existing = fs.existsSync(summaryPath) ? fs.readFileSync(summaryPath, "utf8") : `# ${project}\n`;
-  const next = upsertBlock(existing, KNOWS_START, KNOWS_END, rendered, "bottom");
   const stripStamp = (s: string) => s.replace(/ at=[^ ]+( hash=[0-9a-f]+)? -->/g, " -->");
-  const changed = stripStamp(next) !== stripStamp(existing);
-  if (changed) atomicWriteText(summaryPath, next);
+  const changed = withFileLock(summaryPath, () => {
+    const read = () => fs.existsSync(summaryPath) ? fs.readFileSync(summaryPath, "utf8") : `# ${project}\n`;
+    for (let attempt = 0; attempt < TOPIC_WRITE_ATTEMPTS; attempt++) {
+      const existing = read();
+      const next = upsertBlock(existing, KNOWS_START, KNOWS_END, rendered, "bottom");
+      if (stripStamp(next) === stripStamp(existing)) return false;
+      if (read() !== existing) continue;
+      atomicWriteText(summaryPath, next);
+      return true;
+    }
+    debugLog(`summarize: ${project} summary kept changing; left as it was`);
+    return false;
+  });
   return { project, topics: results, summaryPath, summaryUpdated: changed };
 }
 

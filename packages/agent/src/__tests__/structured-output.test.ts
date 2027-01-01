@@ -41,6 +41,15 @@ describe("produceStructuredOutput", () => {
   const history: LlmMessage[] = [{ role: "user", content: "list the changed files" }, { role: "assistant", content: "a.ts and b.ts" }];
   const tools: AgentToolDef[] = [{ name: "read_file", description: "r", input_schema: { type: "object" } }];
 
+  it.each([0, 1])("stops after %i affordable schema calls", async (calls) => {
+    const { createCostTracker } = await import("../cost.js");
+    const costTracker = createCostTracker("gpt-4o", calls * 1e-8);
+    const seen: { messages: LlmMessage[]; tools: AgentToolDef[] }[] = [];
+    const result = await produceStructuredOutput(provider(["bad"], seen), "", history, tools, loadJsonSchema("{}"), { costTracker });
+    expect(seen).toHaveLength(calls);
+    expect(result).toMatchObject({ stopReason: "budget" });
+  });
+
   it("asks for the JSON with the session's tools, and retries with the validation errors", async () => {
     const seen: { messages: LlmMessage[]; tools: AgentToolDef[] }[] = [];
     const result = await produceStructuredOutput(provider(['{"files":["a.ts"]}', '{"files":["a.ts","b.ts"],"ok":true}'], seen), "sys", history, tools, loadJsonSchema(JSON.stringify(SCHEMA)));

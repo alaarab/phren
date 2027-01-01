@@ -22,6 +22,22 @@ async function send(store: PromptDeliveries, id: string, text: string, where = t
   store.queue(id, where);
 }
 
+it.each(["reservation", "cleanup"])("bounds a stalled %s to three seconds", async phase => {
+  const store = deliveries(), refused = new AbortController();
+  vi.useFakeTimers();
+  const flush = vi.spyOn(store, "flush").mockImplementation(() => new Promise(resolve => setTimeout(resolve, 60_000)));
+  if (phase === "cleanup") {
+    Object.assign(store, { unsaved: true });
+    flush.mockResolvedValueOnce(undefined);
+  }
+  try {
+    const result = store.requireReservation(refused).catch(error => error);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(refused.signal.aborted).toBe(true);
+    expect(await result).toMatchObject({ status: 503, details: { promptNotSent: true } });
+  } finally { flush.mockRestore(); vi.useRealTimers(); }
+});
+
 async function compactDeliveries(store: PromptDeliveries, id: string) {
   await store.flush();
   const snapshot = JSON.parse(await readFile(file, "utf8")) as { records: { id?: string }[] };

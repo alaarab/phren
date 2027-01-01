@@ -13,7 +13,7 @@ export function checkpointAction(route: string): "list" | "preview" | "restore" 
   return CHECKPOINT_ROUTES.get(route);
 }
 
-const WRITE_ROUTES = new Set(["worktrees/remove", "stage", "unstage", "discard", "commit", "push", "pr", "pr/merge", "pr/feedback", "host-token", "checkout", "fetch", "pull", "apply"]
+const WRITE_ROUTES = new Set(["worktrees/remove", "stage", "unstage", "discard", "commit", "push", "pr", "pr/merge", "pr/watch", "pr/feedback", "host-token", "checkout", "fetch", "pull", "apply"]
   .map(action => `/v1/git/${action}`));
 
 export const isGitWriteRoute = (route: string): boolean => {

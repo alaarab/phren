@@ -41,7 +41,7 @@ export function inboxRows(reads) {
       // The checked-out branch's own request is read in full; the list is thinner.
       const pull = current && current.number === listed.number ? { ...listed, ...current } : listed;
       const row = {
-        key: `${repo}#${pull.number}`, computer, project, directory, host, accountId: data.account?.id, terms: hostTerms(host),
+        key: `${repo}#${pull.number}`, computer, project, directory, host, terms: hostTerms(host),
         number: pull.number, title: String(pull.title ?? ""), author: String(pull.author ?? ""), url: String(pull.url ?? ""),
         checks: CHECKS.has(pull.checks) ? pull.checks : "", review: pull.reviewDecision ?? "", mergeState: pull.mergeState ?? "",
         conflicts: pull.conflicts === true || pull.mergeState === "DIRTY", behind: pull.mergeState === "BEHIND",
@@ -77,7 +77,7 @@ export function inboxWords(rows) {
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 
-export function createPulls({ hosts, renderChecks, changed, block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
+export function createPulls({ hosts, checks, changed, block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
   let result = { pulls: [], loading: false, failed: false, unread: 0, unreadComputers: 0 };
   let expanded = false;
   let timer = null;
@@ -147,31 +147,29 @@ export function createPulls({ hosts, renderChecks, changed, block, computers, op
   function render() {
     const scope = block("pulls");
     if (!scope) return;
-    hosts?.update(result.pulls);
+    const online = computers();
+    const reads = result.pulls.filter(row => online.includes(row.computer));
+    hosts?.update(reads, checks.rows().filter(row => online.includes(row.computer)), result.loading);
     hosts?.renderIssues();
-    renderChecks?.();
-    const rows = order(inboxRows(result.pulls), (item) => item.key).filter(row => !hosts || hosts.include(row.host));
+    const rows = order(inboxRows(reads), (item) => item.key).filter(row => !hosts || hosts.include(row.host));
     // Rows keep their place only within their group: one that needs you never lands below the rest,
     // and a failed refresh still ranks stale answers below current ones.
     rows.sort((a, b) => Number(a.stale) - Number(b.stale) || a.rank - b.rank);
     const words = inboxWords(rows.length ? rows : [{ host: hosts?.single, terms: hostTerms(hosts?.single) }]);
     const loadingOnly = result.loading && !rows.length;
-    const hidden = !(hosts?.mixed || rows.length || loadingOnly || result.failed);
+    const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
+    checks?.render(shown, online);
+    const hidden = !(rows.length || loadingOnly || result.failed);
     scope.classList.toggle?.("awaiting-work", loadingOnly);
     if (scope.hidden !== hidden) scope.hidden = hidden;
     setText(scope.querySelector(".pulls-title"), hosts?.mixed ? "Requests" : capital(words.plural));
     setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const list = scope.querySelector(".home-list");
     if (!rows.length) {
-      if (hosts?.mixed && !result.loading) {
-        cache.place(list, [el("div", "home-empty", "No open requests."), paintFoot("")]);
-        return;
-      }
       const note = (text, tone = "") => cache.get("note", text, () => el("div", `home-empty${tone}`, text));
       cache.place(list, result.failed ? [note(`Could not read ${words.plural} from your computers.`, " danger"), paintFoot("")] : [note(`Reading ${words.plural}\u2026`)]);
       return;
     }
-    const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
     const nodes = shown.map((item) => cache.get(item.key, JSON.stringify([{ ...item, mixed: hosts?.mixed, at: 0 }, age(item.updated)]), () => row(item)));
     if (rows.length > PULLS_SHOWN) {
       const text = expanded ? "Show fewer" : `Show all ${rows.length} ${words.short}`;

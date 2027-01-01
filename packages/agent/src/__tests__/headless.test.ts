@@ -137,6 +137,42 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     fs.rmSync(workDir, { recursive: true, force: true });
   });
 
+  it.each(["log", "snapshot"])("ignores a foreign %s when resuming outside a project", async (kind) => {
+    const env = { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir };
+    const args = ["--yolo", "--no-subagents", "--output-format", "json", "first"];
+    const first = await run(args, workDir, env);
+    expect(first.code).toBe(0);
+    const [parent] = listEventLogs(storeDir);
+    expect(fs.existsSync(sessionFileForId(storeDir, parent.sessionId, "-messages"))).toBe(true);
+    if (kind === "snapshot") fs.unlinkSync(parent.file);
+    const other = path.join(workDir, "other");
+    fs.mkdirSync(other);
+    const next = await run(["--resume", ...args], other, env);
+    expect(next.code).toBe(0);
+    expect(next.stderr).toContain("No previous session to resume");
+  }, 90_000);
+
+  it.each([[undefined, undefined], ["first", undefined], ["first", "second"]])("resumes a named project session in a different folder (%s to %s)", async (source, project) => {
+    const env = { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir };
+    const args = ["--yolo", "--no-subagents", "--output-format", "json", "next"];
+    if (source) fs.mkdirSync(path.join(storeDir, source));
+    if (project) fs.mkdirSync(path.join(storeDir, project));
+    const destination = project ? ["--project", project, ...args] : args;
+    const first = await run(source ? ["--project", source, ...args] : args, workDir, env);
+    const parent = JSON.parse(first.stdout).session_id;
+    expect(loadEventLog(eventLogPath(storeDir, parent)).header.project).toBe(source);
+    const other = path.join(workDir, "other");
+    fs.mkdirSync(other);
+    const named = await run(["--session", parent, ...destination], other, env);
+    const child = JSON.parse(named.stdout).session_id;
+    const header = loadEventLog(eventLogPath(storeDir, child)).header;
+    expect(header.parentSession).toBe(parent);
+    expect(header.cwd).toBe(other);
+    expect(header.project).toBe(project);
+    const resumed = await run(["--resume", ...destination], other, env);
+    expect(loadEventLog(eventLogPath(storeDir, JSON.parse(resumed.stdout).session_id)).header.parentSession).toBe(child);
+  }, 90_000);
+
   it("--output-format json prints exactly one result object on stdout", async () => {
     const { stdout, code } = await run(
       ["--yolo", "--no-subagents", "--output-format", "json", "Run echo replay-fixture-7 and report the marker."],
@@ -296,6 +332,42 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     expect(code).toBe(1);
     expect(stderr).toContain("needs --output-format stream-json");
   }, 30_000);
+
+  function meteredProject(replies: string[]) {
+    const fixture = path.join(workDir, "stream-cost.events.jsonl");
+    fs.mkdirSync(path.join(storeDir, "app"));
+    fs.writeFileSync(path.join(storeDir, "app", "phren.project.yaml"), "sourcePath: " + workDir + "\n");
+    const lines = [
+      { type: "header", version: 1, sessionId: "cost", cwd: workDir, createdAt: "t" },
+      ...replies.map((text, seq) => ({
+        seq, time: "t", type: "assistant/message",
+        data: { message: { role: "assistant", content: [{ type: "text", text }] }, stop_reason: "end_turn",
+          turn: seq, usage: { input_tokens: 10, output_tokens: 0 } },
+      })),
+    ];
+    fs.writeFileSync(fixture, lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+    return { PHREN_PATH: storeDir, PHREN_AGENT_REPLAY: fixture, PHREN_AGENT_PRICE_IN: "100000" };
+  }
+
+  it("reserves the project stream budget for both prompts", async () => {
+    const { stdout } = await run(
+      ["--project", "app", "--budget", "2", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
+      workDir, meteredProject(["one", "two", "extra"]),
+      ["one", "two"].map(content => JSON.stringify({ type: "user", message: { role: "user", content } })).join("\n"),
+    );
+    const results = stdout.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === "result");
+    expect(results.map(r => [r.result, r.total_cost_usd])).toEqual([["one", 1], ["two", 2]]);
+  }, 90_000);
+
+  it.each([1, 10])("publishes schema and reflection usage within budget %i", async (budget) => {
+    const { stdout } = await run(
+      ["--project", "app", "--no-subagents", "--output-format", "json", "--budget", String(budget), "--json-schema", "{}", "answer"],
+      workDir, meteredProject(["answer", "{}", "reflection"]),
+    );
+    expect(JSON.parse(stdout)).toMatchObject(budget === 1
+      ? { subtype: "error_budget", total_cost_usd: 1, usage: { input_tokens: 10 } }
+      : { subtype: "success", total_cost_usd: 3, usage: { input_tokens: 30 } });
+  }, 90_000);
 
   it("--json-schema ends a run with structured_output matching it, in the documented result shape", async () => {
     const fixture = path.join(workDir, "structured.events.jsonl");

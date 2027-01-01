@@ -2482,24 +2482,25 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/git/commit` | `message` (required, at most 20,000 characters) | `{ok, sha, short, subject, branch, output?}`. Commits the index only; 409 when nothing is staged. Hooks always run (never `--no-verify`), and a hook's refusal is `{ok: false, output}`. |
-| `POST /v1/git/push` | `confirmDefault?: true` | `{ok, branch, remote, upstream, setUpstream, output}`. Pushes the current branch to its upstream, or to `origin` with the upstream set. Never forced. The default branch (the remote's `HEAD`, else `main`/`master`) is 409 without `confirmDefault`; a detached HEAD or missing remote is 409. |
-| `POST /v1/git/pr` | `draft?: true` | `{ok, url, branch, number?, draft?, existing?}` on the remote's host (see Git hosts): `gh pr create --fill` on GitHub; on GitLab and gitboy a title and body from the commits as `--fill` does. `{ok: false, reason: "missing" \| "auth", message}` when gh is missing or a host isn't signed in; `reason: "failed"` with the host's `output` or `message` otherwise. |
+| `POST /v1/git/push` | `confirmDefault?: true`, `expectedBranch?`, `expectedHead?` | `{ok, branch, remote, upstream, setUpstream, output}`. Pushes the current branch to its upstream, or to `origin` with the upstream set. Never forced. The default branch (the remote's `HEAD`, else `main`/`master`) is 409 without `confirmDefault`; a detached HEAD or missing remote is 409. With `expectedBranch` or `expectedHead` (capability `gitPinnedPublish`), another branch or commit there now is 409 `git-branch-changed` or `git-head-changed`, and exactly that commit is pushed. `POST /v1/git/pr` takes both too; there `expectedHead` is compared with the pushed branch. |
+| `POST /v1/git/pr` | `draft?: true`, `title?` (one line, 256), `body?` (60,000), `base?` | `{ok, url, branch, number?, draft?, existing?}` on the remote's host (see Git hosts): `gh pr create --fill` on GitHub; on GitLab and gitboy a title and body from the commits as `--fill` does. A `title`, `body` or `base` that is given wins (capability `gitRequestFields`); an empty one counts as not given, and a request that already exists is left as it is. `{ok: false, reason: "missing" \| "auth", message}` when gh is missing or a host isn't signed in; `reason: "failed"` with the host's `output` or `message` otherwise. |
 
 ### Commit detail, branches and sync
 
-`POST /v1/git/show` reads commit details. Checkout, fetch and pull require
-`expectedRepository`. All four take `child` or `worktree` like the routes above.
+`POST /v1/git/show` and `/v1/git/branch-diff` only read. Checkout, fetch and pull require
+`expectedRepository`. All take `child` or `worktree` like the routes above.
 
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/git/show` | `sha` (4 to 64 hex characters) | `{sha, short, subject, body, author, authorEmail, date, committer, committed, parents, refs, files, totalFiles, additions, deletions, truncated}`. Each file is `{path, oldPath?, status, additions, deletions, binary, countsComplete, sections: [{id, kind: "commit", binary, loadState, patch, truncated}]}`, compared with the first parent (the empty tree for a root commit), renames detected. At most 300 files carry a patch, 200 KB per file and 1 MB in all; past that `truncated` is true. An unknown commit is 404. |
+| `POST /v1/git/branch-diff` | none | `{base: {branch, sha}, branch, files, totalFiles, additions, deletions, truncated}`: what the branch changed since it left the default branch, read against the working tree, so uncommitted work counts. Files have the shape `show` uses; an untracked file has status `?` and no `sections`, and a new folder is listed file by file (at most 300 files in all; `truncated` says more exist). When the new files are too many for one Git answer (4 MiB of names), each new folder is one row instead, with `directory: true` and a path ending in `/`, and `truncated` is true. `base: null` without a base to compare with. Both this and `lastTurn` come with the capability `gitDiffChoice`. |
 | `POST /v1/git/checkout` | `branch`, `create?: true`, `startPoint?`, `carryChanges?: true` | `{ok, branch, previous, changed, created?, upstream?, carried?}` through `git switch --no-guess`. With `create`, a new branch from `startPoint` (a local or remote-tracking branch; a remote one becomes its upstream) or HEAD; 409 `git-branch-exists` when it exists. Without it, an existing local branch; 404 otherwise. Uncommitted tracked edits are 409 `git-dirty` (with `changes`) unless `carryChanges` is true, and Git still refuses anything it would overwrite (`{ok: false, output}`). |
 | `POST /v1/git/fetch` | `expectedRepository` | `{ok, remote, output?}`. `git fetch --prune --no-tags` of the current branch's upstream remote, else `origin`; 409 `git-no-remote` without one. |
 | `POST /v1/git/pull` | `expectedRepository` | `{ok, branch, upstream, commits, output?}`. `git pull --ff-only --no-rebase` from the upstream; `commits` is how many arrived. A branch without an upstream or a detached HEAD is 409; a diverged branch is Git's refusal as `{ok: false, output}`. Never a merge commit or a rebase. |
 
 | `POST /v1/git/file` | `ref` (`HEAD`, `INDEX` or a commit hash), `path` | `{path, ref, size, text}`; `missing: true` when that side has no such file, `binary: true` for bytes with a NUL, `tooLarge: true` past 2 MB, each with empty `text`. A diff editor compares whole files with it. |
 | `POST /v1/git/apply` | `patch` (one file's text hunks), `reverse?: true`, `expectedRepository` | `{ok, path, staged}`. `git apply --cached` (with `reverse`, `-R`): stages or unstages those hunks in the index only, never the working tree. Rename, mode and binary patches and patches spanning files are 400; a hunk that no longer applies is `{ok: false, output}`. |
-| `POST /v1/git/session-changes` | none | `{root, calls, files, totalFiles, others, additions, deletions}`: this conversation's recorded edits in its repository, newest file first, each `{path, status, added, removed, redacted, binary, edits: [{toolUseId, status, added, removed, patch, truncated?}]}` (50 edits and 200 KB per patch at most). `others` counts edits in other repositories. |
+| `POST /v1/git/session-changes` | `lastTurn?: true` | `{root, calls, files, totalFiles, others, additions, deletions}`: this conversation's recorded edits in its repository, newest file first, each `{path, status, added, removed, redacted, binary, edits: [{toolUseId, status, added, removed, patch, truncated?}]}` (50 edits and 200 KB per patch at most). `others` counts edits in other repositories. With `lastTurn`, only the edits since the owner's last message, plus `turnStartedAt`; `null` there means the Hook does not know that moment, and no edits are listed. |
 
 #### Git hosts
 
@@ -2537,6 +2538,17 @@ Without a token, `/v1/git/pulls` answers `reason: "auth"` with how to connect. O
 `not-found`, `unreachable` and `failed`, each with a `message`; with a token, `account: {source, user?}`
 says where it came from (`environment`, `file` or `cli`) and who it signs in as.
 
+With `mergeRule: true`, `/v1/git/pulls` also answers `mergeAllowed`: whether the release
+rights say in writing (`actions.merge`, else the entry's `default`) that this repository
+may be merged without a click. The repository is matched by the remote of the project's
+own folder, never by a folder name; silence, two projects that disagree, or anything that
+cannot be read is `false`. `POST /v1/git/pr/merge` with `automatic: true` asks the same
+again at that moment and answers `reason: "not-allowed"`. It also reads the
+host once more, past the cache, and answers `reason: "not-ready"` when the head, the
+checks or the merge state are no longer what an automatic merge needs. `readAt` is when the host was
+really read, since an answer can come from the cache. On GitLab, `current.checksCurrent:
+false` means the pipeline shown is not the head commit's.
+
 `/v1/git/pulls` `current` also carries `checkRuns: [{name, state, workflow?, url?, seconds?, detail?}]`
 (state `failing`, `pending`, `passing`, `skipped` or `neutral`; failing first, at most 100) and, when the
 host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_REQUESTED`), `mergeState`
@@ -2546,10 +2558,28 @@ host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_R
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
+| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?`, `automatic?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
+| `POST /v1/git/pr/watch` | `target`, `number`, `on`, `expectedRepository`, `expectedRemote` | `{ok: true, watch}`. Switches Watch on or off for one open request, for the agent in `target`. Capability `pullWatch`. A request of another repository than `expectedRemote` is refused. |
 | `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository`, `expectedHost`, `expectedAccount?` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook’s private `git-hosts.json` or `git-hosts.json.accounts` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; github.com answers `reason: "unsupported"` (it uses `gh auth login`). GitHub Enterprise can use a personal token. |
 
 For capability `gitAccounts: 1`, see [Git accounts](git-accounts.md) for the owner-only `/v1/git/accounts/*` routes, `POST /v1/git/pr/feedback`, unknown domains and how to pin writes with `expectedAccount`.
+
+With the `pullWatch` capability, `/v1/git/pulls` answers `watch` for the current request: `{on, wakes,
+limit, stopped?, last?, mine?, error?}`. `limit` is 3; `stopped` is `limit`, `merged`, `closed` or `gone`
+(the agent is no longer there); `last` is `{at, number, cause, sha}`; `mine` says whether it wakes the
+agent that asks; `error` is set while the host does not answer. The Hook looks about once a minute, waits
+until the checks have finished (at most ten minutes after the first failure) and until the agent can take
+a message, and then sends one. Its first line is fixed, so a chat can draw it as a card: `Watch woke you
+(1 of 3) · Pull request #82 · Check "Date tests" failed · b4f28d1`, then the request's address, then what
+to do. The message never carries what somebody wrote, and a check's name stands in quotes; for a branch from
+a fork, whose author names the checks, only their number is told (`2 checks failed`).
+Only people who may write to the repository can wake an agent, by the host's own answer: GitHub's permission
+of a collaborator (`write` or `admin`), GitLab's access level (30 or more), gitboy's list of collaborators
+(`access_mode`) with the repository's owner and the signed-in account. Whoever cannot be checked does not
+wake: GitHub and gitboy tell another person's rights only to an account with enough rights of its own, and
+gitboy's list leaves out rights that come from a team. After an error the Hook waits twice as long each time,
+at most 15 minutes, before it asks the host about that request again. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
+watched carries `watching: {number, ref, wakes}`.
 
 `phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 
@@ -2571,6 +2601,10 @@ since, or a pane moved to another checkout, cannot merge a request with the same
 number and head in a different repository. Hooks that check `expectedRemote`
 advertise `capabilities.gitRemoteIdentity: true`; older ones ignore the field.
 `POST /v1/git/status` returns `defaultBranch`, the branch a push asks to confirm.
+It also returns `base`: `{branch, commits, additions, deletions}`, all work the
+checkout has beyond that branch, committed or not, counted from where the two
+parted. The remote's copy of the branch is used when there is one. `base` is
+`null` without a base or a common history, and absent from older Hooks.
 
 ### Terminal sources and independent overviews
 

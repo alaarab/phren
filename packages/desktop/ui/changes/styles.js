@@ -1,4 +1,5 @@
 // The Changes pane's styles, injected once by changes.js (injectStyle).
+// One filled button at a time: while comments wait to be sent, the rest of the pane steps back.
 export const CHANGES_CSS = `
 .chg-review-mark{flex:none;min-width:26px;padding:3px!important;background:none;color:var(--muted)}.chg-review-mark:hover{background:var(--raised)}.chg-review-mark[aria-pressed="true"]{color:var(--done)}
 .chg-review-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0 0;color:var(--muted);font-size:12px}.chg-review-bar .chg-btn{padding:4px 10px;font-size:12px;background:var(--raised);color:var(--text-2)}
@@ -11,6 +12,16 @@ export const CHANGES_CSS = `
 .chg-segs{display:flex;gap:14px}
 .chg-seg{min-width:0;overflow:hidden;text-overflow:ellipsis;border:none;background:none;color:var(--muted);font:12px system-ui,sans-serif;padding:4px 0;cursor:pointer;white-space:nowrap;transition:color .18s ease}
 .chg-seg:hover{color:var(--text-2)}
+.chg-seg.chg-choice{flex:1;display:flex;align-items:center;gap:7px;padding:8px 11px;border:1px solid var(--border-strong);border-radius:8px;background:var(--card);font-size:13px;text-align:left}.chg-choice:hover,.chg-choice[aria-expanded="true"]{background:var(--raised)}
+.chg-choice-chev{color:var(--muted);line-height:1;transform:translateY(-2px)}.chg-choice-fact{margin-left:auto;color:var(--muted);font-weight:400}
+.chg-choice-menu{margin-top:6px}.chg-choice-menu .chg-card-item{display:flex;justify-content:space-between}.chg-tick{color:var(--accent)}
+.chg-choice-line{display:flex;justify-content:space-between;gap:12px;margin-top:10px;color:var(--muted);font-size:12.5px}.chg-choice-line span:last-child{flex:none}.chg-choice-title{min-width:0;color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.chg-file{margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden}.chg-file .chg-diff{margin:0;border:0;border-top:1px solid var(--border);border-radius:0}
+.chg-file-h{display:flex;align-items:center;gap:8px;padding:0 8px 0 0;background:var(--card)}.chg-file-h .chg-stat{flex:none}.chg-file-h .chg-icon{opacity:1}
+.chg-file-name{flex:1;min-width:0;display:flex;gap:8px;padding:9px 4px 9px 10px;border:0;background:none;color:var(--text);font:12.5px "JetBrains Mono",ui-monospace,Menlo,monospace;text-align:left;overflow-wrap:anywhere;cursor:pointer}.chg-file-chev{color:var(--muted);transition:transform .15s}.chg-file-name[aria-expanded="true"] .chg-file-chev{transform:rotate(90deg)}
+.chg:has(.chg-notes-send) :is(.chg-top,.chg-body) :is(.chg-btn.commit,.chg-btn.merge.ready){background:none;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--text);animation:none}
+.chg-folder-files{margin-left:16px;padding-left:6px;border-left:1px solid var(--border)}
+.chg-pick-list{display:flex;flex-direction:column}.chg-pick{display:flex;align-items:baseline;gap:10px;padding:10px 4px;border:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:13px system-ui,sans-serif;text-align:left;cursor:pointer}.chg-pick:last-child{border-bottom:0}.chg-pick:hover,.chg-pick:focus-visible{background:var(--raised)}.chg-pick-subject{flex:1;min-width:0;overflow-wrap:anywhere}
 .chg-seg.sel{color:var(--text);font-weight:600}
 .chg-sub{margin-top:7px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chg-scope{display:flex;align-items:center;gap:8px;margin-top:7px;padding:6px 10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
@@ -77,6 +88,29 @@ export const CHANGES_CSS = `
 .chg-commit{display:flex;align-items:flex-end;gap:8px}
 .chg-msg{flex:1;min-height:34px;max-height:96px;resize:none;padding:8px 10px;background:var(--sunken);border:1px solid var(--border);border-radius:12px;color:var(--text);font:13px/1.4 system-ui,sans-serif;outline:none}
 .chg-msg:focus{border-color:var(--border-strong)}
+.chg-card.chg-branchbar{display:flex;flex-direction:column;align-items:stretch;gap:9px;margin:0 0 10px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
+.chg-card-head,.chg-card-facts{display:flex;align-items:center;gap:8px;min-width:0}
+.chg-card-pc{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text)}
+.chg-card-more{flex:none;margin-left:auto;border:0;border-radius:6px;padding:2px 8px;background:none;color:var(--text-2);cursor:pointer;font-size:15px}
+.chg-card-more:hover,.chg-card-more[aria-expanded="true"]{background:var(--raised);color:var(--text)}
+.chg-card-facts{flex-wrap:wrap;font-size:12px;color:var(--muted)}.chg-card-facts>span:not([class]){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.chg-card-add,.chg-card-del{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--text-2)}
+.chg-card-checks.chg-bb-pr,.chg-card-checks{margin-left:auto;display:flex;gap:7px;padding:0;background:none!important;font:12px system-ui,sans-serif}
+.chg-card-ref{color:var(--muted)}
+.chg-card .chg-note{color:var(--muted)}.chg-commit-file input{accent-color:var(--accent-solid)}
+.chg-card-go{width:100%;border-radius:8px}
+.chg-card-go.quiet{border:0;background:none;color:var(--accent);padding:7px;font:600 13px system-ui,sans-serif;cursor:pointer}.chg-card-go.quiet:disabled{opacity:.4}
+.chg-card-note{text-align:center;font-size:12.5px;color:var(--muted)}.chg-card-note.done{color:var(--done);font-weight:600}
+.chg-card-menu{display:flex;flex-direction:column;padding:4px 0;border-block:1px solid var(--border)}
+.chg-card-item{border:0;border-radius:6px;background:none;color:var(--text);padding:7px 8px;text-align:left;font:13px system-ui,sans-serif;cursor:pointer}
+.chg-card-item[data-act="all"]{color:var(--accent)}.chg-card-item:hover:not(:disabled),.chg-card-item:focus-visible{background:var(--raised)}.chg-card-item:disabled{opacity:.4;cursor:default}
+.chg-commit-files{display:flex;flex-direction:column;max-height:38vh;overflow:auto}
+.chg-commit-file{display:flex;align-items:center;gap:9px;padding:7px 2px;border-bottom:1px solid var(--border);cursor:pointer}
+.chg-commit-path{flex:1;min-width:0;overflow-wrap:anywhere}.chg-commit-path,.chg-commit-count{font:12px "JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--text)}.chg-commit-count{color:var(--muted);white-space:nowrap}
+.chg-commit-sheet .chg-msg{flex:none;border-radius:8px}.chg-commit-review{display:flex;flex-direction:column;gap:4px;padding:9px;border-radius:8px;background:var(--surface);overflow-wrap:anywhere;font-size:12px}
+.chg-run-head,.chg-run-step{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.chg-run-step{padding:9px 0;border-bottom:1px solid var(--border);color:var(--text)}.chg-run-state{text-align:right;color:var(--muted)}
+.chg-run-step.done .chg-run-state{color:var(--done)}.chg-run-step.busy .chg-run-state,.chg-run-step.waiting .chg-run-state{color:var(--accent)}.chg-run-step.failed .chg-run-state{color:var(--danger)}
 .chg-btn{border:none;border-radius:10px;padding:9px 14px;font:600 13px system-ui,sans-serif;cursor:pointer;white-space:nowrap}
 .chg-btn:disabled{cursor:default;opacity:var(--button-off,.35)}
 .chg-btn.commit{background:var(--accent-solid);color: var(--on-accent)}

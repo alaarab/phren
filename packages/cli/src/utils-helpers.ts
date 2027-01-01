@@ -11,6 +11,7 @@ import { bootstrapPhrenDotEnv } from "./phren-dotenv.js";
  */
 export const nonInteractiveGitEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => ({
   ...env,
+  LC_ALL: "C", // Store sync parses Git diagnostics.
   GIT_TERMINAL_PROMPT: "0",
   GCM_INTERACTIVE: "never",
   // A nonempty command overrides core.askPass and inherited GUI helpers.

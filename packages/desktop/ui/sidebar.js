@@ -21,6 +21,7 @@ import { snoozes } from "./shell/snooze.js";
 import { muted } from "./shell/muted.js";
 import { drafts, draftRowKeys } from "./shell/drafts.js";
 import { mutedMark } from "./shell/muted-mark.js";
+import { eye } from "./pull-watch.js";
 import { filterSessionRows, filterWords } from "./shell/sidebar-filter.js";
 import { filterButtonLabel } from "./keys.js";
 import { store, projectOf, sessions, sessionKind as kindOf } from "./shell/store.js";
@@ -576,7 +577,7 @@ function rowHandoff(sb, desc) {
 function rowSig(sb, desc) {
   const c = desc.child;
   return [hostColor(desc.computer), c.label, c.target.source, desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
-    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, sb.rows, sb.mode,
+    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, c.watching ? `${c.watching.ref}|${c.watching.wakes}` : "", desc.pr, sb.rows, sb.mode,
     isPinned(sb, desc.computer, c) ? "p" : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
@@ -595,6 +596,11 @@ function snoozeMark(desc) {
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", mark.title);
   return mark;
+}
+
+/** An eye on a chat whose agent is woken by its watched pull request. */
+function watchMark(child) {
+  return child.watching ? eye("sb-watching", `Watching ${child.watching.ref} · ${child.watching.wakes} of 3 wakes`) : null;
 }
 
 /** Row keys with a draft; the session rows are only built when some draft exists. */
@@ -675,6 +681,8 @@ function rowContent(sb, node, desc) {
   if (unread) top.append(el("span", "sb-unread"));
   const snooze = snoozeMark(desc);
   if (snooze) top.append(snooze);
+  const watching = watchMark(child);
+  if (watching) top.append(watching);
   if (muted.has(keyOf(computer, child))) top.append(mutedMark("sb-muted"));
   const draft = draftMark(sb, computer, child);
   if (draft) top.append(draft);
@@ -726,6 +734,8 @@ function lineRowContent(sb, node, desc) {
     out.push(handoffs);
   }
   const stalled = stalledMinutes(child);
+  const watching = watchMark(child);
+  if (watching) out.push(watching);
   if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
   const snooze = snoozeMark(desc);
   if (snooze) out.push(snooze);
@@ -768,6 +778,8 @@ function compactRowContent(sb, node, desc) {
   if (unread) out.push(el("span", "sb-unread"));
   const snooze = snoozeMark(desc);
   if (snooze) out.push(snooze);
+  const watching = watchMark(child);
+  if (watching) out.push(watching);
   if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
   const draft = draftMark(sb, computer, child);
   if (draft) out.push(draft);

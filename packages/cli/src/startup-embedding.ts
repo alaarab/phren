@@ -11,7 +11,7 @@ export interface EmbeddingWarmupDeps {
   sleep(ms: number): Promise<void>;
 }
 
-export type EmbeddingCacheLike = Pick<EmbeddingCache, "load" | "get" | "set" | "flush">;
+export type EmbeddingCacheLike = Pick<EmbeddingCache, "load" | "getDigest" | "get" | "set" | "delete" | "flush">;
 
 /** Throttle delay between embedding requests in the background embed loop. */
 const BACKGROUND_EMBED_THROTTLE_MS = 50;
@@ -51,19 +51,27 @@ export async function backgroundEmbedMissingDocs(
     const rows = queryRows(db, "SELECT path, content FROM docs", []);
     if (!rows) return 0;
     const model = resolved.getEmbeddingModel();
-    let count = 0;
-    for (const row of rows) {
+    const docs = rows.map(row => {
       const [docPath, content] = decodeStringRow(row, 2, "backgroundEmbedMissingDocs");
-      if (cache.get(docPath, model)) continue;
-      const vec = await resolved.embedText(content.slice(0, 8000));
-      if (vec) {
-        cache.set(docPath, model, vec);
+      return { docPath, content, digest: cache.getDigest(docPath, model) };
+    });
+    let count = 0;
+    for (const { docPath, content, digest } of docs) {
+      // The queue may have refreshed a later document since the SQL snapshot.
+      if (cache.getDigest(docPath, model) !== digest) continue;
+      const input = content.slice(0, 8000);
+      if (cache.get(docPath, model, input)) continue;
+      if (cache.get(docPath, model)) cache.delete(docPath);
+      const vec = await resolved.embedText(input);
+      // The index queue may have installed a newer vector during the request.
+      if (vec && !cache.get(docPath, model)) {
+        cache.set(docPath, model, vec, input);
         count++;
         if (count % 10 === 0) await cache.flush();
       }
       await resolved.sleep(BACKGROUND_EMBED_THROTTLE_MS);
     }
-    if (count > 0) await cache.flush();
+    await cache.flush(); // A failed refresh can leave only deletions.
     debugLog(`backgroundEmbedMissingDocs: embedded ${count} new docs`);
     return count;
   } catch (err: unknown) {

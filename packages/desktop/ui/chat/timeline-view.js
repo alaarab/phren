@@ -14,6 +14,8 @@ import { createReveal } from "./stream-reveal.js";
 import { hookGet } from "../api.js";
 import { createOutline } from "./outline.js";
 import { countOf } from "../text.js";
+import { parseWake } from "../pull-watch.js";
+import { buildWatchCard } from "./watch-card.js";
 
 let styleLinked = false;
 function ensureStyle() {
@@ -703,6 +705,8 @@ export function createTimelineView(container, ctx = {}) {
   }
 
   function buildUserBubble(message) {
+    const wake = parseWake(message.text);
+    if (wake) return buildWatchCard(wake);
     const row = h("div", "ct-msg-row ct-user-row");
     const spoken = /^\s*\[voice\]/i.test(message.text);
     if (spoken) row.append(h("span", "ct-spoken", "mic"));
