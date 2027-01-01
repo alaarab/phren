@@ -1,7 +1,8 @@
 // "End idle shells": every plain shell on the connected computers in one list, shown before anything ends.
 // A computer's overview counts a tab's panes and how many of them run an agent; only tabs with a shell are
-// asked for their panes. The Hook ends a shell only while it stands at its prompt: one that runs a command or an
-// agent by then stays, and the result says so. A Hook that cannot tell the two apart is left alone.
+// asked for their panes. The Hook ends a shell only while it stands at its prompt and holds no job: one that runs a
+// command or an agent by then, or has a paused or background job, stays, and the result says why. A Hook that cannot
+// tell (no `shellJobs`) is left alone.
 import { el } from "../dom.js";
 import { hookGet, hookPost } from "../api.js";
 import { countOf } from "../text.js";
@@ -25,7 +26,7 @@ export function shellTabs(merged) {
 export async function findShells(tabs, { get = hookGet, capabilities = (computer) => store.capabilities(computer) } = {}) {
   const shells = [], unread = new Set(), older = new Set();
   await Promise.all([...Map.groupBy(tabs, (tab) => tab.computer)].map(async ([computer, own]) => {
-    if ((await capabilities(computer)).shellClose !== 1) { older.add(computer); return; }
+    if ((await capabilities(computer)).shellJobs !== 1) { older.add(computer); return; }
     for (const { server, group, tab, label } of own) {
       try {
         const { panes = [] } = await get(computer, "/v1/workspaces/panes", { server, groupId: group, childId: tab });
@@ -55,7 +56,7 @@ export async function endShells(shells, post = hookPost) {
 export function endedLine(results) {
   const count = (state) => results.filter((r) => r.state === state).length;
   const busy = count("busy"), failed = count("failed");
-  return [`Ended ${countOf(count("ended"), "shell")}.`, busy && `${busy} still ${busy === 1 ? "works and stays" : "work and stay"}.`, failed && `${failed} could not be ended.`].filter(Boolean).join(" ");
+  return [`Ended ${countOf(count("ended"), "shell")}.`, busy && `${busy} ${busy === 1 ? "is not idle and stays" : "are not idle and stay"}.`, failed && `${failed} could not be ended.`].filter(Boolean).join(" ");
 }
 
 const names = (list) => list.join(", ");
@@ -113,12 +114,12 @@ export async function endIdleShells() {
     const results = await endShells(picked);
     const left = results.filter((r) => r.state !== "ended");
     const rest = el("div", "pause-list");
-    for (const { shell, state, error } of left) rest.append(el("div", `pause-result ${state === "busy" ? "" : "fail"}`.trim(), `${folderName(shell.folder) || shell.label || "Shell"} on ${shell.computer}: ${state === "busy" ? "a command is running" : error}`));
+    for (const { shell, state, error } of left) rest.append(el("div", `pause-result ${state === "busy" ? "" : "fail"}`.trim(), `${folderName(shell.folder) || shell.label || "Shell"} on ${shell.computer}: ${error}`));
     body.replaceChildren(...say(endedLine(results)), rest);
     actions.replaceChildren(closeButton("OK"));
     actions.firstChild.focus();
   });
-  body.replaceChildren(...say("A shell where a command is running stays open.", ...missing), list);
+  body.replaceChildren(...say("A shell that runs something stays open, also when it is paused or in the background.", ...missing), list);
   actions.replaceChildren(cancel, end);
   cancel.focus(); // Enter must not end anything by accident
 }

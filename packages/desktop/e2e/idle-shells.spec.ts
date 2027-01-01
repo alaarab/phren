@@ -8,10 +8,10 @@ const closes: unknown[] = [];
 const asked: string[] = [];
 
 const tab = (id: string, paneCount: number, agentPaneCount: number) => ({ id, label: id, paneCount, agentPaneCount });
-const frame = (children: object[], shellClose = true) => {
+const frame = (children: object[], shellJobs = true) => {
   const value = overviewFrame(children);
   Object.assign(value, { mux: { kind: "tmux", session: "tmux-work" } });
-  if (shellClose) Object.assign(value.phren.capabilities, { shellClose: 1 });
+  Object.assign(value.phren.capabilities, { shellClose: 1 }, shellJobs ? { shellJobs: 1 } : {});
   return value;
 };
 
@@ -27,7 +27,7 @@ test.beforeAll(async () => {
       "GET /v1/workspaces/panes": (_req: unknown, _body: unknown, url: URL) => { asked.push(url.searchParams.get("childId")!); return { json: { panes: panes[url.searchParams.get("childId")!] } }; },
       "POST /v1/workspaces/close": (_req: unknown, body: unknown, url: URL) => {
         closes.push({ server: url.searchParams.get("server"), ...(body as object) });
-        return (body as { paneId: string }).paneId === "%3" ? { status: 409, json: { error: "A command is running in this shell.", code: "shell-busy" } } : { json: { ok: true } };
+        return (body as { paneId: string }).paneId === "%3" ? { status: 409, json: { error: "This shell has a job that is paused or runs in the background.", code: "shell-busy" } } : { json: { ok: true } };
       },
     },
     peer: { name: "Laptop", options: { overviewFrames: [frame([tab("old", 1, 0)], false)] } },
@@ -56,8 +56,8 @@ test("the shells are listed first, and only ticked ones at their prompt end", as
   await open();
   await dialog.getByLabel("api").uncheck();
   await dialog.getByRole("button", { name: "End 2 shells" }).click();
-  await expect(dialog).toContainText("Ended 1 shell. 1 still works and stays.");
-  await expect(dialog).toContainText("docs on This computer: a command is running");
+  await expect(dialog).toContainText("Ended 1 shell. 1 is not idle and stays.");
+  await expect(dialog).toContainText("docs on This computer: This shell has a job that is paused or runs in the background.");
   await page.screenshot({ path: info.outputPath("result.png") });
   expect(closes).toEqual([{ server: "tmux-work", paneId: "%3", shell: "idle" }, { server: "tmux-work", paneId: "%1", shell: "idle" }]);
 });

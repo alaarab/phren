@@ -9,7 +9,7 @@ import { z } from "zod";
 import { homeDir } from "../home-paths.js";
 import { defaultPhrenPath } from "../phren-paths.js";
 import { agentNames, findPane, isConductorName, paneChatState, paneIdentity, seedStartingToken, servers, snapshot } from "./herdr.js";
-import { type AgentStart, type PanePlacement, agentNotReady, idleShell, terminalKind, terminalName, terminalProvider, withPaneCreation } from "./terminal.js";
+import { type AgentStart, type PanePlacement, agentNotReady, shellWork, terminalKind, terminalName, terminalProvider, withPaneCreation } from "./terminal.js";
 import { tmuxScroll } from "./terminal-tmux.js";
 import { intervalFromEnv } from "./limits.js";
 import { createLaunchWorktree, launchWorktreeSchema, type LaunchWorktree } from "./launch-worktree.js";
@@ -801,12 +801,13 @@ export async function workspaceAction(server: string, operation: string, data: J
   else if (pane && operation === "focus") await terminalProvider().focusPane(server, pane);
   else if (pane && operation === "close") {
     const row = objects(s.panes).find(p => p.pane_id === pane)!;
-    // `shell` closes a plain shell only: "idle" at its prompt, "any" with a command running. Without it any pane closes.
+    // `shell` closes a plain shell only: "idle" at its prompt and without jobs, "any" whatever it runs. Without it any pane closes.
     const shell = data.shell === undefined ? undefined : z.enum(["idle", "any"]).parse(data.shell);
     if (shell) {
       const running = await terminalProvider().processes(server, pane, true);
       if (row.agent || running.agent || codexServers.forPane(server, pane)) throw new BridgeError(409, "An agent runs in this pane.", { code: "agent-running" });
-      if (shell === "idle" && !await idleShell(running)) throw new BridgeError(409, "A command is running in this shell.", { code: "shell-busy" });
+      const work = shell === "idle" ? await shellWork(running) : undefined;
+      if (work) throw new BridgeError(409, work === "running" ? "A command is running in this shell." : "This shell has a job that is paused or runs in the background.", { code: "shell-busy" });
     }
     await markPaneClosed(server, row);
     await terminalProvider().closePane(server, pane);

@@ -122,8 +122,7 @@ export async function endPaneShell(computer, server, pane) {
     let text = "This computer\u2019s Hook cannot tell whether a command is running in it.";
     if (checks) {
       try { await close("idle"); return "close"; }
-      catch (error) { if (error.code !== "shell-busy") throw error; }
-      text = "A command is still running in it.";
+      catch (error) { if (error.code !== "shell-busy") throw error; text = error.message; }
     }
     const choice = await ask({ title: "End this shell?", text, choices: [{ id: "end", label: "End", danger: true }, { id: "keep", label: "Keep running" }] });
     if (choice === "cancel") return "stay";

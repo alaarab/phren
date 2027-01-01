@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hook:** a shell with a paused or background job no longer counts as idle when it is ended (`shell: "idle"`, capability `shellJobs`).
+
 ## [0.4.21] - 2027-01-01
 
 ### Added

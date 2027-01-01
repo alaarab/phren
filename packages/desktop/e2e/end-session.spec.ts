@@ -98,7 +98,7 @@ test("a shell with a running command asks once: Cancel stays, Keep running close
   await start(page, { layout: consoleTab("p7") });
   shellReply = ({ shell }) => shell === "idle" ? { status: 409, json: { error: "A command is running in this shell.", code: "shell-busy" } } : { json: { ok: true } };
   await closeTab(page, "Pane p7");
-  await expect(dialog(page)).toContainText("A command is still running in it.");
+  await expect(dialog(page)).toContainText("A command is running in this shell.");
   await dialog(page).getByRole("button", { name: "Cancel" }).click();
   await expect(tabs(page)).toHaveCount(1);
   await closeTab(page, "Pane p7");
