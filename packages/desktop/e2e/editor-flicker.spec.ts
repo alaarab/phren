@@ -263,6 +263,29 @@ test("a terminal whose connection breaks comes back by itself", async ({ page })
   await expect(page.locator(".term-notice")).toBeHidden();
 });
 
+test("a terminal to a computer that is off waits longer each time, also when ssh says why", async ({ page }) => {
+  await mountTerminal(page);
+  const tries = await page.evaluate(async () => {
+    const w = window as any;
+    const seen = new Set<unknown>();
+    const end = performance.now() + 3_500;
+    while (performance.now() < end) {
+      if (!seen.has(w.pty)) {
+        seen.add(w.pty);
+        w.pty.accept();
+        w.pty.dispatchEvent(new MessageEvent("message", { data: "ssh: connect to host box port 22: Connection refused\r\n" }));
+        w.pty.readyState = 3;
+        w.pty.dispatchEvent(new CloseEvent("close", { code: 4255 }));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return seen.size;
+  });
+  // The first, one after half a second and one after two more.
+  expect(tries).toBe(3);
+  await expect(page.locator(".term-notice")).toContainText("Connection lost");
+});
+
 test("a terminal whose program ended says so and opens again on one press", async ({ page }) => {
   await mountTerminal(page);
   await page.evaluate(() => { const w = window as any; w.first = w.pty; w.pty.accept(); w.pty.dispatchEvent(new MessageEvent("message", { data: "bye" })); });

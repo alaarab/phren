@@ -63,7 +63,7 @@ export function openTerminal(el, computerName, server, options = {}) {
   // The size the server has.
   let sentCols = 0, sentRows = 0;
   // "live"; "lost": trying again by itself; "ended": it finished there, and Enter opens it again.
-  let state = "live", tries = 0, retryTimer = 0, reopened = false, liveSince = 0;
+  let state = "live", tries = 0, retryTimer = 0, reopened = false, liveSince = 0, noted = false;
   const notice = document.createElement("div");
   notice.className = "term-notice";
   notice.setAttribute("role", "status");
@@ -102,7 +102,10 @@ export function openTerminal(el, computerName, server, options = {}) {
   function lost(ended) {
     reopened = true;
     // A view of a pane or server that was up for a while and then ends was cut off, or its program is gone: one look tells.
-    const cutOff = !options.folder && state === "live" && liveSince && Date.now() - liveSince > 10_000;
+    // Output alone does not say a connection holds: ssh prints why it failed here too, and the waits must still grow.
+    const held = liveSince && Date.now() - liveSince > 10_000;
+    const cutOff = !options.folder && state === "live" && held;
+    if (held) { tries = 0; noted = false; }
     liveSince = 0;
     if (ended && !cutOff) { state = "ended"; say("This terminal has ended.", "Open it again"); return; }
     state = "lost";
@@ -112,12 +115,12 @@ export function openTerminal(el, computerName, server, options = {}) {
   }
   /** The first output after a break: the other side is back. */
   function back() {
-    state = "live"; tries = 0; notice.hidden = true;
+    state = "live"; notice.hidden = true;
     if (!reopened) return;
     reopened = false; typed = false;
     // A view of a pane or a server is drawn anew by that side. A shell is a new one: what was on screen stays above it.
     if (!options.folder) term.reset();
-    else term.write("\x1b[?1049l\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2004l\r\n\x1b[2m[a new shell in the same folder]\x1b[0m\r\n");
+    else if (!noted) { noted = true; term.write("\x1b[?1049l\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2004l\r\n\x1b[2m[a new shell in the same folder]\x1b[0m\r\n"); }
   }
   const online = () => { if (state === "lost") connect(); };
   window.addEventListener("online", online);
