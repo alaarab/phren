@@ -23,6 +23,13 @@
 .git-signin > .git-control { background: transparent; border: 0; color: var(--accent); justify-content: center; }
 .settings-page-accounts .git-signin { margin: 0; }
 .settings-page-accounts .git-options { font-size: 13px; }
+.git-kinds { display: flex; flex-wrap: wrap; gap: 9px; }
+.git-kinds .git-control { flex: 1 1 140px; width: auto; }
+.git-kinds .git-control[aria-pressed="true"] { border-color: var(--accent); background: var(--raised); }
+.git-address-row { display: flex; gap: 9px; }
+.git-address-row input { flex: 1; }
+.git-address-row .git-control { width: auto; flex: none; padding-inline: 18px; border-radius: 30px; border-color: transparent; background: var(--accent-solid); color: var(--on-accent); }
+.git-control.git-quiet { width: auto; justify-self: start; background: transparent; border-color: transparent; color: var(--accent); }
 .account-row { flex-wrap: wrap; }
 .account-row small { display: block; margin-top: 3px; }
 .account-state { margin-left: auto; }

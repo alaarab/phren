@@ -27,7 +27,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
   if (mode !== "old") Object.assign(frame.phren.capabilities, { gitAccounts: 1, issues: 1 });
   const accounts = [...kinds, kinds[0]].map((kind, i) => ({ kind, domain: domains[kind], address: domains[kind], id: "a" + i, user: ["sam", "lee", "river", "north"][i], state: i === 3 ? "sign-in-again" : "connected", source: "saved" }));
   const writes: unknown[] = [];
-  let later = false, unknown = mode === "unknown", connected = !unknown && !["device", "token"].includes(mode), active = 0;
+  let later = false, unknown = mode === "unknown", ask = unknown, connected = !unknown && !["device", "token"].includes(mode), active = 0;
   const byProject = new Map<string, () => { json: object }>();
   const routes: Record<string, FakeHookHandler> = {
     ...createFakeGit({ host: "github" }).routes,
@@ -39,7 +39,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
     })) } }),
     "POST /v1/git/accounts/check": () => ({ json: { account: accounts[0] } }),
     "POST /v1/git/accounts/list": () => ({ json: { accounts, gitlabDevice: mode === "device" } }),
-    "POST /v1/git/accounts/host": (_, body) => { writes.push(body); later = (body as {kind:string}).kind === "later"; unknown = false; return { json: { ok: true } }; },
+    "POST /v1/git/accounts/host": (_, body) => { writes.push(body); ask = false; if ((body as { shown?: boolean }).shown) return { json: { ok: true } }; later = (body as {kind:string}).kind === "later"; unknown = false; return { json: { ok: true } }; },
     "POST /v1/git/accounts/add": (_, body) => { writes.push(body); connected = true; return { json: { account: accounts[0] } }; },
     "POST /v1/git/accounts/device": () => ({ json: { url: "https://gitlab.com/oauth/device", id: "flow", userCode: "ABC123", expires: Date.now() + 60000, interval: 1 } }),
     "POST /v1/git/accounts/poll": () => { connected = true; return { json: { state: "connected", account: accounts[0] } }; },
@@ -61,7 +61,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
     const pulls = ["Keep offline notes", "Show tide heights", "Group runs by date", "Add a wind direction key", "Restore stored routes"].slice(0, kinds.length > 1 ? 1 : 5).map((title, j) => ({
       number: 74 - j, title: i ? ["", "Restore saved routes", "Keep offline notes"][i] : title, head: ["fix/sync", "tide-chart", "group-days", "wind-key", "saved-routes"][j], author: "river", state: "OPEN", base: "main", headSha: "a".repeat(40), draft: j === 4, checks: j < 2 ? "passing" : "pending", updated: at, url: webUrl + (kind === "gitlab" ? "/-/merge_requests/" : "/pull/") + (74 - j),
     }));
-    const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: "/Users/you/phren", host: unknown || later ? { domain, kind: null } : host, available: connected, reason: unknown || later ? "unknown-host" : connected ? undefined : "auth", ask: unknown, pulls: connected ? pulls : [], current: connected ? pulls[0] : null, account: mode === "lookup" ? { id: "a0", source: "environment" } : connected ? accounts[i || active] : undefined } });
+    const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: "/Users/you/phren", host: unknown || later ? { domain, kind: null } : host, available: connected, reason: unknown || later ? "unknown-host" : connected ? undefined : "auth", ask, pulls: connected ? pulls : [], current: connected ? pulls[0] : null, account: mode === "lookup" ? { id: "a0", source: "environment" } : connected ? accounts[i || active] : undefined } });
     routes["GET /v1/projects/" + names[i] + "/git"] = read;
     byProject.set(names[i], read);
   }
@@ -110,8 +110,10 @@ test("one filter and one accounts list", async ({ page }) => {
   await expect(page.getByPlaceholder("Server address")).toBeVisible();
   await shot(page, "self-hosted");
   await page.setViewportSize({ width: 960, height: 760 });
-  await page.getByRole("combobox", { name: "Server type" }).selectOption("gitlab");
   await page.getByPlaceholder("Server address").fill("gitlab.example:8443");
+  await page.getByPlaceholder("Server address").press("Enter");
+  await expect(page.locator(".settings-page-accounts [role=status]")).toHaveText("Choose what runs on this server.");
+  await page.locator(".git-kinds").getByRole("button", { name: "GitLab" }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).press("Enter");
   await expect(page.locator(".git-signin a")).toHaveAttribute("href", /^https:\/\/gitlab.example:8443\//);
 });
@@ -120,6 +122,16 @@ test("unknown server then inline token sign-in resumes", async ({ page }) => {
   await project(page);
   const card = page.locator(".git-signin:visible");
   await expect(card).toContainText("gitlab.example");
+  await expect(card).toContainText("on this computer.");
+  await expect(page.locator('.segment[data-tab="pulls"]')).toHaveText("Requests");
+  await expect.poll(() => writes).toEqual([{ domain: "gitlab.example", shown: true }]);
+  // The next read no longer asks. The open question stays until it is answered.
+  const reads = () => h!.hook.calls.filter(c => c.path === "/v1/projects/tide-notes/git").length;
+  const before = reads();
+  await page.locator(".pj-header").getByRole("button", { name: "Projects" }).click();
+  await project(page);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(card).toContainText("gitlab.example");
   await shot(page, "unknown");
   await card.getByRole("button", { name: "GitLab" }).click();
   await expect(card.locator("a")).toHaveAttribute("href", /^https:\/\/gitlab.example\/-\/user_settings/);
@@ -127,7 +139,7 @@ test("unknown server then inline token sign-in resumes", async ({ page }) => {
   await card.locator("input").fill("test-value");
   await card.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.locator(".trains-pr-number").first()).toHaveText("!74");
-  expect(writes).toEqual([{ domain: "gitlab.example", kind: "gitlab" }, { domain: "gitlab.example", kind: "gitlab", token: "test-value" }]);
+  expect(writes).toEqual([{ domain: "gitlab.example", shown: true }, { domain: "gitlab.example", kind: "gitlab" }, { domain: "gitlab.example", kind: "gitlab", token: "test-value" }]);
 });
 test("device sign-in returns to the request list", async ({ page }) => {
   await page.context().route("https://gitlab.com/**", route => route.abort());
@@ -159,9 +171,10 @@ test("older computer keeps the original settings", async ({ page }) => {
 test("Not now leaves git available and sends a single answer", async ({ page }) => {
   const writes = await start(page, ["gitlab"], "unknown");
   await project(page);
+  await expect.poll(() => writes.length).toBe(1);
   await page.getByRole("button", { name: "Not now" }).press("Enter");
   await expect(page.locator(".git-signin:visible")).toHaveCount(0);
-  expect(writes).toEqual([{ domain: "gitlab.example", kind: "later" }]);
+  expect(writes).toEqual([{ domain: "gitlab.example", shown: true }, { domain: "gitlab.example", kind: "later" }]);
   await expect(page.locator('.pj-header button', { hasText: "Shell" })).toBeEnabled();
 });
 

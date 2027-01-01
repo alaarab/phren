@@ -21,16 +21,22 @@ export function control(label, run, kind) {
   return button;
 }
 
-export function needsLogin(data) {
+// The Hook stops asking everywhere once a question was seen. Keep the one on
+// screen in its own checkout until it is answered.
+const open = new Set();
+const question = (computer, domain, repository) => JSON.stringify([computer, domain, repository]);
+export function needsLogin(data, computer) {
   return data?.available === false && data.host?.domain &&
-    (data.reason === "auth" && data.host.kind || data.reason === "unknown-host" && data.ask);
+    (data.reason === "auth" && data.host.kind || data.reason === "unknown-host" &&
+      (data.ask || open.has(question(computer, data.host.domain, data.repository))));
 }
 
 // Keep one form across redraws of the same checkout. A detached form may
 // finish a write but cannot advance a different page or keep polling.
-export function signIn({ computer, host, project, done, cancel, here, device, user }) {
+export function signIn({ computer, host, project, repository, done, cancel, here, device, user }) {
   const { domain, kind } = host;
   const info = words(host);
+  const where = computer === "This computer" ? "this computer" : computer;
   const card = el("div", "git-signin");
   const title = el("h2", "", kind ? "Sign in to " + info.name : "Is " + domain + " GitHub Enterprise, GitLab or gitboy?");
   const body = el("div", "git-options");
@@ -55,11 +61,26 @@ export function signIn({ computer, host, project, done, cancel, here, device, us
   }
   card.append(title, el("div", "git-caption", kind
     ? [project && `See ${info.request.plural} and ${info.checks.plural} for ${project}`, computer].filter(Boolean).join(" · ")
-    : "Phren will remember your choice on " + computer + "."));
+    : "Phren will remember your choice on " + where + "."));
   if (kind) card.append(el("div", "git-address", host.apiHost || domain));
   card.append(body, status);
   if (!kind) {
-    const choose = answer => submit(() => accounts(computer, "host", { domain, kind: answer }));
+    const id = question(computer, domain, repository);
+    const choose = answer => submit(async () => {
+      const result = await accounts(computer, "host", { domain, kind: answer });
+      open.delete(id);
+      return result;
+    });
+    // Only a card the person can see counts as asked, never a background read.
+    if (!open.has(id)) {
+      const seen = new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting) || !live()) return;
+        seen.disconnect();
+        open.add(id);
+        accounts(computer, "host", { domain, shown: true }).catch(() => {});
+      });
+      seen.observe(card);
+    }
     for (const k of ["github", "gitlab", "gitboy"]) {
       body.append(control(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, () => choose(k), k));
     }
@@ -78,7 +99,7 @@ export function signIn({ computer, host, project, done, cancel, here, device, us
       return accounts(computer, "add", { ...target, ...(username ? { user: username } : {}) });
     };
     const check = () => submit(login);
-    body.append(el("div", "", "Run gh auth login on " + computer + ". Then return here. If you have several accounts, enter your username."), name, control("Check sign-in", check));
+    body.append(el("div", "", "Run gh auth login on " + where + ". Then return here. If you have several accounts, enter your username."), name, control("Check sign-in", check));
     // The computer may be remote. Also check automatically on return.
     const focus = () => { if (live() && card.getClientRects().length) check(); };
     window.addEventListener("focus", focus);
@@ -121,10 +142,10 @@ export function signIn({ computer, host, project, done, cancel, here, device, us
     if (!live()) return;
     const url = new URL(flow.url);
     if (url.origin !== "https://gitlab.com") throw new Error();
-    const open = () => window.open(url.href, "_blank", "noopener,noreferrer");
-    body.replaceChildren(el("strong", "git-address", flow.userCode), control("Open GitLab ↗", open));
+    const visit = () => window.open(url.href, "_blank", "noopener,noreferrer");
+    body.replaceChildren(el("strong", "git-address", flow.userCode), control("Open GitLab ↗", visit));
     say("Enter this code on GitLab, then return here.");
-    open();
+    visit();
     let interval = flow.interval;
     for (let count = 0; count < 900 && live() && Date.now() < flow.expires; count++) {
       await new Promise(resolve => setTimeout(resolve, Math.min(flow.expires - Date.now(), Math.max(1, interval) * 1000)));

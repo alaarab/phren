@@ -94,20 +94,38 @@ export function buildAccounts(page) {
         return control(info.name, () => login(at, { kind, domain: info.publicDomain }));
       }), control("Self-hosted", () => {
         const address = input("Server address");
-        const type = el("select");
-        type.setAttribute("aria-label", "Server type");
-        for (const k of ["github", "gitlab", "gitboy"]) type.append(new Option(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, k));
+        const status = el("div", "git-message");
+        status.setAttribute("role", "status");
+        const types = el("div", "git-kinds");
+        types.setAttribute("role", "group");
+        types.setAttribute("aria-label", "Server type");
+        let type = "";
+        for (const k of ["github", "gitlab", "gitboy"]) {
+          const pick = control(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, () => {
+            type = k;
+            status.textContent = "";
+            for (const other of types.children) other.setAttribute("aria-pressed", String(other === pick));
+          }, k);
+          pick.setAttribute("aria-pressed", "false");
+          types.append(pick);
+        }
         const next = control("Continue", () => {
+          if (!type) { status.textContent = "Choose what runs on this server."; return; }
           const domain = address.value.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/$/, "");
           try {
             if (/^[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(domain) && new URL("https://" + domain).host === domain &&
-              !["github.com", "gitlab.com"].includes(domain)) return login(at, { domain, kind: type.value });
+              !["github.com", "gitlab.com"].includes(domain)) return login(at, { domain, kind: type });
           } catch { /* show the same hint for an invalid port */ }
           address.setCustomValidity("Enter your server’s name and optional port.");
           address.reportValidity();
         });
         address.oninput = () => address.setCustomValidity("");
-        choices.replaceChildren(el("strong", "", "Self-hosted"), type, address, next, control("Back", menu));
+        address.addEventListener("keydown", event => { if (event.key === "Enter") next.click(); });
+        const row = el("div", "git-address-row");
+        row.append(address, next);
+        const back = control("Back", menu);
+        back.classList.add("git-quiet");
+        choices.replaceChildren(el("strong", "", "Self-hosted"), types, row, status, back);
         address.focus();
       }), control("Cancel", refresh));
     }

@@ -219,14 +219,13 @@ export function mountProjects(root) {
     else renderPane();
   }
 
-  let loginSource;
   function showLogin() {
     const project = state.view === "detail" && copyAt(state.detail);
     const forge = project?.forge;
     const data = forge?.data;
     login.hidden = true;
-    if (state.tab === "code" || (state.tab === "overview" && data?.reason !== "unknown-host") || !forge?.gitAccounts || !needsLogin(data) || forge.dismissed) {
-      loginSource = null;
+    if (state.tab === "code" || (state.tab === "overview" && data?.reason !== "unknown-host") || !forge?.gitAccounts || !needsLogin(data, shown.hold().computer) || forge.dismissed) {
+      delete login.dataset.key;
       login.replaceChildren();
       return false;
     }
@@ -236,11 +235,10 @@ export function mountProjects(root) {
     login.hidden = false;
     body.hidden = true;
     for (const pane of panes.values()) { pane.el.hidden = true; setOn(pane, false); }
-    if (login.firstChild && login.dataset.key === key && loginSource === data) return true;
+    if (login.firstChild && login.dataset.key === key) return true;
     login.dataset.key = key;
-    loginSource = data;
-    const here = () => state.visible && at.here() && project.forge?.data === data && store.can(at.computer, "gitAccounts");
-    login.replaceChildren(signIn({ computer: at.computer, project: at.project, here,
+    const here = () => state.visible && at.here() && login.dataset.key === key && store.can(at.computer, "gitAccounts");
+    login.replaceChildren(signIn({ computer: at.computer, project: at.project, repository: data.repository, here,
       host: { ...host, saveToken: value => connectProjectHost(at.computer, at.project, host, data.directory, value) },
       cancel() { project.forge.dismissed = true; render(); },
       done() {
@@ -280,7 +278,7 @@ export function mountProjects(root) {
         const info = words(forge.data.host);
         if (id === "pulls") label = capitalize(info.request.plural);
         if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
-      }
+      } else if (id === "pulls" && forge?.gitAccounts && forge.data?.reason === "unknown-host") label = "Requests";
       const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
       button.dataset.tab = id;
@@ -472,7 +470,7 @@ export function mountProjects(root) {
       if (state.view === "detail" && state.detail) { void loadToday(); void loadIssues(); } // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
-    hide() { state.visible = false; login.replaceChildren(); loginSource = null; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
+    hide() { state.visible = false; login.replaceChildren(); delete login.dataset.key; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
     /** Every project loaded so far, each once (⌘K lists them), with the computer whose copy of its store answers for it. */
     projects() {
       return projectList().map((p) => {

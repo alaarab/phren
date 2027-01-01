@@ -1006,7 +1006,7 @@ export function openChanges(el, ctx) {
     const t = terms();
     const prBtn = button(existing ? `${t.short} ${t.ref}${existing}` : `Create ${t.short}`, "chg-btn stage", () => {
       if (existing) window.open(plan.pull.url, "_blank", "noopener");
-      else if (hasAccounts() && (!identity(state.pulls?.account) || needsLogin(state.pulls))) { dismissed = ""; selectView("pulls"); }
+      else if (hasAccounts() && (!identity(state.pulls?.account) || needsLogin(state.pulls, computer))) { dismissed = ""; selectView("pulls"); }
       else if (plan.pull && plan.pull.open) openPrSheet(s);
     });
     prBtn.disabled = !plan.pull || !!state.busy || (!existing && !s.repository);
@@ -1289,14 +1289,14 @@ export function openChanges(el, ctx) {
     if (hasAccounts() && res.available !== false && res.host?.kind && !identity(res.account)) {
       body.appendChild(div("chg-log-meta", "Check your login in Settings › Accounts before posting."));
     }
-    if (hasAccounts() && needsLogin(res)) {
+    if (hasAccounts() && needsLogin(res, computer)) {
       const key = JSON.stringify([state.worktree, res.repository, res.host, res.account?.id]);
       if (key !== dismissed) {
         if (login?.key !== key) {
           const here = () => visible && state.view === "pulls" && login?.key === key;
           const host = { ...res.host, saveToken: token => hookPost(computer, "/v1/git/host-token",
             scopeBody({ token, expectedHost: res.host.apiHost, expectedRepository: res.repository })) };
-          login = { key, card: signIn({ computer, host, project: projectOf(ctx.child), here,
+          login = { key, card: signIn({ computer, host, project: projectOf(ctx.child), repository: res.repository, here,
             cancel() { dismissed = key; login = null; render(); },
             done() { login = null; state.pulls = null; render(); refresh(true); },
           }) };
