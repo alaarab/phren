@@ -10,7 +10,7 @@ test.afterAll(() => unlink());
 test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
 
 const shot = async (page: Page, name: string) => {
-  if (process.env.HOST_SHOTS) await page.screenshot({ path: process.env.HOST_SHOTS + "/" + name + ".png" });
+  if (process.env.HOST_SHOTS) await page.screenshot({ path: process.env.HOST_SHOTS + "/" + name + ".png", animations: "disabled" });
 };
 const domains = { github: "github.com", gitlab: "gitlab.com", gitboy: "gitboy.test" };
 type Kind = keyof typeof domains;
@@ -37,6 +37,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
       repo: domains[kind] + "/team/" + names[i], number: 17 + i, title: ["Sort notes by date", "Keep the last route", "Fix joystick tools"][i],
       url: "https://" + domains[kind] + "/team/" + names[i] + "/issues/" + (17 + i), updatedAt: at, state: "open",
     })) } }),
+    "POST /v1/git/accounts/check": () => ({ json: { account: accounts[0] } }),
     "POST /v1/git/accounts/list": () => ({ json: { accounts, gitlabDevice: mode === "device" } }),
     "POST /v1/git/accounts/host": (_, body) => { writes.push(body); later = (body as {kind:string}).kind === "later"; unknown = false; return { json: { ok: true } }; },
     "POST /v1/git/accounts/add": (_, body) => { writes.push(body); connected = true; return { json: { account: accounts[0] } }; },
@@ -44,6 +45,15 @@ async function start(page: Page, kinds: Kind[], mode = "") {
     "POST /v1/git/accounts/poll": () => { connected = true; return { json: { state: "connected", account: accounts[0] } }; },
     "POST /v1/git/pr/merge": (_, body) => { writes.push(body); active = 1; return { status: 409, json: { code: "git-account-changed" } }; },
   };
+  if (mode === "create") {
+    routes["POST /v1/git/status"] = () => ({ json: {
+      repository: "/Users/you/phren", files: [], branch: "new-route", defaultBranch: "main", upstream: "origin/new-route", ahead: 0,
+    } });
+    routes["POST /v1/git/pr"] = (_, body) => {
+      writes.push(body);
+      return { json: { ok: true, host: { kind: "gitlab", name: "GitLab" }, url: "https://gitlab.com/team/tide-notes/-/merge_requests/75" } };
+    };
+  }
   for (const [i, kind] of kinds.entries()) {
     const domain = mode === "unknown" ? "gitlab.example" : domains[kind];
     const webUrl = "https://" + domain + "/team/" + names[i];
@@ -51,7 +61,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
     const pulls = ["Keep offline notes", "Show tide heights", "Group runs by date", "Add a wind direction key", "Restore stored routes"].slice(0, kinds.length > 1 ? 1 : 5).map((title, j) => ({
       number: 74 - j, title: i ? ["", "Restore saved routes", "Keep offline notes"][i] : title, head: ["fix/sync", "tide-chart", "group-days", "wind-key", "saved-routes"][j], author: "river", state: "OPEN", base: "main", headSha: "a".repeat(40), draft: j === 4, checks: j < 2 ? "passing" : "pending", updated: at, url: webUrl + (kind === "gitlab" ? "/-/merge_requests/" : "/pull/") + (74 - j),
     }));
-    const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: "/Users/you/phren", host: unknown || later ? { domain, kind: null } : host, available: connected, reason: unknown || later ? "unknown-host" : connected ? undefined : "auth", ask: unknown, pulls: connected ? pulls : [], current: connected ? pulls[0] : null, account: connected ? accounts[i || active] : undefined } });
+    const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: "/Users/you/phren", host: unknown || later ? { domain, kind: null } : host, available: connected, reason: unknown || later ? "unknown-host" : connected ? undefined : "auth", ask: unknown, pulls: connected ? pulls : [], current: connected ? pulls[0] : null, account: mode === "lookup" ? { id: "a0", source: "environment" } : connected ? accounts[i || active] : undefined } });
     routes["GET /v1/projects/" + names[i] + "/git"] = read;
     byProject.set(names[i], read);
   }
@@ -166,7 +176,7 @@ test("Changes accepts a token in the narrow pane and continues", async ({ page }
   await expect(card.locator("a")).toHaveAttribute("href", /^https:\/\/gitlab.com\/-\/user_settings/);
   await card.locator("input").fill("test-value");
   await card.locator("input").press("Enter");
-  await expect(page.locator(".chg-req-num")).toHaveText("!74");
+  await expect(page.locator(".chg-req-num")).toHaveText(["!74", "!73", "!72", "!71", "!70"]);
   expect(writes).toEqual([{ domain: "gitlab.com", kind: "gitlab", token: "test-value" }]);
 });
 
@@ -190,4 +200,23 @@ test("Accounts names the computer and only checks the chosen login", async ({ pa
   await page.getByRole("button", { name: "Check again", exact: true }).press("Enter");
   await expect.poll(() => h?.peerHook?.calls.filter(c => c.path.endsWith("accounts/check")).length).toBe(1);
   expect(h.hook.calls.some(c => c.path.endsWith("accounts/check"))).toBe(false);
+});
+
+test("a login without a local name is identified before confirming", async ({ page }) => {
+  await start(page, ["github"], "lookup");
+  await page.locator(".home-pull").first().click();
+  await page.locator(".chg-merge .merge").click();
+  await expect(page.locator(".chg-merge-ask")).toContainText("@sam");
+  expect(h?.hook.calls.some(c => c.path === "/v1/git/accounts/check")).toBe(true);
+});
+
+test("creating a draft uses the displayed login", async ({ page }) => {
+  const writes = await start(page, ["gitlab"], "create");
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator(".sb-row").first().click();
+  await page.getByRole("button", { name: "Create MR", exact: true }).click();
+  await expect(page.locator(".chg-sheet-card")).toContainText("@sam on This computer");
+  await page.getByRole("button", { name: "Open as draft", exact: true }).click();
+  await expect(page.locator(".chg-notice")).toContainText("Merge request opened");
+  expect(writes).toMatchObject([{ draft: true, expectedAccount: "a0", head: "new-route" }]);
 });
