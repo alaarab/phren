@@ -54,7 +54,7 @@ test("editor theme changes preserve settings and show the active list selection"
     return [editor.get("fontSize"), editor.get("minimap.enabled"), editor.get("scrollBeyondLastLine")];
   });
   expect.soft(await settings()).toEqual([13, false, false]);
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const { monaco } = (window as any).PhrenEditorHost;
     const el = document.createElement("div");
     el.style.cssText = "position:fixed;inset:0;z-index:999";
@@ -66,24 +66,20 @@ test("editor theme changes preserve settings and show the active list selection"
       }] }),
     });
     el.id = "suggest-check";
-    monaco.editor.create(el, { value: "sampleWord\nsam", language: "plaintext" });
+    // VS Code discards a text nobody holds once the suggestions let go of it,
+    // and the list with it. The app's own files are registered; hold this one.
+    const held = await monaco.editor.createModelReference(monaco.Uri.file("/suggest-check.txt"), "sampleWord\nsam");
+    monaco.editor.create(el, { model: held.object.textEditorModel });
   });
-  // The workbench can dismiss suggestions as it finishes configuring the new
-  // editor. Reopen if needed and sample both colours on the same visible row.
   const row = page.locator("#suggest-check .suggest-widget .monaco-list-row.focused").first();
-  await expect(async () => {
-    if (!await row.isVisible()) {
-      await page.locator("#suggest-check .view-line").last().click();
-      await page.keyboard.press("End");
-      await page.keyboard.press("Control+Space");
-    }
-    await expect(row).toBeVisible({ timeout: 1000 });
-    const colours = await row.evaluate(el => {
-      const style = getComputedStyle(el);
-      return [style.backgroundColor, style.color];
-    }, undefined, { timeout: 1000 });
-    expect(colours).toEqual(["rgb(227, 222, 236)", "rgb(52, 48, 61)"]);
-  }).toPass({ timeout: 8000 });
+  await page.locator("#suggest-check .view-line").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Control+Space");
+  await expect(row).toBeVisible();
+  await expect.poll(() => row.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color];
+  })).toEqual(["rgb(227, 222, 236)", "rgb(52, 48, 61)"]);
 });
 
 test("the editor picker tracks the app, resets an override and drops a missing theme", async ({ page }) => {
