@@ -105,7 +105,16 @@ export async function defaultBranch(root: string, remote = "origin"): Promise<st
   return branches.has("main") ? "main" : branches.has("master") ? "master" : null;
 }
 
-export interface GitStatusFile { path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }
+// Include inode and change time so atomic replacements and same-size saves
+// invalidate a review without reading large files on every status poll.
+async function fingerprint(root: string, file: string): Promise<string> {
+  const info = await lstat(path.join(root, file), { bigint: true }).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("-") : "missing";
+}
+
+export interface GitStatusFile { fingerprint?: string; path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }
 export interface GitStatus {
   repository: string; observedAt: string; truncated: boolean; countsComplete: boolean; totalFiles: number;
   branch: string; upstream: string | null; ahead: number; behind: number;
@@ -167,6 +176,9 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     if (files.length >= MAX_STATUS_ROWS) break;
     const directory = file.endsWith("/");
     files.push({ path: file, status: "?", staged: false, ...(directory ? { ...UNKNOWN_COUNTS, directory: true } : await untrackedCounts(root, file)) });
+  }
+  for (const row of files) {
+    if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
   }
   const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
   return { repository: root, observedAt: new Date().toISOString(), truncated,
@@ -618,7 +630,7 @@ export async function gitUnstage(cwd: string, paths: unknown): Promise<Json> {
 
 /** Destructive: tracked files go back to the index, untracked files are
  * removed. The phone confirms first; no `-d` (directories) and no `-x`. */
-export async function gitDiscard(cwd: string, paths: unknown): Promise<Json> {
+export async function gitDiscard(cwd: string, paths: unknown, fingerprints?: unknown): Promise<Json> {
   const root = await repository(cwd);
   treeCache.delete(root);
   try {
@@ -634,7 +646,10 @@ export async function gitDiscard(cwd: string, paths: unknown): Promise<Json> {
       }
     }
     const untracked = new Set((await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean));
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
+      if (!Array.isArray(fingerprints) || fingerprints[index] !== await fingerprint(root, file)) {
+        throw new BridgeError(409, "File changed. Review the changes again before discarding.");
+      }
       const literal = `:(literal)${file}`;
       if (untracked.has(file)) await git(root, "clean", "-f", "--", literal);
       else await git(root, "checkout", "--", literal);

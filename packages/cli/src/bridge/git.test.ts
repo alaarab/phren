@@ -134,18 +134,23 @@ describe("git routes", () => {
     } finally { await rm(outside, { recursive: true, force: true }); }
   });
 
+  async function discardReviewed(root: string, paths: string[]) {
+    const { files } = await gitStatus(root);
+    return gitDiscard(root, paths, paths.map(file => files.find(row => !row.staged && row.path === file)?.fingerprint));
+  }
+
   it("handles deleted files and literal pathspec characters without touching their neighbors", async () => {
     const { root, git } = await repository();
     await rm(path.join(root, "folder"), { recursive: true });
     await gitStage(root, ["folder/inner.txt"]);
     await gitUnstage(root, ["folder/inner.txt"]);
-    await gitDiscard(root, ["folder/inner.txt"]);
+    await discardReviewed(root, ["folder/inner.txt"]);
     expect((await readFile(path.join(root, "folder/inner.txt"), "utf8")).replace(/\r\n/g, "\n")).toBe("one\n");
     // Windows file names cannot contain "*", so the literal pathspec file is POSIX-only.
     if (process.platform !== "win32") {
       await writeFile(path.join(root, "*.txt"), "literal\n");
       await writeFile(path.join(root, "keep.txt"), "keep\n");
-      await gitDiscard(root, ["*.txt"]);
+      await discardReviewed(root, ["*.txt"]);
       expect(await readFile(path.join(root, "keep.txt"), "utf8")).toBe("keep\n");
     }
     await mkdir(path.join(root, "untracked-dir"));
@@ -242,11 +247,20 @@ describe("git routes", () => {
     expect(back.files.find(entry => entry.path === "root.txt" && !entry.staged)).toMatchObject({ status: "M" });
   });
 
+  it.each(["root.txt", "new.txt"])("refuses discard after another save to %s", async file => {
+    const { root } = await repository();
+    await writeFile(path.join(root, file), "reviewed");
+    const [row] = (await gitStatus(root)).files;
+    await writeFile(path.join(root, file), "replaced");
+    await expect(gitDiscard(root, [file], [row.fingerprint])).rejects.toMatchObject({ status: 409 });
+    expect(await readFile(path.join(root, file), "utf8")).toBe("replaced");
+  });
+
   it("restores a tracked file and removes an untracked one on discard", async () => {
     const { root } = await repository();
     await writeFile(path.join(root, "root.txt"), "rewritten\n");
     await writeFile(path.join(root, "untracked.txt"), "new\n");
-    await gitDiscard(root, ["root.txt", "untracked.txt"]);
+    await discardReviewed(root, ["root.txt", "untracked.txt"]);
     expect((await readFile(path.join(root, "root.txt"), "utf8")).replace(/\r\n/g, "\n")).toBe("one\n");
     await expect(stat(path.join(root, "untracked.txt"))).rejects.toThrow();
     expect((await gitStatus(root)).files).toEqual([]);

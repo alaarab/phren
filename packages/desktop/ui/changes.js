@@ -448,7 +448,7 @@ export function openChanges(el, ctx) {
   const doUnstage = (f) => write(() => hookPost(computer, "/v1/git/unstage", scopeBody({ paths: [f.path], expectedRepository: repo() })));
   const doStageAll = () => staging.stageAll();
 
-  const doDiscard = () => write(() => hookPost(computer, "/v1/git/discard", scopeBody({ paths: [state.confirm.path], expectedRepository: repo() })));
+  const doDiscard = () => write(() => hookPost(computer, "/v1/git/discard", scopeBody({ paths: [state.confirm.path], fingerprints: [state.confirm.fingerprint], expectedRepository: repo() })));
 
   async function doCommit() {
     if (state.busy) return;
@@ -787,7 +787,7 @@ export function openChanges(el, ctx) {
   function renderRowMenu(f) {
     const menu = div("chg-row-menu");
     menu.onclick = (e) => e.stopPropagation();
-    menu.appendChild(button("Discard", "chg-row-item danger", () => { state.rowMenu = null; state.confirm = { kind: "discard", path: f.path }; render(); }));
+    menu.appendChild(button("Discard", "chg-row-item danger", () => { state.rowMenu = null; state.confirm = { kind: "discard", path: f.path, fingerprint: f.fingerprint }; render(); }));
     return menu;
   }
 
