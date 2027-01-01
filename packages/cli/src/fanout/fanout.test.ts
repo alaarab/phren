@@ -16,7 +16,7 @@ afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
 /** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
  * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
-async function startFakeWorker({ slowPs = false } = {}) {
+async function startFakeWorker({ slowPs = false, full = false } = {}) {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
   const computer = "11111111-1111-4111-8111-111111111111";
@@ -35,7 +35,8 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "provider.cjs"), `
     process.on("SIGTERM", () => {});
-    setInterval(() => {}, 1000);
+    setTimeout(() => process.exit(0), 20000);
+    if (${full}) setInterval(() => process.stdout.write("event"), 100);
     require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
   `);
   const options = { store: root, provider: "codex" as const, model: "test", label: "worker", worktree: root, prompt: "brief", reason: "test" };
@@ -43,6 +44,17 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
   const launcher = new URL("./launcher.ts", import.meta.url).href;
   const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { launch } from ${JSON.stringify(launcher)};
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    if (${full}) {
+      const write = fs.writeSync;
+      let writes = 0;
+      fs.writeSync = function(fd, data, ...args) {
+        if (typeof data === "string" && data.startsWith("event") && ++writes === 2) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        return write.call(this, fd, data, ...args);
+      };
+      syncBuiltinESMExports();
+    }
     process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100 });
   `], { env, stdio: "ignore" });
   const closed = once(wrapper, "close");
@@ -221,3 +233,14 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"session_i
   expect(readJob(temp.path, reservation.manifest.id)).toMatchObject({ status: "failed", exitCode: 0, session: "00000000-0000-4000-8000-000000000003" });
   expect(JSON.parse(fs.readFileSync(path.join(reservation.job, "blocked.json"), "utf8"))).toMatchObject({ type: "permission", pattern: "Bash ls /" });
 });
+it.skipIf(process.platform === "win32")("supervises a resistant provider after an event write fails", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ full: true });
+  try {
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(1), { timeout: 8_000 });
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
+  } finally {
+    await cleanup();
+  }
+}, 15_000);

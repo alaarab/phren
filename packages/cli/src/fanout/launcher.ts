@@ -157,10 +157,17 @@ export async function launch(options: JobOptions, reservation = createJob(option
   if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
   let refused: { type: string; pattern: string; message: string } | undefined;
   const watchdog = new LoopWatchdog();
-  const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; writeManifest(job, manifest); } };
+  let writeFailed = false;
+  const persist = (write: () => void) => {
+    if (writeFailed) return false;
+    try { write(); return true; }
+    catch { writeFailed = true; kill(); return false; }
+  };
+  const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; persist(() => writeManifest(job, manifest)); } };
   const events = (chunk: Buffer | string) => {
     options.onOutput?.();
-    fs.writeSync(out, typeof chunk === "string" ? chunk : chunk.toString("utf8")); pending += chunk.toString();
+    if (!persist(() => fs.writeSync(out, chunk.toString()))) return;
+    pending += chunk.toString();
     let newline: number;
     while ((newline = pending.indexOf("\n")) >= 0) {
       const line = pending.slice(0, newline); pending = pending.slice(newline + 1);
@@ -169,13 +176,13 @@ export async function launch(options: JobOptions, reservation = createJob(option
     if (pending.length > 1_048_576) pending = "";
   };
   if (!adapter.drive) child.stdout?.on("data", events);
-  child.stderr?.on("data", (chunk: Buffer) => { options.onOutput?.(); fs.writeSync(err, chunk); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
+  child.stderr?.on("data", (chunk: Buffer) => { options.onOutput?.(); persist(() => fs.writeSync(err, chunk)); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
   child.stdin?.on("error", () => {});
   child.stdin?.end(adapter.drive ? undefined : options.prompt);
   const closed = new Promise<number>(resolve => {
     let spawnFailed = false;
     child.once("error", error => {
-      fs.writeSync(err, `${error.message}\n`);
+      persist(() => fs.writeSync(err, `${error.message}\n`));
       spawnFailed = true;
     });
     child.once("close", code => {
@@ -187,8 +194,10 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const timer = setInterval(() => {
     const reason = watchdog.reason();
     if (!reason) return;
-    fs.writeFileSync(path.join(job, "looped.txt"), reason + "\n", { mode: 0o600 });
-    atomicWriteText(path.join(job, "blocked.json"), JSON.stringify({ type: "tool_loop", pattern: "", message: reason, at: new Date().toISOString() }));
+    persist(() => {
+      fs.writeFileSync(path.join(job, "looped.txt"), reason + "\n", { mode: 0o600 });
+      atomicWriteText(path.join(job, "blocked.json"), JSON.stringify({ type: "tool_loop", pattern: "", message: reason, at: new Date().toISOString() }));
+    });
     kill();
   }, 30_000);
   let exitCode: number;
@@ -197,7 +206,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     // worker's, and the server stops once the session is done.
     const driven = await Promise.race([
       adapter.drive(child, { ...options, worktree: manifest.worktree, job, jobId: manifest.id, password, emit: events, session: record })
-        .catch(error => { fs.writeSync(err, `${error instanceof Error ? error.message : String(error)}\n`); return 1; }),
+        .catch(error => { persist(() => fs.writeSync(err, `${error instanceof Error ? error.message : String(error)}\n`)); return 1; }),
       closed.then(code => code === 0 ? 1 : code)]);
     kill();
     await closed;
@@ -206,7 +215,16 @@ export async function launch(options: JobOptions, reservation = createJob(option
   clearInterval(timer);
   options.signal?.removeEventListener("abort", cancel);
   for (const signal of signals) process.off(signal, cancel);
-  fs.closeSync(out); fs.closeSync(err);
+  for (const fd of [out, err]) {
+    try { fs.closeSync(fd); } catch { writeFailed = true; }
+  }
+  if (writeFailed) {
+    console.error("Could not save worker output.");
+    const now = new Date().toISOString();
+    try { fs.writeFileSync(path.join(job, "exit.txt"), "1\n", { mode: 0o600 }); } catch { /* Disk may still be full. */ }
+    try { writeManifest(job, { ...manifest, status: "failed", exitCode: 1, updatedAt: now, finishedAt: now }); } catch { /* Best effort. */ }
+    return 1;
+  }
   const blockedFile = path.join(job, "blocked.json"), refusal = refused ?? stderrRefusal(stderr);
   if (refusal && !fs.existsSync(blockedFile)) atomicWriteText(blockedFile, JSON.stringify({ ...refusal, at: new Date().toISOString() }));
   const blocked = fs.existsSync(blockedFile);
