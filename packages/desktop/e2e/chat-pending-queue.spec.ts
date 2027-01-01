@@ -41,8 +41,7 @@ test("Hook-held messages survive re-opening, edit, cancel and send now through t
   await openChat(page, harness.url, "Queue parity", "The session token is dropped");
   const input = page.locator(".pc-input");
   await input.fill("Review after this turn");
-  await input.press("Enter");
-  await page.getByRole("button", { name: "After this turn", exact: true }).click();
+  await sendAfterTurn(page);
   const queue = page.locator(".pc-held-queue");
   await expect(queue).toContainText("Waiting for this turn to end");
   await expect(input).toHaveValue("");
@@ -62,8 +61,8 @@ test("Hook-held messages survive re-opening, edit, cancel and send now through t
   expect(sent.target.session).toBe("queue-chat");
   expect(sent.deliveryId).not.toBe(items[0].id);
 
-  await input.fill("Cancel this follow-up"); await input.press("Enter");
-  await page.getByRole("button", { name: "After this turn", exact: true }).click();
+  await input.fill("Cancel this follow-up");
+  await sendAfterTurn(page);
   await expect(queue).toContainText("Cancel this follow-up");
   await queue.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(queue).toBeHidden();
@@ -151,8 +150,7 @@ for (const scenario of ["confirmed enqueue", "failed upload", "failed upload wit
       el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
     }, text);
     await expect(page.locator(".pc-primary")).toBeEnabled();
-    await input.press("Enter");
-    await page.getByRole("button", { name: later ? "After this turn" : "Send now", exact: true }).click();
+    if (later) await sendAfterTurn(page); else await input.press("Enter");
     await expect.poll(() => !!pending).toBe(true);
     await close();
     if (otherDraft) {
@@ -204,7 +202,6 @@ test("a rejected replacement recovered and sent once stays out of the draft on r
   await expect(input).toHaveValue(item.text);
   await expect(queue).toBeHidden();
   await input.press("Enter");
-  await page.locator(".pc-send-choice", { hasText: "Send now" }).click();
   await expect.poll(() => harness!.hook.calls.find(c => c.path === "/v1/prompt")?.body).toMatchObject({ text: item.text });
   await close();
   await reopen();
@@ -235,19 +232,33 @@ async function openAgentQueue(page: Page) {
   return { input: page.locator(".pc-input"), queue: page.locator(".pc-held-queue"), sends, row };
 }
 
+/** Right-click on Send, and the choice that holds the message until the turn ends. */
+async function sendAfterTurn(page: Page) {
+  await page.locator(".pc-primary").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "After this turn", exact: true }).click();
+}
+
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
 test("a queued message is shown once, from sending it until its turn starts", async ({ page }) => {
   const { input, queue, sends, row } = await openAgentQueue(page);
   await input.fill("Then run the tests");
   await input.press("Enter");
-  await expect(page.locator(".pc-pending-state")).toHaveText("Queued");
+  // One press sends: no question, a bubble in the chat with a clock, and the cursor stays in the box.
+  const waiting = page.locator(".ct-waits", { hasText: "Then run the tests" });
+  await expect(waiting.getByLabel("Waiting for the agent")).toBeVisible();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(input).toBeFocused();
   await expect(page.getByText("Then run the tests")).toHaveCount(1);
   const [{ deliveryId }] = sends();
   row(20, "Then run the tests", { phrenQueued: true, phrenDeliveryId: deliveryId });
-  await expect(queue.getByRole("button", { name: "Send now", exact: true })).toBeVisible();
+  await waiting.getByRole("button", { name: /^Waiting for the agent/ }).click();
+  await expect(page.getByRole("menuitem")).toHaveText(["Send now", "Edit", "Cancel"]);
+  await page.keyboard.press("Escape");
+  await expect(queue).toBeHidden();
   await expect(page.getByText("Then run the tests")).toHaveCount(1);
   row(21, "Then run the tests", { phrenDeliveryId: deliveryId });
+  await expect(page.locator(".ct-waits")).toHaveCount(0);
   await expect(page.locator(".ct-user-bubble", { hasText: "Then run the tests" })).toBeVisible();
   await expect(queue).toBeHidden();
   await expect(page.getByText("Then run the tests")).toHaveCount(1);
@@ -262,10 +273,14 @@ test("a queued picture is named once, and Edit brings the picture itself back", 
   await input.press("Enter");
   await expect.poll(sends).toHaveLength(1);
   row(20, "[Image #1] Look at this\n\nAttached files on this computer:\n/tmp/shot.png", { phrenQueued: true });
-  await expect(page.locator(".pc-held-text")).toHaveText("Look at this");
-  await expect(page.locator(".pc-held-files")).toHaveText("Attached: shot.png");
+  const waiting = page.locator(".ct-waits");
+  await expect(waiting.locator(".ct-user-bubble")).toContainText("Look at this");
+  await expect(waiting.locator(".ct-waiting-files")).toHaveText("Attached: shot.png");
   await expect(page.getByText("Look at this")).toHaveCount(1);
-  await queue.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(queue).toBeHidden();
+  await waiting.getByRole("button", { name: /^Waiting for the agent/ }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect(waiting).toHaveCount(0);
   await expect(input).toHaveValue("Look at this");
   await expect(page.locator(".pc-attach")).toHaveCount(1);
   await expect(page.locator(".pc-pending-row")).toHaveCount(0);
@@ -297,15 +312,13 @@ test("Send now after a queue request without an answer takes the queued one back
     return route.fulfill({ status: 504, json: { error: "No answer" } });
   });
   await input.fill("Only once");
-  await input.press("Enter");
-  await page.getByRole("button", { name: "After this turn", exact: true }).click();
+  await sendAfterTurn(page);
   // It reached the Hook after all, too late for the list the app has seen.
   await page.route("**/v1/prompt/after-turn/cancel", route => { items.push(late); return route.fallback(); });
   await expect(input).toHaveValue("Only once");
   await expect.poll(() => id).not.toBe("");
   await expect(page.locator(".pc-primary")).toBeEnabled();
   await input.press("Enter");
-  await page.locator(".pc-send-choice", { hasText: "Send now" }).click();
   await expect.poll(() => harness!.hook.calls.filter(call => call.path === "/v1/prompt").length).toBe(1);
   // The same id, so the Hook refuses the queue request should it still arrive.
   expect(harness!.hook.calls.find(call => call.path === "/v1/prompt")!.body).toMatchObject({ text: "Only once", deliveryId: id });

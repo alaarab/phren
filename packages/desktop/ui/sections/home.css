@@ -97,6 +97,10 @@ button.home-quota-row:hover .handoff-link { color: var(--accent); }
 .home-low { align-items: center; }
 .home-low-chat { border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; padding: 0; }
 .home-low-usage { color: var(--waiting); font-size: 12px; overflow-wrap: anywhere; }
+.home .home-row.home-low { grid-template-columns: 8px minmax(0, 1fr) auto auto; padding-block: 5px; row-gap: 2px; }
+.home .home-low > .home-low-chat > .home-low-usage { grid-area: 1 / 3; align-self: center; white-space: nowrap; }
+.home .home-low .home-row-sub { white-space: nowrap; display: block; }
+.home .home-low > .home-act { grid-area: 1 / 4 / 3 / 5; margin-left: 4px; }
 .home-handoff-row.handed-off > .home-handoff-chat { opacity: .6; }
 .home-handoff-row { flex-direction: column; align-items: stretch; gap: 4px; width: 100%; box-sizing: border-box; }
 .home-handoff-row:hover, .home-handoff-row:focus-within { background: var(--card); }
