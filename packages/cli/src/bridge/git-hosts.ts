@@ -361,15 +361,15 @@ const github: GitHostProvider = {
       const gh = githubCaller(root, request.repository, host);
       const lines = async (route: string, filter: string) => (await gh.run(["api", "--paginate", `repos/${gh.slug}/${route}?per_page=100`, "--jq", `.[] | ${filter} | tojson`])).split("\n").filter(Boolean).map(line => JSON.parse(line) as Json);
       const pull = JSON.parse(await gh.run(["api", `repos/${gh.slug}/pulls/${request.number}`])) as Json, at = (value: unknown) => (value ?? {}) as Json;
-      const [viewer, files, remarks, reviews] = await Promise.all([gh.run(["api", "user", "--jq", ".login"]).then(text => text.trim().toLowerCase()),
+      const [account, files, remarks, reviews] = await Promise.all([gh.run(["api", "user", "--jq", ".login"]).then(text => text.trim()),
         lines(`pulls/${request.number}/files`, "{path: .filename, oldPath: .previous_filename, status, additions, deletions, patch}"),
         lines(`pulls/${request.number}/comments`, "{id, author: .user.login, at: .created_at, body, path, side, line}"),
         lines(`pulls/${request.number}/reviews`, "select(.submitted_at) | {id, author: .user.login, body, state, sha: .commit_id}")]);
-      const mine = (row: Json) => !!viewer && String(row.author ?? "").toLowerCase() === viewer, headSha = String(at(pull.head).sha ?? "");
+      const viewer = account.toLowerCase(), mine = (row: Json) => !!viewer && String(row.author ?? "").toLowerCase() === viewer, headSha = String(at(pull.head).sha ?? "");
       const verdict = (state: unknown): ReviewVerdict | undefined => state === "APPROVED" ? "approve" : state === "CHANGES_REQUESTED" ? "changes" : undefined;
       const said = reviews.filter(mine), last = said.filter(row => verdict(row.state) || row.state === "DISMISSED").at(-1), standing = last?.sha === headSha ? verdict(last.state) : undefined;
       return { number: request.number, title: String(pull.title ?? ""), url: String(pull.html_url ?? ""), author: String(at(pull.user).login ?? ""), head: String(at(pull.head).ref ?? ""), base: String(at(pull.base).ref ?? ""),
-        state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed", headSha, own: !!viewer && String(at(pull.user).login ?? "").toLowerCase() === viewer, changesNeedWords: true,
+        state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed", headSha, account, own: !!viewer && String(at(pull.user).login ?? "").toLowerCase() === viewer, changesNeedWords: true,
         files: files.map((row): ReviewFile => ({ path: String(row.path), ...(row.oldPath ? { oldPath: String(row.oldPath) } : {}), status: row.status === "added" ? "A" : row.status === "removed" ? "D" : row.status === "renamed" ? "R" : "M",
           additions: Number(row.additions) || 0, deletions: Number(row.deletions) || 0, ...(typeof row.patch === "string" ? { patch: row.patch } : {}) })), truncated: Number(pull.changed_files) > files.length,
         remarks: remarks.map(row => ({ id: `l${row.id}`, author: String(row.author ?? ""), own: mine(row), at: String(row.at ?? ""), body: String(row.body ?? ""), path: String(row.path ?? ""), side: row.side === "LEFT" ? "old" : "new", line: typeof row.line === "number" ? row.line : null })),

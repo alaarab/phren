@@ -12,7 +12,9 @@ import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json } from "./protoc
  * request, until a person sends them as one review. The draft outlives a
  * restart. Nothing is sent by itself, and nothing twice: before each sending
  * the request is read again, and what the host already has counts as sent, also
- * when its answer never arrived. A branch that moved stops the sending.
+ * when its answer never arrived; while that is open, an edit reads first too.
+ * A branch that moved, lines that read differently, or another account than
+ * the one it was written with stop the sending. None of them drops a word.
  */
 const MAX_DRAFTS = 100;
 const MAX_NOTES = 200;
@@ -22,37 +24,59 @@ const noteSchema = z.object({
   /** Null once the commit under review no longer has it. */
   line: z.number().int().positive().nullable(),
   /** The line as it read when it was commented on, and where that was. */
-  text: z.string().max(2000), from: z.object({ line: z.number().int().positive(), sha: z.string().max(64) }).strict(),
+  text: z.string().max(2000), near: z.tuple([z.string().max(2000).nullable(), z.string().max(2000).nullable()]).optional(), from: z.object({ line: z.number().int().positive(), sha: z.string().max(64) }).strict(),
   body: z.string().trim().min(1).max(10_000), sent: z.literal(true).optional(),
 }).strict();
 const draftSchema = z.object({
   /** `domain/owner/repo`, and the request's number in it. */
   remote: z.string().min(1).max(1024), number: z.number().int().positive(),
+  /** The account it was written with. It goes out in no other name. */
+  account: z.string().max(255),
   /** The commit the person looked at. */
   headSha: z.string().regex(/^[0-9a-f]{7,64}$/),
   verdict: z.enum(["comment", "approve", "changes"]), body: z.string().max(20_000),
   notes: z.array(noteSchema).max(MAX_NOTES),
-  /** Set before the first thing goes out: what was there before, so that what appears later is known as this review's. */
-  sending: z.object({ known: z.array(z.string().max(100)).max(5000), bodySent: z.literal(true).optional() }).strict().optional(),
+  /** Set before the first thing goes out. `known`: what was there before or is accounted for, so that anything else of this
+   * account is this review's. `said`: the text of it that arrived; `gave`: the verdict that did. */
+  sending: z.object({ known: z.array(z.string().max(100)).max(6000), said: z.string().max(200_000).optional(),
+    gave: z.object({ verdict: z.enum(["comment", "approve", "changes"]), headSha: z.string().max(64).optional() }).strict().optional() }).strict().optional(),
   rev: z.number().int().min(0), changedAt: z.string().datetime(),
 }).strict();
 export type ReviewDraft = z.infer<typeof draftSchema>;
 const fileSchema = z.object({ version: z.literal(1), drafts: z.array(draftSchema).max(MAX_DRAFTS) }).strict();
 const inputSchema = z.object({
-  headSha: draftSchema.shape.headSha, verdict: draftSchema.shape.verdict, body: draftSchema.shape.body,
-  notes: z.array(z.object({ id: z.string().uuid(), path: noteSchema.shape.path, side: noteSchema.shape.side, line: noteSchema.shape.line, body: noteSchema.shape.body }).strict()).max(MAX_NOTES),
+  headSha: draftSchema.shape.headSha, account: draftSchema.shape.account, verdict: draftSchema.shape.verdict, body: draftSchema.shape.body,
+  /** `text` and `from` say where a new comment was written; a saved one keeps its own. */
+  notes: z.array(z.object({ id: z.string().uuid(), path: noteSchema.shape.path, side: noteSchema.shape.side, body: noteSchema.shape.body, text: noteSchema.shape.text, from: noteSchema.shape.from }).strict()).max(MAX_NOTES),
   rev: z.number().int().min(0),
 }).strict();
 
 const same = (a: string, b: string) => a.replace(/\r\n/g, "\n").trim() === b.replace(/\r\n/g, "\n").trim();
 
-/** Where a comment stands on another commit: the same line, or the one line of its file that reads the same. */
-export function placeNote(note: Pick<ReviewDraft["notes"][number], "path" | "side" | "line" | "text">, files: readonly ReviewFile[]): { path: string; line: number | null } {
+type Note = ReviewDraft["notes"][number];
+type Near = NonNullable<Note["near"]>;
+const cut = (text: string | undefined) => text === undefined ? null : text.slice(0, 2000);
+
+/**
+ * Where a comment stands on the request as it is now: the line that reads the
+ * same between the same neighbours, else the only one that reads the same. A
+ * line that is gone, or could be one of several, is null: never a guess.
+ */
+export function placeNote(note: Pick<Note, "path" | "side" | "line" | "text" | "near">, files: readonly ReviewFile[]): { path: string; line: number | null; near?: Near } {
   const file = files.find(item => item.path === note.path) ?? files.find(item => item.oldPath === note.path);
   if (!file?.patch) return { path: note.path, line: null };
-  const lines = patchLines(file.patch).filter(line => line.side === note.side && line.text.slice(0, 2000) === note.text);
-  const here = lines.find(line => line.line === note.line) ?? (lines.length === 1 ? lines[0] : undefined);
-  return { path: file.path, line: here?.line ?? null };
+  const all = patchLines(file.patch).map((line, at, rows) => ({ ...line, near: [cut(rows[at - 1]?.text), cut(rows[at + 1]?.text)] as Near }));
+  const alike = all.filter(line => line.side === note.side && cut(line.text) === note.text);
+  const between = alike.filter(line => note.near?.some(text => text !== null) && note.near.every((text, at) => text === null || line.near[at] === null || text === line.near[at]));
+  const found = between.find(line => line.line === note.line) ?? (between.length === 1 ? between[0] : alike.length === 1 ? alike[0] : undefined);
+  return { path: file.path, line: found?.line ?? null, ...(found ? { near: found.near } : {}) };
+}
+
+/** The comment's own number, when that line still reads the same between the same neighbours. */
+export function placeAt(note: Pick<Note, "path" | "side" | "line" | "text" | "near">, files: readonly ReviewFile[]): { path: string; line: number; near: Near } | undefined {
+  const rows = patchLines(files.find(item => item.path === note.path)?.patch ?? ""), at = rows.findIndex(row => row.side === note.side && row.line === note.line && cut(row.text) === note.text);
+  const near: Near = [cut(rows[at - 1]?.text), cut(rows[at + 1]?.text)];
+  return at >= 0 && (!note.near || near.every((text, side) => text === note.near![side])) ? { path: note.path, line: note.line!, near } : undefined;
 }
 
 /** The review's own text, with the comments whose line is gone. */
@@ -61,40 +85,44 @@ export function reviewBody(draft: Pick<ReviewDraft, "body" | "notes">): string {
     .map(note => `\`${note.path.replace(/`/g, "")}\`, line ${note.from.line} at ${note.from.sha.slice(0, 7)}:\n${note.body.trim()}`)].filter(Boolean).join("\n\n");
 }
 
-/** Its own words go once; a comment that lost its line after that still has to. */
-const textLeft = (draft: ReviewDraft): string => reviewBody(draft.sending?.bodySent ? { ...draft, body: "" } : draft);
-
-/** What the host has of this draft already, by what appeared there since it began to go out. */
+/** What the host has of this draft already, by what this account added there since it began to go out. */
 export function settle(draft: ReviewDraft, look: ReviewLook): ReviewDraft {
-  if (!draft.sending) return draft;
-  const known = new Set(draft.sending.known), free = look.remarks.filter(item => item.own && !known.has(item.id));
-  const next = structuredClone(draft);
-  for (const note of next.notes) {
+  if (!draft.sending || look.account !== draft.account) return draft;
+  const known = new Set(draft.sending.known), next = structuredClone(draft), sending = next.sending!, moved = look.headSha !== draft.headSha;
+  const free = look.remarks.filter(item => item.own && !known.has(item.id));
+  // The surest first. A host may have moved or dropped the line since; on another commit the words of the comment are enough.
+  const fits: ((item: ReviewLook["remarks"][number], note: Note) => boolean)[] = [
+    (item, note) => item.path === note.path && item.line === note.line,
+    (item, note) => item.path === note.path && item.line === null,
+    ...(moved ? [(item: ReviewLook["remarks"][number], note: Note) => item.path === note.path, () => true] : [])];
+  for (const fit of fits) for (const note of next.notes) {
     if (note.sent || note.line === null) continue;
-    // A host may have moved the line since; the text and the file say enough then.
-    const at = free.findIndex(item => item.path === note.path && item.side === note.side && (item.line === note.line || item.line === null) && same(item.body, note.body));
-    if (at >= 0) { free.splice(at, 1); note.sent = true; }
+    const at = free.findIndex(item => item.side === note.side && same(item.body, note.body) && fit(item, note));
+    if (at >= 0) { known.add(free.splice(at, 1)[0].id); note.sent = true; }
   }
-  const body = textLeft(draft);
-  if (body && look.said.some(item => !known.has(item.id) && same(item.body, body))) {
-    next.sending!.bodySent = true;
+  const fresh = look.said.filter(item => !known.has(item.id)), gave = fresh.filter(item => item.verdict && item.verdict !== "comment").at(-1);
+  if (gave) sending.gave = { verdict: gave.verdict!, ...(gave.headSha ? { headSha: gave.headSha } : {}) };
+  const body = reviewBody(draft), said = body ? fresh.find(item => same(item.body, body)) : undefined;
+  if (said) {
+    known.add(said.id);
+    sending.said = [sending.said, draft.body.trim()].filter(Boolean).join("\n\n"); next.body = "";
     for (const note of next.notes) if (note.line === null) note.sent = true;
   }
+  sending.known = [...known].slice(-6000);
   return next;
 }
 
-/** What is left, or null when everything is there. */
+/** What of a settled draft is left, or null when everything is there. */
 export function remaining(draft: ReviewDraft, look: ReviewLook): ReviewParts | null {
   const others = new Map<string, number>(look.files.flatMap(file => file.patch ? patchLines(file.patch).filter(line => line.other).map((line): [string, number] => [`${file.path}\0${line.line}`, line.other!]) : []));
   const notes = draft.notes.filter(note => !note.sent && note.line !== null).map((note): ReviewNote => {
     const oldPath = look.files.find(file => file.path === note.path)?.oldPath, otherLine = note.side === "new" ? others.get(`${note.path}\0${note.line}`) : undefined;
     return { id: note.id, path: note.path, side: note.side, line: note.line!, body: note.body, ...(oldPath ? { oldPath } : {}), ...(otherLine ? { otherLine } : {}) };
   });
-  const body = textLeft(draft);
-  const known = new Set(draft.sending?.known ?? []);
-  // A verdict that came with a review of ours, or that stands for this commit, is not given again.
+  const body = reviewBody(draft), gave = draft.sending?.gave;
+  // A verdict that came with this review, or that stands for this commit, is not given again. An approval is for one commit only.
   const given = draft.verdict === "comment" || look.standing === draft.verdict
-    || look.said.some(item => !known.has(item.id) && item.verdict === draft.verdict && (!item.headSha || item.headSha === draft.headSha));
+    || (gave?.verdict === draft.verdict && (draft.verdict === "changes" || !gave.headSha || gave.headSha === draft.headSha));
   const verdict = given && (draft.sending || draft.verdict !== "comment") ? undefined : draft.verdict;
   if (!notes.length && !body && (!verdict || verdict === "comment")) return null;
   return { notes, ...(body ? { body } : {}), ...(verdict ? { verdict } : {}) };
@@ -158,9 +186,9 @@ export class RequestReviews {
     return run;
   }
 
-  /** How many comments wait per request of a repository, for its list. */
+  /** How many comments wait per request of a repository, for its list; a draft without any is one thing that waits. */
   async waiting(remote: string): Promise<Record<string, number>> {
-    return Object.fromEntries((await this.load()).filter(item => item.remote === remote).map(item => [item.number, item.notes.filter(note => !note.sent).length]));
+    return Object.fromEntries((await this.load()).filter(item => item.remote === remote).map(item => [item.number, item.notes.filter(note => !note.sent).length || 1]));
   }
 
   private async read(place: ReviewPlace): Promise<ReviewLook> {
@@ -173,36 +201,71 @@ export class RequestReviews {
   /** The request with its files, what was said on it, and the draft that waits here. */
   async open(place: ReviewPlace): Promise<Json> {
     const look = await this.read(place), draft = await this.find(place);
-    return { ok: true, ...view(look), draft: draft ? settle(draft, look) : null };
+    let now = draft && settle(draft, look);
+    // What is found to have arrived is written down, so that the screen and the saved draft are one.
+    if (now && JSON.stringify(now) !== JSON.stringify(draft) && !this.busy.has(key(place))) {
+      const found = now;
+      now = await this.update(place, old => old?.rev === draft!.rev ? found : old);
+    }
+    return { ok: true, ...view(look), draft: now ?? null };
   }
 
-  /** Keep what the person wrote. `rev` is the draft they wrote it on; another window's newer one is not overwritten. */
+  private changed(): BridgeError { return new BridgeError(409, "This review was changed in another window. Load it again.", { code: "review-changed" }); }
+  private free(place: ReviewPlace): void {
+    if (this.busy.has(key(place))) throw new BridgeError(409, "This review is being sent.", { code: "review-busy" });
+  }
+
+  /**
+   * Keep what the person wrote, on the commit they wrote it on. `rev` is the
+   * draft they wrote it on; another window's newer one is not overwritten.
+   * `headSha` or `account` other than the draft's is the person's own step to
+   * the new commit, or to the account that is signed in now.
+   */
   async save(place: ReviewPlace, data: unknown): Promise<Json> {
     const input = inputSchema.parse(data), before = await this.find(place);
-    if (this.busy.has(key(place))) throw new BridgeError(409, "This review is being sent.", { code: "review-busy" });
-    // A new comment, or another commit, is placed on the request as it is now.
-    const look = !before || before.headSha !== input.headSha || input.notes.some(note => !before.notes.some(old => old.id === note.id)) ? await this.read(place) : undefined;
-    if (look && look.headSha !== input.headSha) return { ok: false, reason: "moved", headSha: look.headSha, message: "The branch changed. Look at the new commit first." };
-    const draft = await this.update(place, old => {
-      if ((old?.rev ?? 0) !== input.rev) throw new BridgeError(409, "This review was changed in another window. Load it again.", { code: "review-changed" });
-      const notes = input.notes.map((note): ReviewDraft["notes"][number] => {
-        const known = old?.notes.find(item => item.id === note.id);
+    this.free(place);
+    if ((before?.rev ?? 0) !== input.rev) throw this.changed();
+    const step = !!before && before.headSha !== input.headSha, taken = !!before && before.account !== input.account;
+    // While it is open what arrived, the host is asked before anything is changed. Else its answer helps, and nothing waits for it.
+    const must = step || taken || !!before?.sending, look = must ? await this.read(place)
+      : input.notes.some(note => !before?.notes.some(old => old.id === note.id)) ? await this.read(place).catch(() => undefined) : undefined;
+    if (step && look!.headSha !== input.headSha) return { ok: false, reason: "moved", headSha: look!.headSha, message: "The branch changed again. Look at the new commit first." };
+    if (before?.sending && (taken || look!.account !== before.account)) return { ok: false, reason: "account", message: `A part of this review may have gone out as @${before.account}. Sign in as @${before.account} to change or send the rest.` };
+    if (taken && look!.account !== input.account) return { ok: false, reason: "account", message: `This computer is signed in as @${look!.account}.` };
+    const settled = before && look ? settle(before, look) : before;
+    const put = (next: (old: ReviewDraft | undefined) => ReviewDraft | undefined) => this.update(place, old => {
+      this.free(place);
+      if ((old?.rev ?? 0) !== input.rev) throw this.changed();
+      return next(old);
+    });
+    // Changed here after it had arrived: what is out stays as it is, and the new words are not sent on as if nothing were.
+    const late = before && settled && (settled.body !== before.body && !!input.body.trim() && !same(input.body, before.body)
+      || settled.notes.some((note, at) => note.sent && !before.notes[at].sent && input.notes.some(item => item.id === note.id && !same(item.body, note.body))));
+    if (late) return { ok: false, reason: "sent", draft: await put(() => settled), message: "What you changed had arrived already, in its first words. Your new words are kept beside it: send them too, or delete them." };
+    const draft = await put(() => {
+      const notes = input.notes.map((note): Note => {
+        const known = settled?.notes.find(item => item.id === note.id);
         // What went out already stays as it was sent.
         if (known?.sent) return known;
-        if (known) return { ...known, body: note.body, ...(look ? placeNote(known, look.files) : {}) };
-        const file = look!.files.find(item => item.path === note.path), line = file?.patch && patchLines(file.patch).find(item => item.side === note.side && item.line === note.line);
-        if (!line) throw new BridgeError(409, "This line is not part of the request.");
-        return { id: note.id, path: note.path, side: note.side, line: line.line, text: line.text.slice(0, 2000), from: { line: line.line, sha: look!.headSha }, body: note.body };
+        if (known) return { ...known, body: note.body, ...(step ? placeNote(known, look!.files) : {}) };
+        const fresh = { id: note.id, path: note.path, side: note.side, line: note.from.line, text: note.text, from: note.from, body: note.body };
+        if (look?.headSha !== input.headSha) return fresh;
+        if (!look.files.some(file => file.path === note.path || file.oldPath === note.path)) throw new BridgeError(409, "This file is not part of the request.");
+        // Written on this commit, its number is right as long as the line reads the same there.
+        const exact = note.from.sha === look.headSha ? placeAt(fresh, look.files) : undefined;
+        return { ...fresh, ...(exact ?? placeNote(fresh, look.files)) };
       });
-      for (const note of old?.notes ?? []) if (note.sent && !notes.some(item => item.id === note.id)) notes.push(note);
-      if (!notes.length && !input.body.trim() && input.verdict === "comment") return undefined;
-      return { remote: place.remote, number: place.number, headSha: input.headSha, verdict: input.verdict, body: input.body, notes, ...(old?.sending ? { sending: { known: old.sending.known, ...(old.sending.bodySent && old.body === input.body ? { bodySent: true as const } : {}) } } : {}), rev: 0, changedAt: "" };
+      for (const note of settled?.notes ?? []) if (note.sent && !notes.some(item => item.id === note.id)) notes.push(note);
+      const body = settled && before && settled.body !== before.body ? settled.body : input.body;
+      if (!notes.length && !body.trim() && input.verdict === "comment" && !settled?.sending) return undefined;
+      return { remote: place.remote, number: place.number, account: input.account, headSha: input.headSha, verdict: input.verdict, body, notes, ...(settled?.sending ? { sending: settled.sending } : {}), rev: 0, changedAt: "" };
     });
-    return { ok: true, draft: draft ?? null };
+    // Where the request stands now, when it was read: the screen may be behind.
+    return { ok: true, draft: draft ?? null, ...(look ? { headSha: look.headSha, account: look.account } : {}) };
   }
 
-  async discard(place: Pick<ReviewPlace, "remote" | "number">): Promise<Json> {
-    if (this.busy.has(key(place))) throw new BridgeError(409, "This review is being sent.", { code: "review-busy" });
+  async discard(place: ReviewPlace): Promise<Json> {
+    this.free(place);
     await this.update(place, () => undefined);
     return { ok: true, draft: null };
   }
@@ -210,16 +273,23 @@ export class RequestReviews {
   /** The person's press. `rev` and `headSha` are what stood on their screen. */
   async send(place: ReviewPlace, data: unknown): Promise<Json> {
     const asked = z.object({ rev: z.number().int().min(1), headSha: draftSchema.shape.headSha }).strict().parse(data), id = key(place);
-    if (this.busy.has(id)) throw new BridgeError(409, "This review is being sent.", { code: "review-busy" });
+    this.free(place);
     this.busy.add(id);
     try {
       let draft = await this.find(place);
-      if (!draft || draft.rev !== asked.rev || draft.headSha !== asked.headSha) throw new BridgeError(409, "This review was changed in another window. Load it again.", { code: "review-changed" });
+      if (!draft || draft.rev !== asked.rev || draft.headSha !== asked.headSha) throw this.changed();
       const look = await this.read(place);
       if (look.state !== "open") return { ok: false, reason: look.state, message: `This request is ${look.state}. Your comments are kept here.`, draft };
+      if (look.account !== draft.account) return { ok: false, reason: "account", message: `You wrote this as @${draft.account}, and this computer is signed in as @${look.account} now.`, draft };
       if (look.headSha !== draft.headSha) return { ok: false, reason: "moved", headSha: look.headSha, message: "The branch changed before you sent your review.", draft };
       if (look.own && draft.verdict !== "comment") return { ok: false, reason: "own", message: "This request is yours, so somebody else has to approve it.", draft };
       draft = settle(draft, look);
+      // The same commit against another branch shows other lines under the same numbers.
+      const placed = draft.notes.map(note => note.sent || note.line === null ? note : { ...note, ...(placeAt(note, look.files) ?? placeNote(note, look.files)) });
+      if (placed.some((note, at) => note.line !== draft!.notes[at].line || note.path !== draft!.notes[at].path)) {
+        const notes = placed, kept = draft;
+        return { ok: false, reason: "lines", draft: await this.update(place, () => ({ ...kept, notes })), message: "The request changed under your comments, so their lines were looked up again. Check where they stand, then send." };
+      }
       const parts = remaining(draft, look);
       if (!parts) return this.done(place, draft, look);
       if (parts.verdict === "changes" && look.changesNeedWords && !parts.body) return { ok: false, reason: "words", message: `${place.host.name} wants a sentence with it: say what should change.`, draft };
@@ -233,14 +303,15 @@ export class RequestReviews {
       const settled = settle(draft, after), left = remaining(settled, after);
       if (!left) return this.done(place, settled, after);
       draft = (await this.update(place, () => settled))!;
-      const message = failure instanceof HostApiError || failure instanceof Error ? failure.message.slice(0, 500) : "The host took only a part of it.";
+      const message = failure instanceof HostApiError || failure instanceof Error ? failure.message.slice(0, 500)
+        : left.verdict === "changes" && !left.notes.length && !left.body ? `${place.host.name} did not take your request for changes. This account may not be allowed to ask for them here.` : "The host took only a part of it.";
       return { ok: false, reason: "partly", draft, message };
     } finally { this.busy.delete(id); }
   }
 
   private async done(place: ReviewPlace, draft: ReviewDraft, look: ReviewLook): Promise<Json> {
     await this.update(place, () => undefined);
-    return { ok: true, sent: { verdict: draft.verdict, headSha: draft.headSha, author: look.author, body: draft.body.trim(), notes: draft.notes.map(({ path: file, line, body }) => ({ path: file, line, body })) }, ...view(look), draft: null };
+    return { ok: true, sent: { verdict: draft.verdict, headSha: draft.headSha, author: look.author, body: [draft.sending?.said, draft.body.trim()].filter(Boolean).join("\n\n"), notes: draft.notes.map(({ path: file, line, body }) => ({ path: file, line, body })) }, ...view(look), draft: null };
   }
 }
 

@@ -211,11 +211,19 @@ the whole branch's diff, with what others wrote on its lines. Press a line's
 number to comment. Comments stay drafts on that computer, also after a restart,
 until you press **Send review**, which sends them as one review: Comment,
 Approve or Ask for changes. The list shows how many drafts wait, with **Go on**.
-On your own request you can comment, not approve. If the branch moved meanwhile,
-nothing is sent and you look at the new commit first; a comment whose line is
-gone is kept and goes out in the review's own text. If the host stops halfway,
-**Send the rest** reads the request again, so nothing is sent twice. Agents
-cannot send your review. It needs a Hook with this feature on that computer.
+On your own request you can comment, not approve. Under the button stands the
+account it goes out as. A review written with one account is not sent with
+another until you press **Go on as** that account. If the branch moved
+meanwhile, nothing is sent and you look at the new commit first; a comment whose
+line is gone, or cannot be told from others that read the same, is kept and goes
+out in the review's own text. If the host stops halfway, **Send the rest** reads
+the request again, so nothing is sent twice. What you change after it had
+arrived stays beside it as new words. It needs a Hook with this feature on that
+computer.
+
+Phren's own agent tools and other computers cannot send your review. This is not
+a lock: a program running as you on that computer can talk to the Hook as you
+do, just as it can use the `gh` you are signed in to.
 
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook

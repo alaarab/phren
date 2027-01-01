@@ -738,7 +738,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (request.method !== "GET" && request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
           if (!ctx.requestReviews) throw new BridgeError(404, "Reviews are not available on this computer.");
           const data = request.method === "POST" ? await body(request) : {};
-          // A review speaks for the person: an agent or another computer neither writes nor sends one.
+          // A review speaks for the person, so what names itself an agent or another computer is refused. A local program
+          // that hides what it is passes, as on every route without an owner proof: the desktop has no key to sign with.
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only a person reviews requests, from the desktop or the phone.");
           result = await projectReview(modules.store, project, await journal.recent(), ctx.requestReviews, request.method === "POST" ? data : Object.fromEntries(url.searchParams), request.method === "POST");
         } else if (tokenRoute) {
