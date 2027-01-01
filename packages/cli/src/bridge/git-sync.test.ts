@@ -148,20 +148,22 @@ describe("git commit detail, branches and sync", () => {
 
   it("gives names Git quotes, a rename and a file that became a link their own patches, whatever prefixes the user chose", async () => {
     const { root, git } = await clone();
+    // Windows allows no tab in a name, and its Git follows links only when told to.
+    const tab = process.platform !== "win32"; if (!tab) await git("config", "core.symlinks", "true");
     await writeFile(path.join(root, "gr\u00fc\u00df e.txt"), "one\n");
-    await writeFile(path.join(root, "tab\there.txt"), "one\n");
+    if (tab) await writeFile(path.join(root, "tab\there.txt"), "one\n");
     await writeFile(path.join(root, "turns.txt"), "text\n");
     await writeFile(path.join(root, "long.txt"), Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join(""));
     await git("add", "."); await git("commit", "-qm", "Names"); await git("push", "-q");
     await git("switch", "-qc", "topic"); await git("config", "diff.noprefix", "true");
     await writeFile(path.join(root, "gr\u00fc\u00df e.txt"), "two\n");
-    await writeFile(path.join(root, "tab\there.txt"), "three\n");
+    if (tab) await writeFile(path.join(root, "tab\there.txt"), "three\n");
     await rm(path.join(root, "turns.txt")); await symlink("README.md", path.join(root, "turns.txt"));
     await git("mv", "long.txt", "moved.txt"); await writeFile(path.join(root, "moved.txt"), Array.from({ length: 21 }, (_, i) => `line ${i}\n`).join(""));
     const diff = await gitBranchDiff(root) as unknown as Show;
     const patch = (file: string) => diff.files.find(entry => entry.path === file)!.sections[0].patch;
     expect(patch("gr\u00fc\u00df e.txt")).toContain("+two");
-    expect(patch("tab\there.txt")).toContain("+three");
+    if (tab) expect(patch("tab\there.txt")).toContain("+three");
     expect(patch("turns.txt")).toContain("-text"); expect(patch("turns.txt")).toContain("+README.md");
     expect(diff.files.find(entry => entry.path === "moved.txt")).toMatchObject({ oldPath: "long.txt", status: "R", additions: 1 });
     expect(patch("moved.txt")).toContain("+line 20");
@@ -183,7 +185,9 @@ describe("git commit detail, branches and sync", () => {
     const { root, git } = await clone();
     await git("switch", "-qc", "topic");
     await writeFile(path.join(root, "README.md"), "changed\n"); await writeFile(path.join(root, "beside.txt"), "one\n");
-    // Long names reach the 4 MiB with few files; the whole path stays under the 1,024 a Mac allows.
+    // Long names reach the 4 MiB with few files; the whole path stays under the 1,024 a Mac allows,
+    // and Git on Windows reads more than 260 only when told to.
+    await git("config", "core.longpaths", "true");
     const deep = path.join(root, "data", ...Array.from({ length: 3 }, () => "d".repeat(200)));
     await mkdir(deep, { recursive: true });
     for (let start = 0; start < 6000; start += 500) await Promise.all(Array.from({ length: 500 }, (_, i) => writeFile(path.join(deep, `${start + i}-${"f".repeat(180)}`), "")));
