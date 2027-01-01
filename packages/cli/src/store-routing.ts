@@ -87,7 +87,8 @@ export function projectPlace(root: string, options: PlaceOptions = {}): ProjectP
   const pin = options.pin === undefined ? process.env.PHREN_LAUNCH_PROJECT : options.pin;
   const stores = resolveAllStores(root, { requireComplete: write });
   if (requested?.includes("/")) return { project: requested, qualified: requested };
-  if (requested && stores.length === 1) return { project: requested };
+  // Every store has a global folder; without a store's name the owner's own is meant.
+  if (requested === "global" || (requested && stores.length === 1)) return { project: requested };
   const { folder, boundary } = checkoutLocation(options.cwd ?? process.cwd());
   const copies: Copy[] = [];
   const best: Copy[] = [];
@@ -105,7 +106,8 @@ export function projectPlace(root: string, options: PlaceOptions = {}): ProjectP
         // Never probe a different machine's /home automount on macOS.
         match = process.platform === "darwin" && source.startsWith("/home/") ? undefined : realFolder(source);
       }
-      if (!match || !containsFolder(match, folder) || (boundary && !containsFolder(boundary, match))) {
+      // A nested repository is no part of the repository around it. A plain folder that holds repositories is still their project.
+      if (!match || !containsFolder(match, folder) || (boundary && !containsFolder(boundary, match) && checkoutLocation(match).boundary)) {
         // Check existence only for a local checkout of this very name.
         if (!boundary || path.basename(boundary).toLowerCase() !== name.toLowerCase() || (source && fs.existsSync(source))) continue;
         match = boundary;
@@ -134,7 +136,8 @@ export function projectPlace(root: string, options: PlaceOptions = {}): ProjectP
   }
   const qualified = chosen && isValidStoreName(chosen.store.name) ? chosen.ref : undefined;
   const pinned = !!chosen && chosen === hinted;
-  return { project: qualified && (named.length > 1 || pinned) ? qualified : name, qualified, pinned };
+  // A name only one store has stays as it is everywhere: the store is needed to tell copies apart.
+  return { project: qualified && named.length > 1 ? qualified : name, qualified, pinned };
 }
 
 export function launchedProject(phrenPath: string, cwd?: string): string | undefined {
@@ -222,7 +225,10 @@ export function resolveProjectForWrite(phrenPath: string, input: string): Resolv
     throw new Error(`${PhrenError.PERMISSION_DENIED}: Project "${input}" is unavailable in store "${place.claim.name}".`);
   }
   const target = place.claim ? place.claim.name + "/" + input : place.project ?? input;
-  const resolved = resolveProject(phrenPath, target, undefined, { includeGlobal: true });
+  const primary = target === "global" ? resolveAllStores(phrenPath).find((store) => store.role === "primary") : undefined;
+  const own = primary && path.join(primary.path, target);
+  const resolved = own && fs.existsSync(own) ? { store: primary, projectName: target, projectDir: own }
+    : resolveProject(phrenPath, target, undefined, { includeGlobal: true });
   if (!canPushStore(resolved.store)) throw new Error(`${PhrenError.PERMISSION_DENIED}: Store "${resolved.store.name}" is read-only.`);
   return resolved;
 }

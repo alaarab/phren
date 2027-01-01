@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { makeTempDir } from "./test-helpers.js";
 import { detectProject } from "./shared/index.js";
-import { launchedProject } from "./store-routing.js";
+import { addStoreToRegistry } from "./store-registry.js";
+import { launchedProject, projectPlace, resolveProjectForWrite } from "./store-routing.js";
 import * as worktrees from "./git-worktree.js";
 
 describe("project place", () => {
@@ -36,6 +37,28 @@ describe("project place", () => {
     vi.spyOn(process, "cwd").mockReturnValue(child);
     expect(detectProject(base, child)).toBeNull();
     expect(launchedProject(base)).toBeUndefined();
+  });
+  it("keeps a plain folder that holds repositories as their project", () => {
+    const ws = path.join(tmp.path, "workspace");
+    fs.mkdirSync(path.join(ws, "one/.git"), { recursive: true });
+    register("workspace", ws);
+    expect(detectProject(base, path.join(ws, "one"))).toBe("workspace");
+  });
+  it("leaves a pinned name alone while only one store has it, and names the store once two have", () => {
+    fs.writeFileSync(path.join(base, "phren.root.yaml"), "version: 1\ninstallMode: shared\nsyncMode: managed-git\n");
+    expect(projectPlace(base, { cwd: repo })).toMatchObject({ project: "parent", qualified: "personal/parent", pinned: true });
+    const team = path.join(tmp.path, "team");
+    fs.mkdirSync(path.join(team, "parent"), { recursive: true });
+    addStoreToRegistry(base, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    expect(detectProject(base, repo)).toBe("personal/parent");
+  });
+  it("saves a global finding in the owner's store when a second store has a global folder too", () => {
+    fs.writeFileSync(path.join(base, "phren.root.yaml"), "version: 1\ninstallMode: shared\nsyncMode: managed-git\n");
+    const team = path.join(tmp.path, "team");
+    for (const store of [base, team]) fs.mkdirSync(path.join(store, "global"), { recursive: true });
+    addStoreToRegistry(base, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    expect(resolveProjectForWrite(base, "global").projectDir).toBe(path.join(base, "global"));
+    expect(resolveProjectForWrite(base, "shared/global").projectDir).toBe(path.join(team, "global"));
   });
   it("preserves the relative folder in an agent worktree", () => {
     register("shop", child);
