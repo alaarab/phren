@@ -63,27 +63,30 @@ function heredocFamily(before) {
   return /\b(ba|z)?sh\b/.test(line) ? "shell" : /\bpython[\d.]*\b/.test(line) ? "python" : /\bnode\b/.test(line) ? "c" : named ? familyOf(named[1]) : "";
 }
 
-function heredocTokens(whole, before) {
+// A heredoc inside heredocs deeper than this is one string: each level reads its text again.
+const DEEPEST = 3;
+function heredocTokens(whole, before, level) {
+  if (level >= DEEPEST) return [{ kind: "string", text: whole }];
   const [open] = /^<<-?\s*(['"]?)\w+\1/.exec(whole);
   const first = whole.indexOf("\n"), family = heredocFamily(before);
   const line = { kind: "punctuation", text: open };
-  if (first < 0) return [line, ...(whole.length > open.length ? shellTokens(whole.slice(open.length), false) : [])];
+  if (first < 0) return [line, ...(whole.length > open.length ? shellTokens(whole.slice(open.length), false, level + 1) : [])];
   const last = whole.lastIndexOf("\n");
   const closed = last > first && /^[\t ]*\w+$/.test(whole.slice(last + 1)) && whole.slice(last + 1).trim() === open.replace(/^<<-?\s*|['"]/g, "");
   const body = whole.slice(first + 1, closed ? last : undefined);
-  return [line, ...shellTokens(whole.slice(open.length, first), false), { kind: "", text: "\n", step: true },
-    ...(family ? tokens(body, family).map((token) => family === "shell" ? token : { kind: token.kind, text: token.text }) : body ? [{ kind: "string", text: body }] : []),
+  return [line, ...shellTokens(whole.slice(open.length, first), false, level + 1), { kind: "", text: "\n", step: true },
+    ...(family === "shell" ? shellTokens(body, true, level + 1) : family ? tokens(body, family) : body ? [{ kind: "string", text: body }] : []),
     ...(closed ? [{ kind: "", text: "\n", step: true }, { kind: "punctuation", text: whole.slice(last + 1) }] : [])];
 }
 
 // `step`: a break between two steps; `depth`: +1 opens a bracket or loop, -1 closes one.
-function shellTokens(text, command = true) { // command: the next word is a command's name
+function shellTokens(text, command = true, level = 0) { // command: the next word is a command's name
   const out = [];
   for (const match of text.matchAll(SHELL_SCAN)) {
     const [whole, comment, heredoc, , , string, variable, operator, word] = match;
     let kind = "";
     if (comment) kind = "comment";
-    else if (heredoc) { out.push(...heredocTokens(whole, text.slice(0, match.index))); command = false; continue; }
+    else if (heredoc) { out.push(...heredocTokens(whole, text.slice(Math.max(0, match.index - 400), match.index), level)); command = false; continue; }
     else if (string) { kind = "string"; command = false; }
     else if (variable) { kind = "type"; command = false; }
     else if (operator) { kind = "punctuation"; if (!/[<>]/.test(operator) && operator !== ")") command = true; }

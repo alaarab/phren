@@ -44,4 +44,12 @@ describe("colored code in the chat", () => {
     expect(commandSteps(python)).toHaveLength(3);
     for (const text of [remote, python, "cat > a.json <<E\n{}", "cat <<E", "cat <<E\nE", "a <<E\n\nx\nE"]) expect(kinds(text).map((t) => t.text).join("")).toBe(text);
   });
+
+  it("stays quick and whole with heredocs inside heredocs without end", () => {
+    for (const text of ["<<A ".repeat(16_000), "bash <<A\n".repeat(7_000), "bash <<E\nls; x\nE\n".repeat(3_000)]) {
+      const from = performance.now();
+      expect(tokens(text, "shell").map((t: { text: string }) => t.text).join("")).toBe(text);
+      expect(performance.now() - from).toBeLessThan(2_000);
+    }
+  });
 });
