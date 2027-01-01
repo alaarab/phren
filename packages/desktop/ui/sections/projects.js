@@ -1,3 +1,9 @@
+import { knownHosts } from "../git-inventory.js";
+import { hostMark } from "../changes/util.js";
+import { signIn, needsLogin } from "../git-signin.js";
+import { connectProjectHost } from "../project-host-token.js";
+import { words } from "../git-words.js";
+import { capitalize } from "../git-review.js";
 import { repositories } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Projects: every project of every store once (shell/store-projects.js). Each row
@@ -70,7 +76,8 @@ export function mountProjects(root) {
   // Overview is `body`; each other tab has a panel immediately, with contents mounted on first use.
   markPanel(body, { ids, id: "overview" });
   const panes = new Map(); // tab -> { el, handle, on }
-  shell.append(header, tabBar, body);
+  const login = el("div", "pj-pane checks");
+  shell.append(header, tabBar, login, body);
   for (const [id] of TABS.slice(1)) {
     const panel = el("div", `pj-pane ${id}`);
     markPanel(panel, { ids, id });
@@ -204,9 +211,43 @@ export function mountProjects(root) {
     if (!state.visible) return;
     renderHeader();
     renderTabs();
+    if (showLogin()) return;
     if (state.view !== "detail" || !state.detail) renderGrid();
     else if (shownTab() === "overview") renderDetail();
     else renderPane();
+  }
+
+  let loginSource;
+  function showLogin() {
+    const project = state.view === "detail" && copyAt(state.detail);
+    const forge = project?.forge;
+    const data = forge?.data;
+    login.hidden = true;
+    if (state.tab === "code" || (state.tab === "overview" && data?.reason !== "unknown-host") || !forge?.gitAccounts || !needsLogin(data) || forge.dismissed) {
+      loginSource = null;
+      login.replaceChildren();
+      return false;
+    }
+    const at = shown.hold();
+    const host = data.host;
+    const key = JSON.stringify([at.key, data.repository, host, data.account?.id]);
+    login.hidden = false;
+    body.hidden = true;
+    for (const pane of panes.values()) { pane.el.hidden = true; setOn(pane, false); }
+    if (login.firstChild && login.dataset.key === key && loginSource === data) return true;
+    login.dataset.key = key;
+    loginSource = data;
+    const here = () => state.visible && at.here() && project.forge?.data === data && store.can(at.computer, "gitAccounts");
+    login.replaceChildren(signIn({ computer: at.computer, project: at.project, here,
+      host: { ...host, saveToken: value => connectProjectHost(at.computer, at.project, host, data.directory, value) },
+      cancel() { project.forge.dismissed = true; render(); },
+      done() {
+        project.forge = null;
+        void ctx.loadForge({ force: true });
+        void ctx.loadIssues({ force: true });
+      },
+    }));
+    return true;
   }
 
   /** The tab whose page is on screen. Until the project is known that is the overview, which says so: never another project's. */
@@ -230,8 +271,14 @@ export function mountProjects(root) {
     }
     if (!open) return;
 
-    const pulls = copyAt(state.detail)?.forge?.data?.pulls?.length;
+    const forge = copyAt(state.detail)?.forge;
+    const pulls = forge?.data?.pulls?.length;
     patchChildren(tabRow, TABS.map(([id, label]) => {
+      if (forge?.gitAccounts && forge.data.host?.kind) {
+        const info = words(forge.data.host);
+        if (id === "pulls") label = capitalize(info.request.plural);
+        if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
+      }
       const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
       button.dataset.tab = id;
@@ -300,6 +347,12 @@ export function mountProjects(root) {
       const launch = el("button", "pj-btn accent", "New agent");
       launch.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, title: `New agent in ${at.project}` })));
       const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
+      const git = here?.forge;
+      if (git?.gitAccounts && git.data.host?.kind && knownHosts().size > 1) {
+        const icon = hostMark(git.data.host.kind, 16);
+        icon.title = git.data.host.domain;
+        title.append(" ", icon);
+      }
       const start = [back, title, ...(storeName ? [storeName] : []), line, spacer, ...(host.childElementCount ? [host] : [])];
       const folder = here?.directory;
       const shellBtn = el("button", "pj-btn", "Shell");

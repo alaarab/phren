@@ -1,3 +1,4 @@
+import { words } from "../git-words.js";
 import { dispatches, repositories } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Trains: release trains. Groups the open PRs waiting to ship per repository,
@@ -419,13 +420,15 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   function prRow(group, pr) {
+    const forge = state.scope?.forge;
+    const request = words(forge?.gitAccounts ? forge.data.host : null).request;
     const wrap = el("div", "trains-pr");
     const main = el("div", "trains-pr-main");
     const body = el("div", "trains-pr-main-body");
     const title = pr.url ? el("a", "trains-pr-title") : el("div", "trains-pr-title");
     if (pr.url) { title.href = pr.url; title.target = "_blank"; title.rel = "noopener noreferrer"; }
-    if (pr.number != null) title.append(el("span", "trains-pr-number", `#${pr.number} `));
-    title.append(document.createTextNode(pr.title || pr.branch || pr.url || "Pull request"));
+    if (pr.number != null) title.append(el("span", "trains-pr-number", `${request.ref}${pr.number} `));
+    title.append(document.createTextNode(pr.title || pr.branch || pr.url || request.long));
     body.append(title);
 
     const meta = el("div", "trains-pr-meta");
@@ -434,7 +437,13 @@ export function mountTrains(container, { scoped = false } = {}) {
     const who = pr.worker || pr.author;
     if (who) meta.append(el("span", "trains-pr-author", who));
     if (pr.draft) meta.append(el("span", "trains-chip", "draft"));
-    if (pr.checks) meta.append(checksChip(pr.checks));
+    if (pr.checks) {
+      const chip = checksChip(pr.checks);
+      if (forge?.gitAccounts && !pr.checks.counts) {
+        chip.textContent = cap(pr.checks.state);
+        main.append(chip);
+      } else meta.append(chip);
+    }
     if (pr.checks?.rc) meta.append(el("span", "trains-chip rc", `RC ${pr.checks.rc.state}`));
     if (pr.tests) { const note = el("span", "trains-autonomous", pr.tests); note.title = pr.tests; meta.append(note); }
     const updated = age(pr.updated);
@@ -445,7 +454,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       }
     }
     body.append(meta);
-    main.append(body);
+    main.prepend(body);
 
     const actions = el("div", "trains-pr-actions");
     for (const action of ["merge", "publish"]) {
@@ -523,7 +532,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     const unread = data?.available === false ? data.message || "The requests of this checkout could not be read." : "";
     patchChildren(detailEl, [
       ...list("ready", "Ready to merge", ready),
-      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
+      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? `No open ${words(data?.host).request.plural}.` : "Loading\u2026")) }]),
       // Who ships it and what needs a yes: said only where a computer knows one of the two.
       ...(group.authority || group.integrator ? [{ key: `head:${group.key}`, node: head }] : []),
       ...list("work", "In work", prs.filter((pr) => !ready.includes(pr))),

@@ -1,4 +1,5 @@
 // A project's Checks tab: what its pull requests' checks say now, and below it the host's own runs and logs.
+import { words } from "../../git-words.js";
 import { el } from "../../dom.js";
 import { hostTerms } from "../../git-review.js";
 import { mountForge } from "../forge.js";
@@ -49,7 +50,7 @@ export function mountChecks(root, ctx) {
     render(project) {
       const { data, loading, missing, error } = project.forge ?? {};
       const blocks = groupsOf(project);
-      const text = error || (missing ? "No checkout of this project on this computer." : loading && !data ? "Reading\u2026" : data?.available === false ? data.message : "No pull request has checks now.");
+      const text = error || (missing ? "No checkout of this project on this computer." : loading && !data ? "Reading\u2026" : data?.available === false ? data.message : `No ${hostTerms(data?.host).long} has ${words(data?.host).checks.status.toLowerCase() === "pipeline" ? "a pipeline" : "checks"} now.`);
       patchChildren(list, blocks.length ? blocks : [{ key: "none", node: el("div", "pj-empty slim", text || "") }]);
       const at = ctx.shown.hold();
       if (asked && asked.at !== at.key) asked = null;

@@ -1,3 +1,4 @@
+import { store } from "../shell/store.js";
 import { words } from "../git-words.js";
 import { el } from "../dom.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
@@ -16,9 +17,10 @@ function requestLabel(scope) {
 }
 
 export function runsButton(scope, className = "") {
-  const button = el("button", className, "Runs");
+  const label = store.can(scope.computer, "gitAccounts") ? words(scope.host).checks.heading : "Runs";
+  const button = el("button", className, label);
   button.type = "button";
-  button.setAttribute("aria-label", `Runs for ${scope.pull ? requestLabel(scope) : scope.project}`);
+  button.setAttribute("aria-label", `${label} for ${scope.pull ? requestLabel(scope) : scope.project}`);
   button.addEventListener("click", (event) => { event.stopPropagation(); openForge(scope); });
   return button;
 }
@@ -42,16 +44,18 @@ export function mountForge(root, { scoped = false } = {}) {
     controls.append(button(`Open on ${host} ↗`, () => window.open(safe, "_blank", "noopener,noreferrer")));
   }
   function heading() {
-    header.replaceChildren(scoped ? el("h2", "", "Runs and logs") : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && requestLabel(scope), scope.branch].filter(Boolean).join(" · ")));
+    header.replaceChildren(scoped ? el("h2", "", `${store.can(scope.computer, "gitAccounts") ? words(scope.host).checks.heading : "Runs"} and logs`) : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && requestLabel(scope), scope.branch].filter(Boolean).join(" · ")));
     banner.textContent = source ? `Preview · ${source.hostName} sample data. These are not this project's runs.` : `CI runs and job logs need new Phren Hook routes. This computer currently exposes ${words(scope.host).request.short} checks only.`;
   }
   function unavailable() {
     stop(); source = null; run = null; job = null; heading(); controls.replaceChildren();
     // On a project's page only what is real: the host has the runs and their logs.
-    banner.hidden = scoped;
-    if (scoped) {
+    const managed = store.can(scope.computer, "gitAccounts");
+    banner.hidden = scoped || managed;
+    if (scoped || managed) {
       const host = scope.host?.name || "code host";
-      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The runs and their logs are on ${host}.` : "This project's runs and logs are on its code host."));
+      const runs = managed ? words(scope.host).checks.plural : "runs";
+      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The ${runs} and their logs are on ${host}.` : `This project's ${runs} and logs are on its code host.`));
       openWeb(scope.webUrl, host);
       return;
     }
