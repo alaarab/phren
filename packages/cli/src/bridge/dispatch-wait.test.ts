@@ -81,6 +81,21 @@ describe("dispatch wait", () => {
     expect(pending).toBe("B");
   });
 
+  it("holds the old reply until the live worker's next return arrives", async () => {
+    const second = new Date(Date.parse(at) + 2000).toISOString();
+    const acked: Json[] = [];
+    let reads = 0;
+    const { code, lines } = await run(async (route, data) => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target, worker: { state: "done" } }] };
+      if (route.includes("peek")) return { returns: [++reads < 3 ? { id, state: "done", at, reply: "A" }
+        : { id, state: "failed", at: second, error: "B failed" }] };
+      if (route.endsWith("/ack")) acked.push(data!);
+      return { workers: [{ state: reads === 1 ? "working" : "done" }] };
+    });
+    expect(code).toBe(1);
+    expect(lines).toMatchObject([{ state: "running" }, { state: "failed", final: true, error: "B failed" }]);
+    expect(acked).toEqual([{ dispatch: id, at: second }]);
+  });
   it("waits for a newer working turn before accepting a terminal return", async () => {
     const first = { state: "done", at, reply: "A", read: false };
     const since = new Date(Date.parse(at) + 1000).toISOString();

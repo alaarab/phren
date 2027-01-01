@@ -80,6 +80,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   let unknownSince: number | undefined;
   let failingSince: number | undefined;
   let lastWorkingAt: number | undefined;
+  let supersededAt: string | undefined;
   let attempt = 0;
 
   const emit = (state: string, extra: Json = {}) => {
@@ -112,8 +113,8 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     // use whichever of the peek and the receipt names the newer one.
     returned = fromReceipt && String(fromReceipt.at ?? "") > String(peeked?.at ?? "") ? fromReceipt : peeked ?? fromReceipt;
     // The workers route sees local panes only. For peers use the returns loop's
-    // observation on the receipt. A historical
-    // needs-you return must not mask a worker that has resumed.
+    // observation on the receipt. A historical needs-you return must not mask
+    // a worker that has resumed.
     if (receipt?.target && !receipt.closedAt && (!receipt.computerId || receipt.computerId === localId)) {
       try {
         const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt.target), dispatch: id }] });
@@ -139,7 +140,14 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     }
     const state = typeof returned?.state === "string" ? returned.state : undefined;
     const terminal = state === "done" || state === "failed" || state === "gone";
-    if (terminal && !workingAfterReturn(object(receipt?.worker), returned?.at)) {
+    // A live turn can start and finish before its return reaches the ledger.
+    // Remember the displaced timestamp even when the next probe sees idle.
+    const returnedAt = Date.parse(String(returned?.at ?? ""));
+    const liveSince = typeof worker?.since === "string" ? Date.parse(worker.since) : lastWorkingAt;
+    const resumed = workingAfterReturn(object(receipt?.worker), returned?.at)
+      || (worker?.state === "working" && (liveSince === undefined || returnedAt < liveSince));
+    if (terminal && resumed && typeof returned?.at === "string") supersededAt = returned.at;
+    if (terminal && !resumed && (!supersededAt || String(returned?.at) > supersededAt)) {
       // An older Hook may refuse the timestamp. An id-only retry could read a different turn.
       if ((peeked || fromReceipt?.read === false) && typeof returned?.at === "string") {
         await request("/v1/dispatch/returns/ack", { dispatch: id, at: returned.at }).catch(() => undefined);
@@ -164,7 +172,6 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       return 1;
     }
     if (workerState === "working") lastWorkingAt = now();
-    const returnedAt = Date.parse(String(returned?.at ?? ""));
     // A needs-you return from before the worker was last seen working is historical.
     const needsYou = (state === "needs-you" || state === "blocked")
       && (lastWorkingAt === undefined || !Number.isFinite(returnedAt) || returnedAt >= lastWorkingAt);
