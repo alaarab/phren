@@ -44,9 +44,11 @@ test("editor theme changes preserve settings and show the active list selection"
     await import("/editor-host/editor-host.js" as string);
     const host = (window as any).PhrenEditorHost;
     await host.ready;
+    document.addEventListener("phren:editor-theme", () => { host.themeChanged = true; }, { once: true });
     await (await import("/shell/theme.js" as string)).applyTheme("daylight");
   });
   await expect.poll(() => page.evaluate(() => (window as any).PhrenEditorHost.currentTheme())).toBe("Phren Daylight");
+  await expect.poll(() => page.evaluate(() => (window as any).PhrenEditorHost.themeChanged), { timeout: 5000 }).toBe(true);
   const settings = () => page.evaluate(() => {
     const editor = (window as any).PhrenEditorHost.vscode.workspace.getConfiguration("editor");
     return [editor.get("fontSize"), editor.get("minimap.enabled"), editor.get("scrollBeyondLastLine")];
@@ -66,13 +68,22 @@ test("editor theme changes preserve settings and show the active list selection"
     el.id = "suggest-check";
     monaco.editor.create(el, { value: "sampleWord\nsam", language: "plaintext" });
   });
-  await page.locator("#suggest-check .view-line").last().click();
-  await page.keyboard.press("End");
-  await page.keyboard.press("Control+Space");
-  const row = page.locator(".suggest-widget .monaco-list-row.focused").first();
-  await expect(row).toBeVisible();
-  await expect(row).toHaveCSS("background-color", "rgb(227, 222, 236)");
-  await expect(row).toHaveCSS("color", "rgb(52, 48, 61)");
+  // The workbench can dismiss suggestions as it finishes configuring the new
+  // editor. Reopen if needed and sample both colours on the same visible row.
+  const row = page.locator("#suggest-check .suggest-widget .monaco-list-row.focused").first();
+  await expect(async () => {
+    if (!await row.isVisible()) {
+      await page.locator("#suggest-check .view-line").last().click();
+      await page.keyboard.press("End");
+      await page.keyboard.press("Control+Space");
+    }
+    await expect(row).toBeVisible({ timeout: 1000 });
+    const colours = await row.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color];
+    }, undefined, { timeout: 1000 });
+    expect(colours).toEqual(["rgb(227, 222, 236)", "rgb(52, 48, 61)"]);
+  }).toPass({ timeout: 8000 });
 });
 
 test("the editor picker tracks the app, resets an override and drops a missing theme", async ({ page }) => {
