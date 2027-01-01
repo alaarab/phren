@@ -84,6 +84,7 @@ import { OverviewMemory, overviewEvidence } from "./overview-memory.js";
 import { overviewStream } from "./server-overview.js";
 import { GitWatch } from "./git-watch.js";
 import { PullWatches, WATCH_TICK_MS } from "./pull-watch.js";
+import { RequestReviews } from "./request-review.js";
 import { transcriptStreams } from "./server-stream.js";
 import { launchSession } from "./server-launch.js";
 import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-move.js";
@@ -394,6 +395,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const pullWatches = modules.has("git") ? new PullWatches({
     takesPrompt: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)) }) : undefined;
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
+  const requestReviews = modules.has("git") ? new RequestReviews() : undefined;
   const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue, pullWatches }), overviewEvidence(agentHooks));
   const readWorkspaces = overviewMemory.read;
   // The overview's badge: one read at a time, bounded so a slow housekeeping read cannot hold up resources.
@@ -415,7 +417,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, requestReviews }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   // A paste into a watched browser arrives as one message.
