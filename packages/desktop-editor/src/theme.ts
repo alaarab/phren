@@ -24,6 +24,20 @@ const theme = {
     { scope: ["entity.name.type", "entity.name.class", "support.type", "support.class"], settings: { foreground: "#F0A06E" } },
     { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#C2AAFF" } },
     { scope: ["variable.parameter"], settings: { foreground: "#E8C07A" } },
+    // Keys and tags: JSON, YAML, TOML, HTML, CSS.
+    { scope: ["support.type.property-name", "entity.name.tag", "meta.object-literal.key"], settings: { foreground: "#8AC8AC" } },
+    { scope: ["entity.other.attribute-name", "variable.other.constant", "support.constant"], settings: { foreground: "#E8C07A" } },
+    { scope: ["constant.character.escape", "string.regexp"], settings: { foreground: "#F0A06E" } },
+    // Markdown.
+    { scope: ["markup.heading", "entity.name.section"], settings: { foreground: "#C2AAFF", fontStyle: "bold" } },
+    { scope: ["markup.bold"], settings: { fontStyle: "bold" } },
+    { scope: ["markup.italic"], settings: { fontStyle: "italic" } },
+    { scope: ["markup.inline.raw", "markup.fenced_code.block"], settings: { foreground: "#8AC8AC" } },
+    { scope: ["markup.quote"], settings: { foreground: "#8B9098", fontStyle: "italic" } },
+    { scope: ["punctuation.definition.list.begin.markdown", "markup.list punctuation.definition.list"], settings: { foreground: "#F0A06E" } },
+    { scope: ["markup.underline.link"], settings: { foreground: "#7FB6F0" } },
+    { scope: ["markup.inserted"], settings: { foreground: "#8AC8AC" } },
+    { scope: ["markup.deleted"], settings: { foreground: "#EF9898" } },
   ],
 };
 
