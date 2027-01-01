@@ -64,6 +64,7 @@ export async function listWithAccount(root: string, host: GitHost, list: () => P
 export async function withWriteAccount<T>(root: string, host: GitHost, expected: unknown, run: () => Promise<T>) {
   const { rows, selected, previous } = await candidates(root, host);
   const row = expected !== undefined ? rows.find(item => item.id === expected) : selected ?? (!previous && rows.length === 1 ? rows[0] : undefined);
+  // Merges and issue writes spend one extra gh auth token call to pin the displayed login.
   if (row) return currentAccount.run(await materialize(row), run);
   if (expected !== undefined || previous || rows.length) {
     throw new BridgeError(409, "The account changed. Refresh before writing.", { code: "git-account-changed" });

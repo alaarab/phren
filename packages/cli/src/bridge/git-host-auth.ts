@@ -39,14 +39,15 @@ function credential(row: Saved, source: TokenSource): Credential {
 
 // The old writer reconstructs hosts and discards everything else. Only put
 // entries it understands in that file. Preserve unrecognized data on edits.
-interface StoreFile { hosts: Record<string, unknown>; others?: unknown[] }
+interface StoreFile { hosts: Record<string, unknown>; others?: unknown[]; removed?: string[] }
 async function readPrivate(file: string): Promise<StoreFile | "unsafe"> {
   try {
     const info = await lstat(file);
     if (!info.isFile() || (process.platform !== "win32" && ((info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())))) return "unsafe";
     const parsed = JSON.parse(await readFile(file, "utf8"));
     if (!parsed?.hosts || typeof parsed.hosts !== "object" || Array.isArray(parsed.hosts) ||
-        (parsed.others !== undefined && !Array.isArray(parsed.others))) return "unsafe";
+        (parsed.others !== undefined && !Array.isArray(parsed.others)) ||
+        (parsed.removed !== undefined && !Array.isArray(parsed.removed))) return "unsafe";
     return parsed;
   } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { hosts: {} } : "unsafe"; }
 }
@@ -62,23 +63,52 @@ function saved(raw: unknown, domain?: string): Saved | undefined {
   } catch { return; }
 }
 
+function sameAccount(a: Saved, b: Saved) {
+  return a.kind === b.kind && (a.origin ?? "https://" + a.domain) === (b.origin ?? "https://" + b.domain)
+    && (a.user && b.user ? a.user === b.user : a.token === b.token);
+}
+
 async function loadStore(file: string) {
   const [legacy, extra] = await Promise.all([readPrivate(file), readPrivate(file + ".accounts")]);
   if (legacy === "unsafe" || extra === "unsafe") return "unsafe" as const;
   const rows: Saved[] = [];
+  const removed = new Set(extra.removed);
+  const legacyRows: Saved[] = [];
+  const secondary: Saved[] = [];
   const unknownHosts: Record<string, unknown> = Object.create(null);
   const unknownRows: unknown[] = [];
+
+  // A replacement may have committed before the old copy was retired.
+  // Read in precedence order and keep the original position in the list.
+  function add(row: Saved, privateFile: boolean) {
+    if (!privateFile) {
+      legacyRows.push(row);
+      if (removed.has(credential(row, "file").id)) {
+        // A new sign-in must replace the removal marker in the same rename.
+        secondary.push(row);
+        return;
+      }
+    }
+    const index = rows.findIndex(other => sameAccount(other, row));
+    if (index < 0) rows.push(row);
+    else rows[index] = row;
+  }
   for (const [domain, entry] of Object.entries(legacy.hosts)) {
     const row = saved(entry, domain);
-    if (row) rows.push(row);
+    if (row) add(row, false);
     else unknownHosts[domain] = entry;
   }
-  for (const entry of [...(legacy.others ?? []), ...(extra.others ?? [])]) {
-    const row = saved(entry);
-    if (!row) unknownRows.push(entry);
-    else if (!rows.some(other => other.domain === row.domain && other.token === row.token && other.origin === row.origin && other.kind === row.kind)) rows.push(row);
+  for (const source of [legacy, extra]) {
+    for (const entry of source.others ?? []) {
+      const row = saved(entry);
+      if (!row) unknownRows.push(entry);
+      else {
+        secondary.push(row);
+        add(row, source === extra);
+      }
+    }
   }
-  return { rows, legacy, extra, unknownHosts, unknownRows };
+  return { rows, legacy, extra, legacyRows, secondary, unknownHosts, unknownRows };
 }
 
 async function readStore(file = gitHostsFile()): Promise<Saved[] | "unsafe"> {
@@ -106,16 +136,20 @@ function update(file: string, change: (rows: Saved[]) => Saved[]) {
     const store = await loadStore(file);
     if (store === "unsafe") throw new BridgeError(409, "Check git-hosts.json and its permissions.");
     const { legacy, extra, unknownHosts: hosts, unknownRows: others } = store;
-    // Do not promote a secondary account into the legacy slot on removal.
-    const secondary = new Set(store.rows.filter(row => !Object.hasOwn(legacy.hosts, row.domain) ||
-      (legacy.hosts[row.domain] as StoredHost | null)?.token !== row.token));
-    for (const row of change(store.rows)) {
+    const rows = change(store.rows);
+    for (const row of rows) {
       const { domain, ...entry } = row;
-      if (row.kind === "github" || row.oauth || secondary.has(row) || Object.hasOwn(hosts, domain)) others.push(row);
+      // Keep private accounts there even when switching back to a token.
+      if (row.kind === "github" || row.oauth || store.secondary.some(old => sameAccount(old, row)) || Object.hasOwn(hosts, domain)) others.push(row);
       else hosts[domain] = entry;
     }
-    // Commit the private copy before retiring inline extras from early builds.
-    if (others.length || extra.others?.length) await atomic(file + ".accounts", { ...extra, others }, 0o600);
+    // If removal also retires a stale legacy copy, suppress that exact copy
+    // in the same rename. Its ID drops out once the legacy cleanup is visible.
+    const removed = store.legacyRows.filter(old => !rows.some(row => sameAccount(old, row)))
+      .map(old => credential(old, "file").id);
+    if (JSON.stringify(others) !== JSON.stringify(extra.others ?? []) || extra.removed?.length) {
+      await atomic(file + ".accounts", { ...extra, others, removed: removed.length ? removed : undefined }, 0o600);
+    }
     const next = { ...legacy, hosts, others: undefined };
     if (JSON.stringify(next) !== JSON.stringify(legacy)) await atomic(file, JSON.stringify(next, null, 2) + "\n", 0o600);
   }
@@ -129,10 +163,7 @@ export async function writeHostToken(domain: string, kind: HostKind, token: stri
       if (rows.filter(row => row.domain === domain).length > 1) throw new BridgeError(409, "Choose one account to remove.");
       return rows.filter(row => row.domain !== domain);
     }
-    const same = (row: Saved) => row.domain === domain && row.kind === kind
-      && (row.origin ?? "https://" + domain) === (origin ?? "https://" + domain)
-      && (row.token === entry.token || (user && row.user === user && !!agent === !!row.agent));
-    const index = rows.findIndex(same);
+    const index = rows.findIndex(row => sameAccount(row, entry));
     if (index < 0) rows.push(entry);
     else rows[index] = entry;
     return rows;
