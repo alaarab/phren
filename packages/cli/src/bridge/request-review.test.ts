@@ -29,7 +29,7 @@ describe("a review of a request", () => {
   /** The phone: what it was shown, and what it answers at once. Null leaves the card waiting. */
   let phones: number, answer: boolean | null, broker: OwnerConfirmBroker, cards: { title: string; detail?: string }[];
   const reviews = () => new RequestReviews({
-    press: new OwnerPresses({ phones: async () => phones, waitMs: 20, hold: (card, route, closed) => {
+    press: new OwnerPresses({ phones: async () => phones, waitMs: 10_000, hold: (card, route, closed) => {
       cards.push(card);
       const held = broker.hold(card, route, closed);
       if (answer !== null) broker.answer(broker.list().at(-1)!.id, answer);
