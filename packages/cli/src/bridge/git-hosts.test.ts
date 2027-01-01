@@ -3,8 +3,8 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
-import { detectHost, kindFromDomain, parseRemoteUrl } from "./git-hosts.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { detectHost, ghEnv, kindFromDomain, parseRemoteUrl } from "./git-hosts.js";
 import { gitPulls } from "./git.js";
 import { gitPullRequest } from "./git-publish.js";
 
@@ -88,4 +88,23 @@ describe("git hosts", () => {
     }
   });
 
+});
+
+describe("the environment gh gets", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const names = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+  const keys = (domain: string | null) => names.map(name => ghEnv({ domain })[name]);
+
+  it("uses an Enterprise key only for its own host", () => {
+    for (const name of names) vi.stubEnv(name, `made-up-${name}`);
+    vi.stubEnv("GH_TOKEN", "made-up-public");
+    vi.stubEnv("GH_HOST", "GitHub.example");
+    expect(keys("github.example")).toEqual(names.map(name => `made-up-${name}`));
+    for (const other of ["github.com", "github.other", "github.example.other", "sub.github.example", "github.example:8443", null]) expect(keys(other)).toEqual([undefined, undefined]);
+    expect(ghEnv({ domain: "github.other" })).toMatchObject({ GH_HOST: "github.other", GH_TOKEN: "made-up-public" });
+    vi.stubEnv("GH_HOST", "github.example:8443");
+    expect(keys("github.example")).toEqual([undefined, undefined]);
+    vi.stubEnv("GH_HOST", undefined);
+    expect(keys("github.example")).toEqual([undefined, undefined]);
+  });
 });

@@ -689,9 +689,11 @@ it("keeps a supervised worker while the native process survives and detects its 
   const { directory, env } = await codexFixture("supervised");
   // Windows lacks POSIX ps. An unverifiable live process stays live.
   const nativeStart = process.platform === "win32" ? "unavailable" : await startOf(process.pid);
-  await sidecar(directory, { pgid: 999, nativePid: process.pid, nativeStart });
+  // A fixed group number can belong to a live process of the computer.
+  const pgid = await deadPid();
+  await sidecar(directory, { pgid, nativePid: process.pid, nativeStart });
   expect((await fanoutChildren("codex", parent, env))[0].state).toBe("running");
-  await sidecar(directory, { pgid: 999, nativePid: await deadPid(), nativeStart });
+  await sidecar(directory, { pgid, nativePid: await deadPid(), nativeStart });
   expect(liveWorkers(await fanoutChildren("codex", parent, env))[0].state).toBe("orphan");
 });
 

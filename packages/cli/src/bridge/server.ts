@@ -85,6 +85,7 @@ import { overviewStream } from "./server-overview.js";
 import { GitWatch } from "./git-watch.js";
 import { PullWatches, WATCH_TICK_MS } from "./pull-watch.js";
 import { RequestReviews } from "./request-review.js";
+import { OwnerPresses } from "./owner-press.js";
 import { transcriptStreams } from "./server-stream.js";
 import { launchSession } from "./server-launch.js";
 import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-move.js";
@@ -395,7 +396,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const pullWatches = modules.has("git") ? new PullWatches({
     takesPrompt: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)) }) : undefined;
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
-  const requestReviews = modules.has("git") ? new RequestReviews() : undefined;
+  const ownerPresses = new OwnerPresses({ phones: () => new OwnerProof().phones(), hold: (card, route, closed) => agentHooks.ownerConfirms.hold(card, route, closed) });
+  const requestReviews = modules.has("git") ? new RequestReviews({ press: ownerPresses }) : undefined;
   const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue, pullWatches }), overviewEvidence(agentHooks));
   const readWorkspaces = overviewMemory.read;
   // The overview's badge: one read at a time, bounded so a slow housekeeping read cannot hold up resources.

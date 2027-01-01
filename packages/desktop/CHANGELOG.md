@@ -8,52 +8,59 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
-- **A Git card beside every agent** shows the computer, the branch, the lines changed against its base and the checks, with one button for the next step: Commit, Push, Open pull request, Merge. The words follow your Git host. Fetch, pull, branches and worktrees are in its **⋯** menu. The line count needs an updated Hook on that computer.
-- **Commit** opens a window with the changed files to tick and the chat's title as the first message. Files that change while it is open are shown again before anything is committed.
-- **Do all steps in one go** commits, pushes and opens the request. It merges only if the project's release rights allow merging and the checks pass. Stop after any step: what is done stays done.
-- **One choice above an agent's changes**: the last turn, what is not committed, the whole branch, or one commit you pick. New files show their text before anyone stages them, and a new folder opens to its files.
-- **Comment on any line** in all four. Comments stand under their line as drafts and go to the agent as one message, which names the turn, branch or commit each belongs to. What you have not sent survives a restart of the app.
-- **Watch** on a pull request or merge request: a failed check, a review, a comment or a conflict wakes the agent you switched it on for, with the cause in the chat. An eye marks a watched agent in the list. It is off until you switch it on, and after three wakes it stops until you switch it on again.
-- **Review a pull request with comments on its lines** from the project’s Pull requests tab, and send them as one review: Comment, Approve or Ask for changes. Drafts wait on that computer until you send them, also after a restart. If the branch moved, you look at the new commit first. If sending stops halfway, **Send the rest** sends only what is missing.
-- See requests, checks and issues together on Home. When you use more than one server, choose **All** to filter the lists. GitLab projects show merge requests and pipelines.
-- Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
-- Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.
+- **Review a pull request with comments on its lines** from the project’s Pull requests tab, and send them as one review: Comment, Approve or Ask for changes. Drafts wait on that computer until you send them, also after a restart. If the branch moved, you look at the new commit first. If sending stops halfway, **Send the rest** sends only what is missing. Your phone confirms every review before it goes out, so a paired phone is needed to send one.
 
 ### Changed
 
-- New agent, Quick chat and Fix it use the project’s store. Projects with unique names still launch on older Hooks. Release rights keep the offline warning when an earlier request finishes.
 - **The agents’ list shows who asks for you.** Those agents have a second line with the branch and why: a question, an error or a new result. Working agents keep one line, with the branch where it fits. Everything done and looked at is in one line at the foot, **12 done**, and comes back when something happens. Snoozed agents and those on an offline computer no longer count as needing you there, as on Home.
-- **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
-- **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
-- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are a search away: Trains.
-- **Computers is a page of its own.** A card per computer shows its agents, and CPU, memory, disk and each graphics card as bars. The chosen one shows what runs there, what uses the most, and its health, connections, activity and files, which were in Settings. Adding and revoking a computer is here too. Saved today moved from Home to Memory, and the conductor's card to Conductor.
+
+## [0.3.0] - 2027-01-01
+
+### Highlights
+
+- **A new layout.** One list on the left replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line.
+- **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words.
+- **Git beside every agent.** A card shows its branch, the lines changed and the checks, with one button for the next step: Commit, Push, Open pull request, Merge. **Do all steps in one go** merges only where the project's release rights allow it.
+- **Comment on any line** of the last turn, what is not committed, the whole branch or one commit. All comments go to the agent as one message.
+- **Watch a pull request**: a failed check, a conflict, or a review or comment by somebody who may write to the repository wakes the agent you chose, at most three times. Off until you switch it on.
+- **Daylight, a light theme**, in **Settings › Appearance**. **Follow the computer** shows it while your computer is light, and your dark theme while it is dark.
+- **Projects lists each project of your store once**, however many computers hold a copy. The same name in two stores is two projects, each with its store's name.
+- **A project has a page**: its agents on every computer, today, the open issues and what Phren remembers, with **Pull requests**, **Checks** and **Code** as tabs beside it.
+- **An agent's page has five tabs**: **Result**, **Files**, **History**, **Memory** and **Preview**. An agent with helpers has a **Helpers** tab too.
+- **Computers is a page of its own**, with the agents, CPU, memory, disk and each graphics card of every computer, and what runs on the chosen one.
+- **Merging and launching are safer.** A button, a row or a late answer belongs to the computer, store and project it was made for, and a merge you were asked to confirm is called off when the request changes meanwhile.
+
+### Changed
+
+- **End agent** and **Terminal** are buttons at the top of a chat. Ending asks first.
+- **Jobs are answered where they finish**: **Looks good**, **Send back** and the next finished job stand under an agent's Result. **All look good** says how many jobs it means and asks first. **Conductor's Jobs** shows open jobs and the last day's, the older ones behind **Show all**.
+- **Settings is one page**, and its list leads to each part. **Release rights** has what may be released without asking and what the conductor may do.
+- **Home lists requests, checks and issues together.** With more than one Git host, **All** filters them. GitLab projects show merge requests and pipelines.
+- The Git card's **⋯** menu has fetch, pull, branches and worktrees. **Commit** opens a window with the changed files to tick, and shows files that change meanwhile again before anything is committed.
+- **New files show their text** before anyone stages them, and a new folder opens to its files. Comments you have not sent survive a restart of the app.
+- The Git card's line count, comments on a whole branch or the last turn, and Watch need a Hook newer than 0.4.18 on that computer. Without it they are left out.
+- Idle agents and quiet projects fold when the list on the left is long, and projects keep their place. The filter button groups by status or computer, as before. The key that hid the sidebar folds the list to icons.
+- **Review has no tab any more.** A finished piece opens its report and changes from Home. Work older than a day is behind the line under the list. Pull requests across repositories are a search away: Trains.
+- **Code, CI, Trains, Previews and Browsers have no row of their own any more.** They stand with the project, the agent or the computer they belong to: a computer's under **Open pages and browsers**. Search still opens each across everything.
+- Adding and revoking a computer, its health, connections, activity and files, and recording for a bug report are on Computers. Saved today moved from Home to Memory, and the conductor's card to Conductor.
+- **Memory asks for a store instead of a computer.** Search and **New agent** list projects by store too. Starting an agent in a project whose name two stores share needs a Hook newer than 0.4.18; every other project starts with older Hooks as before.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
 - **In a window under 1200 px** the panel on the right no longer opens over the chat by itself. **Result** opens it, and a press outside closes it.
-- **An agent's page has five tabs**: **Result** (its changes and its pull request), **Files** with the search, **History** (commits, every edit this agent made, branches, workers) and **Memory**, what Phren knows about the project, and **Preview**: the web pages and simulators open on its computer, at phone, tablet or full width, and its own browser with recordings. An agent with helpers has a **Helpers** tab too. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
-- **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
-- **All look good** says how many jobs it means and asks first.
-- **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
-- **A project's page** shows its agents on every computer, today, the open issues and what Phren remembers. Its **Pull requests** (those ready to merge first, and who ships the next version), **Checks** and **Code** are tabs beside it.
-- **Code, CI, Trains, Previews and Browsers have no row of their own any more.** They stand with the project, the agent or the computer they belong to: a computer's under **Open pages and browsers**. Search still opens each across everything.
-- **Conductor's Jobs** shows open jobs and the last day's. The older ones are behind **Show all**.
-- **Settings is one page**, and its list leads to each part. **Release rights** has what may be released without asking and what the conductor may do, which were tabs of Conductor. Recording for a bug report moved to Computers.
-- **Release rights name their computer**, and another can be picked there. From Conductor they open on the computer you were on.
-- **Keys**: ⌘1 to ⌘8 open the pages of the list in order, ⌘9 still opens Code, and ⌘, (Ctrl+, elsewhere) opens Settings. The arrow keys walk a project's tabs.
+- In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
 - **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
-- **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
+- **Keys**: ⌘1 to ⌘8 open the pages of the list in order, ⌘9 still opens Code, and ⌘, (Ctrl+, elsewhere) opens Settings. The arrow keys walk a project's tabs.
+- **The code editor follows the app's theme** and keeps your editor settings. Another theme can be chosen in **Settings › Extensions**, and **Same as the app** goes back. A theme change carries across windows.
 
 ### Fixed
 
-- Title, body and base typed in the form for a new pull or merge request are used. They were dropped without a word. When the host refuses, the form stays open with the reason and your text. An older Hook is not asked for them.
-- The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
-- Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
-- A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
-- Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it.
-- **Runs** of a pull request goes on leading to it. The menu that turns a project's code index off is there again.
+- **Title, body and base typed for a new pull or merge request are used.** They were dropped without a word. When the host refuses, the form stays open with the reason and your text.
+- **Fix it**, **Merge**, **Confirm** and the code index no longer reach the computer or project shown before, or another store's project of the same name. Fix it uses the latest pipeline link.
+- Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it. Trains keeps the Git hosts apart.
 - A message typed for a helper waits while you look at another agent. Opening a helper is no longer hidden behind the panel.
 - A web preview that opened after you left its page is closed again.
-- **Release rights that cannot be read** are no longer shown as "Everything is go".
+- **Release rights that cannot be read** are no longer shown as "Everything is go", and the offline warning stays until they have been read again.
 - **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
+- **A newer draft is kept** when the disk was full and its copy could not be written.
 - **Key names fit your computer**: Linux and Windows show Ctrl where they showed the Mac's ⌘.
 
 ## [0.2.2] - 2026-12-31

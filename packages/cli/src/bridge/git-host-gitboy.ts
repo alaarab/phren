@@ -295,7 +295,7 @@ async function reviewLook(ctx: Ctx, number: number): Promise<ReviewLook> {
   }
   const reviews = rows(pull.reviews).filter(row => mine(row.reviewer_username)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   const last = reviews.filter(row => verdict(row.state)).at(-1), standing = last?.commit_sha === headSha ? verdict(last.state) : undefined;
-  return { number, title: String(pull.title ?? ""), url: pullUrl(ctx, pull), author, head: String(pull.head_branch ?? ""), base: String(pull.base_branch ?? ""), state: stateOf(pull).toLowerCase() as ReviewLook["state"], headSha, own: mine(author),
+  return { number, title: String(pull.title ?? ""), url: pullUrl(ctx, pull), author, head: String(pull.head_branch ?? ""), base: String(pull.base_branch ?? ""), state: stateOf(pull).toLowerCase() as ReviewLook["state"], headSha, account: viewer, own: mine(author),
     files: diff.map((row): ReviewFile => {
       const text = rows(row.lines), first = text.findIndex(line => line.kind === "hunk"), count = (kind: string) => text.filter(line => line.kind === kind).length, old = typeof row.old_path === "string" && row.old_path !== row.path ? row.old_path : "";
       return { path: String(row.path ?? ""), ...(old ? { oldPath: old } : {}), status: /^[ADMR]/.test(String(row.status)) ? String(row.status)[0] as ReviewFile["status"] : old ? "R" : "M", additions: count("added"), deletions: count("removed"),

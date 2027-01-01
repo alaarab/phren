@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hostInfo, type GitHost, type HostKind } from "./git-hosts.js";
+import { patchLines } from "./git-host-review.js";
 import { RequestReviews } from "./request-review.js";
 
 const head = "a".repeat(40), base = "b".repeat(40);
@@ -41,12 +42,12 @@ describe("a review on each host", () => {
   }
   const place = (kind: HostKind, domain: string) => ({ root: path.join(folder, "repo"), remote: `${domain}/team/app`, number: 7,
     host: hostInfo(kind, { domain, webUrl: `https://${domain}/team/app`, remote: "origin", source: "remote" }) as GitHost });
-  const note = (line: number, body: string, side: "old" | "new" = "new") => ({ id: randomUUID(), path: "src/tides.ts", side, line, body });
+  const note = (line: number, body: string, side: "old" | "new" = "new") => ({ id: randomUUID(), path: "src/tides.ts", side, body, from: { line, sha: head }, text: patchLines(hunk.join("\n")).find(row => row.side === side && row.line === line)!.text });
   /** Write two comments with a verdict, and press Send. */
   async function review(where: ReturnType<typeof place>, verdict: "comment" | "approve" | "changes", body = "", notes = [note(17, "A missing hour?"), note(16, "Name it keepHour.")]) {
     const reviews = new RequestReviews(), opened = await reviews.open(where) as any;
-    const { draft } = await reviews.save(where, { headSha: opened.headSha, verdict, body, notes, rev: 0 }) as any;
-    return { opened, answer: await reviews.send(where, { rev: draft.rev, headSha: draft.headSha }) as any, again: async (rev: number) => await new RequestReviews().send(where, { rev, headSha: head }) as any };
+    const { draft } = await reviews.save(where, { headSha: opened.headSha, account: opened.account, verdict, body, notes, rev: 0 }) as any;
+    return { opened, answer: await reviews.send(where, { rev: draft.rev, headSha: draft.headSha }, true) as any, again: async (rev: number) => await new RequestReviews().send(where, { rev, headSha: head }, true) as any };
   }
 
   describe("gitboy", () => {
@@ -71,7 +72,7 @@ describe("a review on each host", () => {
 
     it("sends each line, then the verdict, every one pinned to the commit that was read", async () => {
       const { opened, answer } = await review(await start(), "changes");
-      expect(opened).toMatchObject({ title: "Save the first tide", author: "mistfern", own: false, files: [{ path: "src/tides.ts", status: "M", additions: 2, deletions: 1, patch: hunk.join("\n") }] });
+      expect(opened).toMatchObject({ title: "Save the first tide", account: "me", author: "mistfern", own: false, files: [{ path: "src/tides.ts", status: "M", additions: 2, deletions: 1, patch: hunk.join("\n") }] });
       expect(answer).toMatchObject({ ok: true });
       expect(calls.map(call => [call.route.split("/").at(-1), call.body])).toEqual([
         ["discussions", { expected_head_sha: head, expected_base_sha: base, path: "src/tides.ts", side: "new", line: 17, body: "A missing hour?" }],
@@ -90,9 +91,9 @@ describe("a review on each host", () => {
   });
 
   describe("GitLab", () => {
-    let notes: any[], drafts: any[], approved: boolean, state: string;
+    let notes: any[], drafts: any[], approved: boolean, state: string, refuses = false;
     const start = () => {
-      process.env.GITLAB_HOST = "gitlab.example"; process.env.GITLAB_TOKEN = "glpat-test"; notes = []; drafts = []; approved = false; state = "unreviewed";
+      process.env.GITLAB_HOST = "gitlab.example"; process.env.GITLAB_TOKEN = "glpat-test"; notes = []; drafts = []; approved = false; state = "unreviewed"; refuses = false;
       const me = { id: 1, username: "me" }, at = "/projects/team%2Fapp/merge_requests/7";
       return onHost("gitlab", "gitlab.example", "/api/v4", ({ method, route, body }) => {
         if (route === "/user") return me;
@@ -106,7 +107,7 @@ describe("a review on each host", () => {
         if (route === `${at}/draft_notes/bulk_publish`) {
           for (const draft of drafts.splice(0)) notes.push({ id: notes.length + 1, author: me, system: false, body: draft.note, created_at: "t", position: draft.position });
           if (body.note) notes.push({ id: notes.length + 1, author: me, system: false, body: body.note, created_at: "t" });
-          if (body.reviewer_state) state = body.reviewer_state;
+          if (body.reviewer_state) state = refuses ? "reviewed" : body.reviewer_state;
           return {};
         }
         if (route === `${at}/approve`) { approved = true; return {}; }
@@ -126,6 +127,11 @@ describe("a review on each host", () => {
     it("approves by itself, for the commit that was read", async () => {
       expect((await review(await start(), "approve", "", [])).answer).toMatchObject({ ok: true });
       expect(calls.map(call => [call.route.split("/").at(-1), call.body])).toEqual([["approve", { sha: head }]]);
+    });
+
+    it("says why when GitLab takes the review and leaves out the request for changes", async () => {
+      const where = await start(); refuses = true;
+      expect((await review(where, "changes", "Nearly there.")).answer).toMatchObject({ ok: false, reason: "partly", message: expect.stringContaining("did not take your request for changes"), draft: { body: "" } });
     });
 
     it("does not send comments the person left unsent on GitLab itself", async () => {

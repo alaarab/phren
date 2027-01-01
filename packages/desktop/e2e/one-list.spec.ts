@@ -201,7 +201,7 @@ test("an agent that stopped with an error counts as Needs you, until it is looke
   await expect(needs.locator(".home-snoozed-label")).toHaveText("Snoozed (1)");
   await expect(quiet).toBeHidden();
   await expect(list.getByRole("button", { name: "1 done" })).toBeVisible();
-  // Looked at: quiet on Home, at the foot once another page is open, and so after a reload.
+  // Looked at: quiet on Home, also after a reload, and at the foot once its chat is closed.
   await list.locator(".sb-row", { hasText: "Load prices" }).click();
   await expect(page.locator('.section-pill[data-section="home"]')).toContainText("1");
   await page.locator('.section-pill[data-section="home"]').click();
@@ -209,6 +209,12 @@ test("an agent that stopped with an error counts as Needs you, until it is looke
   await expect(quiet).toContainText("Load prices");
   await page.reload({ waitUntil: "domcontentloaded" });
   await counts(1);
+  // Its chat is still open in this window, so it keeps its place until that is closed.
+  await expect(list.getByRole("button", { name: "1 done" })).toBeVisible();
+  await expect(list.locator(".sb-row", { hasText: "Load prices" })).toBeVisible();
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator(".doc-tab", { hasText: "Load prices" }).hover();
+  await page.locator(".doc-tab", { hasText: "Load prices" }).locator(".doc-tab-close").click();
   await expect(list.getByRole("button", { name: "2 done" })).toBeVisible();
 });
 

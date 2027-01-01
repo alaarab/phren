@@ -448,12 +448,14 @@ export function mountAgents(root) {
     onBlank() {
       // An empty tile took focus: no tab is focused, so the title falls back to the section.
       focusedDoc = null;
+      delete sidebarEl.dataset.active; // no chat is in front
       document.dispatchEvent(new Event("phren:tabs-changed"));
     },
     onEmpty() {
       session = null;
       activeDoc = null;
       focusedDoc = null;
+      delete sidebarEl.dataset.active; // no chat is in front
       document.dispatchEvent(new Event("phren:tabs-changed"));
       quotaWarning.close();
       bench.sessionKey = null;

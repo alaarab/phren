@@ -12,7 +12,9 @@ export interface ReviewSaid { id: string; body: string; verdict?: ReviewVerdict;
 export interface ReviewLook {
   number: number; title: string; url: string; author: string; head: string; base: string;
   state: "open" | "merged" | "closed"; headSha: string;
-  /** By the account that would send the review: it may comment, and nothing else. */
+  /** The name of the account that would send the review. */
+  account: string;
+  /** By that account: it may comment, and nothing else. */
   own: boolean;
   files: ReviewFile[]; truncated: boolean;
   remarks: ReviewRemark[]; said: ReviewSaid[];
