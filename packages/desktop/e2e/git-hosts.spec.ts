@@ -20,7 +20,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
   const repos = names.map(name => ({ name, project: name, directory: "/Users/you/" + name, registered: true, lastSeen: at }));
   const frame = overviewFrame(repos.map(({ name, directory }, i) => chatRow(name,
     ["Keep offline notes", "Restore saved routes", "Fix joystick tools"][i],
-    kinds.length === 1 ? "idle" : ["waiting", "working", "done"][i], {
+    kinds.length === 1 ? (mode === "old" ? "idle" : "waiting") : ["waiting", "working", "done"][i], {
       label: name, project: name, cwd: directory, lastChangedAt: at,
       lastReply: ["Which map scale should open first?", "Checking the route list", "Tests passed"][i],
     })));

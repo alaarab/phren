@@ -77,7 +77,7 @@ export function inboxWords(rows) {
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 
-export function createPulls({ changed, block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
+export function createPulls({ hosts, checks, changed, block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
   let result = { pulls: [], loading: false, failed: false, unread: 0, unreadComputers: 0 };
   let expanded = false;
   let timer = null;
@@ -120,6 +120,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
   function row(item) {
     const shell = rowShell({ tone: item.rank < 3 ? "failed" : item.rank === 3 ? "done" : undefined, sub: undefined });
     shell.button.classList.add("home-pull");
+    hosts?.mark(shell.button, item.host);
     if (item.stale) { shell.button.classList.add("stale"); shell.button.title = "This computer could not be read just now; showing what it said earlier."; }
     shell.button.dataset.key = item.key;
     shell.title.textContent = `${item.terms.ref}${item.number} ${item.title}`;
@@ -138,7 +139,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     const when = age(item.updated);
     if (when) meta.append(el("span", "home-age", when));
     shell.button.append(meta);
-    shell.button.addEventListener("click", () => openProject(item));
+    shell.button.addEventListener("click", () => { if (isVisible() && shell.button.isConnected) openProject(item); });
     return shell.button;
   }
 
@@ -146,25 +147,30 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
   function render() {
     const scope = block("pulls");
     if (!scope) return;
-    const rows = order(inboxRows(result.pulls), (item) => item.key);
+    const online = computers();
+    const reads = result.pulls.filter(row => online.includes(row.computer));
+    hosts?.update(reads, checks.rows());
+    hosts?.renderIssues();
+    const rows = order(inboxRows(reads), (item) => item.key).filter(row => !hosts || hosts.include(row.host));
     // Rows keep their place only within their group: one that needs you never lands below the rest,
     // and a failed refresh still ranks stale answers below current ones.
     rows.sort((a, b) => Number(a.stale) - Number(b.stale) || a.rank - b.rank);
-    const words = inboxWords(rows.length ? rows : [{ terms: hostTerms(null) }]);
+    const words = inboxWords(rows.length ? rows : [{ host: hosts?.single, terms: hostTerms(hosts?.single) }]);
     const loadingOnly = result.loading && !rows.length;
+    const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
+    checks?.render(shown);
     const hidden = !(rows.length || loadingOnly || result.failed);
     scope.classList.toggle?.("awaiting-work", loadingOnly);
     if (scope.hidden !== hidden) scope.hidden = hidden;
-    setText(scope.querySelector(".pulls-title"), capital(words.plural));
+    setText(scope.querySelector(".pulls-title"), hosts?.mixed ? "Requests" : capital(words.plural));
     setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const list = scope.querySelector(".home-list");
     if (!rows.length) {
       const note = (text, tone = "") => cache.get("note", text, () => el("div", `home-empty${tone}`, text));
-      cache.place(list, result.failed ? [note("Could not read pull requests from your computers.", " danger"), paintFoot("")] : [note("Reading pull requests\u2026")]);
+      cache.place(list, result.failed ? [note(`Could not read ${words.plural} from your computers.`, " danger"), paintFoot("")] : [note(`Reading ${words.plural}\u2026`)]);
       return;
     }
-    const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
-    const nodes = shown.map((item) => cache.get(item.key, JSON.stringify([{ ...item, at: 0 }, age(item.updated)]), () => row(item)));
+    const nodes = shown.map((item) => cache.get(item.key, JSON.stringify([{ ...item, mixed: hosts?.mixed, at: 0 }, age(item.updated)]), () => row(item)));
     if (rows.length > PULLS_SHOWN) {
       const text = expanded ? "Show fewer" : `Show all ${rows.length} ${words.short}`;
       nodes.push(cache.get("more", text, () => {
