@@ -504,7 +504,12 @@ export function openChanges(el, ctx) {
       const res = await commitPicked(sheet, post);
       if (!res.ok) { sheet.error = res.message; return; }
       spendDraft(key, submitted);
-      if (sheet.all) { state.busy = null; await startRun({ ...res, ok: true }); return; }
+      if (sheet.all) {
+        state.busy = null;
+        // The panel moved on meanwhile: the commit stands, and nothing more happens in another checkout.
+        if (state.sheet === sheet && JSON.stringify(scopeBody()) === JSON.stringify(scope)) await startRun({ ...res, ok: true });
+        return;
+      }
       if (state.sheet === sheet) state.sheet = null;
       if (res.output) state.notice = { title: "Commit output", message: res.output };
       state.landed = `Committed ${res.short || ""} ${res.subject || ""}`.trim();
@@ -526,7 +531,7 @@ export function openChanges(el, ctx) {
     if (state.busy || !state.status?.repository) return;
     const scope = scopeBody(), worktree = state.worktree, { repository, branch } = state.sheet?.status ?? state.status;
     const run = createRun({ commit: !!made, host: state.pulls?.host });
-    state.sheet = { kind: "run", run }; state.gitMenu = false; state.landed = ""; state.busy = "run";
+    state.sheet = { kind: "run", run, branch }; state.gitMenu = false; state.landed = ""; state.busy = "run";
     render();
     const stopped = () => !visible || state.worktree !== worktree;
     await runAll(run, { repository, branch, commit: made && (async () => made), stopped, changed: render, mayMerge,
@@ -537,6 +542,7 @@ export function openChanges(el, ctx) {
     pullsRequested = false;
     announce();
     await refresh();
+    render();
   }
 
   async function doPush(confirmDefault) {
@@ -725,7 +731,7 @@ export function openChanges(el, ctx) {
     const repository = state.pulls?.repository;
     const step = nextStep(s, state.pulls, { armed: !!pull && isArmed(computer, repository, pull.number) });
     if (!step) return;
-    if (step.note) card.appendChild(div("chg-card-note" + (step.kind === "done" && pull ? " done" : ""), step.note));
+    if (step.note) card.appendChild(div("chg-card-note" + (step.kind === "done" && pull ? " done" : ""), step.kind === "done" && pull ? `✓ ${step.note}` : step.note));
     if (!step.label) return;
     const busy = { commit: "Committing…", push: "Pushing…", pull: "Pulling…", pr: "Opening…", merge: "Merging…", run: "Running all steps…" }[state.busy];
     const act = button(busy || step.label, step.quiet ? "chg-card-go quiet" : "chg-btn commit chg-card-go", () => {
@@ -1904,12 +1910,13 @@ export function openChanges(el, ctx) {
     return sheet;
   }
 
-  function renderRun({ run }) {
+  function renderRun(s) {
+    const { run } = s;
     const sheet = div("chg-sheet"), card = div("chg-sheet-card chg-run");
     const done = run.steps.filter(step => step.state === "done").length;
     const head = div("chg-run-head");
     head.append(span("chg-sheet-h", !run.ended ? "Running all steps" : run.ended === "done" ? "Done" : run.ended === "stopped" ? "Stopped" : "A step failed"), span("chg-log-meta", `${done} of ${run.steps.length} done`));
-    card.append(head);
+    card.append(head, div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child), s.branch].filter(Boolean).join(" · ")));
     for (const step of run.steps) {
       const row = div("chg-run-step " + (step.state || "idle"));
       row.append(span("", step.label), span("chg-run-state", step.text || "Not started"));
@@ -1920,8 +1927,10 @@ export function openChanges(el, ctx) {
     card.append(note);
     const actions = div("chg-sheet-actions");
     if (run.ended) {
-      const close = button("Close", "chg-btn commit", () => { state.sheet = null; render(); });
-      actions.append(close);
+      const next = run.ended === "stopped" && !state.busy && state.status?.branch === s.branch && nextStep(state.status, state.pulls);
+      const go = next && { push: () => doPush(false), open: () => openPrSheet(state.status) }[next.kind];
+      actions.append(button("Close", go ? "chg-btn stage" : "chg-btn commit", () => { state.sheet = null; render(); }));
+      if (go) actions.append(button(next.label, "chg-btn commit", () => { state.sheet = null; go(); }));
       sheet.onclick = (e) => { if (e.target === sheet) { state.sheet = null; render(); } };
     } else {
       const at = run.steps.find(step => step.key === run.at);

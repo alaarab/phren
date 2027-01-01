@@ -122,6 +122,36 @@ test("stopping keeps what is done", async ({ page }) => {
   await expect(page.locator(".chg-run")).toContainText("2 of 4 done");
   expect(routes()).not.toContain("pr");
   await shot(page, "card-run-stopped");
+  await page.locator(".chg-run").getByRole("button", { name: "Close" }).click();
+});
+
+const GITLAB = { kind: "gitlab", name: "GitLab", term: "merge request" };
+for (const [name, label, status, current, checks, host] of [
+  ["push", "Push", { ahead: 1 }, null, "No checks yet"],
+  ["open", "Open pull request", {}, null, "No checks yet"],
+  ["running", "Merge when checks pass", {}, { checks: "pending", mergeState: "BLOCKED" }, "Checks running"],
+  ["failed", "Fix it", {}, { checks: "failing", checkRuns: [{ name: "unit", state: "failing" }] }, "1 check failed"],
+  ["merge", "Merge", {}, { checks: "passing", mergeState: "CLEAN", checkRuns: [{ name: "a", state: "passing" }, { name: "b", state: "passing" }, { name: "c", state: "passing" }] }, "3 checks passed"],
+  ["merged", "", { base: { branch: "main", commits: 0, additions: 0, deletions: 0 } }, { state: "MERGED", checks: "passing" }, "Checks passed"],
+  ["gitlab-open", "Open merge request", {}, null, "No pipeline yet", GITLAB],
+] as const) test(`the card names its step: ${name}`, async ({ page }) => {
+  await page.route("**/v1/git/status", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), branch: "fix/tides", upstream: "origin/fix/tides", ahead: 0, behind: 0, files: [], totalFiles: 0, ...status } });
+  });
+  await page.route("**/v1/git/pulls", route => route.fulfill({ json: { available: true, repository: "/Users/you/phren", remote: "r", host: host ?? { kind: "github", name: "GitHub" }, pulls: [],
+    current: current && { number: 50, head: "fix/tides", base: "main", title: "Keep midnight tides", state: "OPEN", draft: false, headSha: "a".repeat(40), checkRuns: [], ...current } } }));
+  await open(page);
+  await expect(page.locator(".chg-card-checks")).toContainText(checks);
+  if (label) await expect(next(page)).toHaveText(label);
+  else await expect(page.locator(".chg-card-note")).toContainText("Merged · Nothing left to do");
+  if (host) await expect(card(page)).not.toContainText(/pull request|GitHub/);
+  if (process.env.CARD_SHOTS) await card(page).screenshot({ path: `${process.env.CARD_SHOTS}/state-${name}.png` });
+  if (name === "merge") {
+    await next(page).click();
+    await expect(page.locator(".chg")).toContainText("Cancel");
+    expect(routes()).not.toContain("pr/merge");
+  }
 });
 
 test("the card fits a narrow panel, in the light look too, and its menu works by keyboard", async ({ page }) => {

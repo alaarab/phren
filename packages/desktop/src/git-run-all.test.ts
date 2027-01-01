@@ -4,19 +4,20 @@ import { commitFiles, commitMoves, commitPicks, stagedMatches } from "../ui/chan
 
 const github = { kind: "github", name: "GitHub" };
 const pull = (extra = {}) => ({ number: 7, head: "topic", state: "OPEN", headSha: "abc", checks: "pending", ...extra });
-function setup({ status = {}, current = [null, pull()] as (object | null)[], may = true, onPost = (_: string) => {} } = {}) {
+function setup({ status = {}, current = [null, pull()] as (object | null)[], may = true, head = "abc", onPost = (_: string) => {} } = {}) {
   const calls: [string, Record<string, unknown>][] = [];
   let looks = 0;
   const post = async (route: string, body: Record<string, unknown>) => {
     calls.push([route, body]); onPost(route);
     if (route.endsWith("/status")) return { repository: "/w", branch: "topic", defaultBranch: "main", upstream: null, ahead: 1, ...status };
+    if (route.endsWith("/log")) return { commits: [{ sha: head }] };
     if (route.endsWith("/pulls")) return { available: true, repository: "/w", remote: "r", host: github, current: current[Math.min(looks++, current.length - 1)] };
     return { ok: true, url: "https://github.com/x/y/pull/7" };
   };
   const arm = vi.fn(), commit = vi.fn(async () => ({ ok: true, short: "b4f28d1" }));
   const run = createRun({ commit: true, host: github });
   const go = (extra = {}) => runAll(run, { post, commit, repository: "/w", branch: "topic", mayMerge: async () => may, arm, stopped: () => false, changed: () => {}, wait: async () => {}, ...extra });
-  const routes = () => calls.map(([route]) => route.replace("/v1/git/", ""));
+  const routes = () => calls.map(([route]) => route.replace("/v1/git/", "")).filter(route => route !== "log");
   const states = () => run.steps.map(s => s.state);
   return { run, go, routes, states, arm, commit, calls };
 }
@@ -36,6 +37,16 @@ describe("all steps in one go", () => {
     expect(t.arm).not.toHaveBeenCalled();
     expect(t.states()[3]).toBe("skipped");
     expect(t.run.note).toContain("Merging stays with you");
+  });
+  it("waits for the host to show the pushed commit, and never merges another", async () => {
+    const before = pull({ headSha: "old", checks: "passing", mergeState: "CLEAN" });
+    const late = setup({ current: [before, before, pull()] });
+    await late.go();
+    expect(late.arm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pull: expect.objectContaining({ headSha: "abc" }) }));
+    const never = setup({ current: [before] });
+    await never.go();
+    expect(never.arm).not.toHaveBeenCalled();
+    expect(never.run.note).toContain("does not show this commit yet");
   });
   it("does not take missing checks for green", async () => {
     const t = setup({ current: [pull({ checks: "", mergeState: "CLEAN" })] });

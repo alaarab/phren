@@ -35,6 +35,8 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
     const status = await post("/v1/git/status", {});
     if (status.repository !== repository || status.branch !== branch) return end("failed", "The checkout moved to another branch. Nothing more was done.");
     current = "push";
+    // What is about to be pushed is the only commit this run may merge.
+    const head = (await post("/v1/git/log", { limit: 1 })).commits?.[0]?.sha;
     if (isDefaultBranch(status)) return end("stopped", `${branch} is the main branch. Push it yourself.`);
     if (!status.upstream || status.ahead > 0) {
       begin("push", "Pushing…");
@@ -67,7 +69,8 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
     for (let look = 0; ; look++) {
       if (look || !open()) pulls = await post("/v1/git/pulls", {});
       if (halted(`opening the ${term.long}`)) { set("merge", "", ""); return run; }
-      const pull = open();
+      // Right after a push the host may still describe the commit before it.
+      const pull = open()?.headSha === head ? open() : null;
       if (pull?.draft || pull?.conflicts || pull?.mergeState === "DIRTY") return refuse(pull.draft ? "It is still a draft." : "Resolve the conflicts first.");
       if (pull?.checks === "failing") return refuse("A check failed.");
       if (pull?.headSha && (pull.checks === "passing" || pull.checks === "pending")) {
@@ -77,7 +80,7 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
       }
       if (look >= CHECK_LOOKS) {
         set("merge", "skipped", "Yours to do");
-        return end("done", "No checks have run, so merging stays with you.");
+        return end("done", pull ? "No checks have run, so merging stays with you." : "The host does not show this commit yet, so merging stays with you.");
       }
       await wait(3000);
     }
