@@ -34,6 +34,9 @@ const TERM_MIN = 120;
 // menu and the right panel starts closed; keep in step with theme.css.
 const NARROW_QUERY = "(max-width: 760px)";
 const narrowWindow = () => window.matchMedia?.(NARROW_QUERY).matches === true;
+// Here the right panel floats over the chat (theme.css), so it opens only when asked.
+const OVERLAY_QUERY = "(max-width: 1199px)";
+const panelOverlays = () => window.matchMedia?.(OVERLAY_QUERY).matches === true;
 
 function readSize(key, fallback) {
   try {
@@ -109,7 +112,7 @@ export function mountAgents(root) {
     segmentButtons[key] = b;
   }
   const maxBtn = iconButton("⤢", "Cover the chat", () => document.body.classList.toggle("bench-max"));
-  const closeBtn = iconButton("×", "Close the panel", () => { closePanel(); if (narrowWindow()) panelBtn.focus(); });
+  const closeBtn = iconButton("×", "Close the panel", () => { closePanel(); if (panelOverlays()) panelBtn.focus(); });
   const spacer = document.createElement("span");
   spacer.className = "spacer";
   benchBar.append(segments, spacer, maxBtn, closeBtn);
@@ -241,7 +244,7 @@ export function mountAgents(root) {
   function syncPanelBtn() {
     const open = !sideEl.hidden;
     panelBtn.setAttribute("aria-expanded", String(open));
-    if (narrowWindow()) { if (activeDoc) activeDoc.panelOpen = open; return; }
+    if (panelOverlays()) { if (activeDoc) activeDoc.panelOpen = open; return; }
     // Without a session the panel is hidden because it has nothing to show, not by choice.
     if (!session || widePanelOpen === open) return;
     widePanelOpen = open;
@@ -374,8 +377,8 @@ export function mountAgents(root) {
         bench.sessionKey = key;
         resetBench();
       }
-      if (narrowWindow()) {
-        // Narrow: each chat tab keeps its own panel state; new tabs start closed.
+      if (panelOverlays()) {
+        // Over the chat: each chat tab keeps its own panel state; new tabs start closed.
         if (doc.panelOpen) { if (changed || sideEl.hidden) showPane(bench.pane ?? "changes"); }
         else if (!sideEl.hidden) closePanel();
         else syncPanelBtn();
@@ -427,26 +430,29 @@ export function mountAgents(root) {
   }
   syncNarrow();
   syncPanelBtn();
-  // Crossing the breakpoint: wide restores the wide panel state, narrow closes the overlay and the menu.
+  // Crossing a breakpoint: with room the panel takes its wide state again, without it the overlay closes.
   const narrowQuery = window.matchMedia?.(NARROW_QUERY);
   narrowQuery?.addEventListener("change", () => {
     setMoreOpen(false);
     syncNarrow();
-    if (narrowQuery.matches) { if (activeDoc) activeDoc.panelOpen = false; if (!sideEl.hidden) closePanel(); else syncPanelBtn(); }
+  });
+  const overlayQuery = window.matchMedia?.(OVERLAY_QUERY);
+  overlayQuery?.addEventListener("change", () => {
+    if (overlayQuery.matches) { if (activeDoc) activeDoc.panelOpen = false; if (!sideEl.hidden) closePanel(); else syncPanelBtn(); }
     else if (session) { if (widePanelOpen) showPane(bench.pane ?? "changes"); else closePanel(); }
     else syncPanelBtn();
   });
   document.addEventListener("pointerdown", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     if (moreOpen() && !target?.closest(".layout-more, .layout-actions")) setMoreOpen(false);
-    // Narrow: a press outside the overlay panel (its uncovered strip, the chat) closes it.
-    if (narrowWindow() && !sideEl.hidden && !root.hidden && !target?.closest("#side, .layout-panel")) closePanel();
+    // A press outside the overlay panel (its uncovered strip, the chat) closes it.
+    if (panelOverlays() && !sideEl.hidden && !root.hidden && !target?.closest("#side, .layout-panel")) closePanel();
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || root.hidden) return;
     if (moreOpen()) { ev.preventDefault(); ev.stopPropagation(); setMoreOpen(false); moreBtn.focus(); return; }
     const focus = document.activeElement;
-    if (narrowWindow() && !sideEl.hidden && !ev.defaultPrevented && (sideEl.contains(focus) || focus === panelBtn)) {
+    if (panelOverlays() && !sideEl.hidden && !ev.defaultPrevented && (sideEl.contains(focus) || focus === panelBtn)) {
       ev.preventDefault(); closePanel(); panelBtn.focus();
     }
   }, true);
@@ -468,7 +474,7 @@ export function mountAgents(root) {
     const act = ev.target instanceof Element ? ev.target.closest(".layout-btn")?.dataset.act : null;
     if (act === "more") { const open = !moreOpen(); setMoreOpen(open, { focus: open && ev.detail === 0 }); return; }
     if (act === "panel") {
-      if (sideEl.hidden) { showPane(bench.pane ?? "changes"); if (narrowWindow()) segmentButtons[bench.pane ?? "changes"]?.focus(); }
+      if (sideEl.hidden) { showPane(bench.pane ?? "changes"); if (panelOverlays()) segmentButtons[bench.pane ?? "changes"]?.focus(); }
       else closePanel();
       return;
     }

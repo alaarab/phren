@@ -340,7 +340,7 @@ button.home-job:focus-visible { outline: 2px solid var(--accent); outline-offset
 .computers-page .home-list { gap: 4px; }
 .computers-page .home-row.home-computer { grid-template-columns: minmax(0, 1fr) auto; padding: 9px 11px; gap: 6px 12px; background: var(--surface); border-radius: 8px; }
 .computers-page .home-row.home-computer::before { display: none; }
-.mem-today { flex: none; margin-top: auto; border-top: 1px solid var(--border); }
+.mem-today { flex: none; }
 .mem-today > summary { padding: 8px 12px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .mem-today .home-list { max-height: 40vh; overflow-y: auto; }
 @media (max-width: 760px) {

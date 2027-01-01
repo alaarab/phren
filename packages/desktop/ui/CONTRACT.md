@@ -43,9 +43,11 @@ Home/End move; Escape, Tab or an outside press close it, Escape returning focus 
 trigger). A `.layout-panel` button (`aria-expanded`) opens and closes the right panel,
 which overlays the centre below the layout bar, starts closed, is remembered per chat
 tab (`doc.panelOpen`), takes focus on open, and closes on Escape, on a press outside it
-or on its toggle. Crossing the breakpoint closes the menu; narrowing closes the panel,
-widening restores the panel's wide state. Wider windows are unchanged: `.layout-more`
-and `.layout-panel` are hidden and `.layout-actions` is `display: contents`.
+or on its toggle. The same holds for the panel up to 1199 px (`OVERLAY_QUERY`), where it
+also floats over the chat. Crossing 760 px closes the menu; going under 1200 px closes the
+panel, and above it the panel takes its wide state again. Above 760 px `.layout-more`
+is hidden, `.layout-panel` reads "Changes" while the panel is closed, and
+`.layout-actions` is `display: contents`.
 
 The chat header and composer compact by the chat pane's own width (`.session-doc` is
 an inline-size container named `chat`; `@container chat` at 460, 340 and 290 px in

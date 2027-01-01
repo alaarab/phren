@@ -135,16 +135,16 @@ export function mountMemory(root) {
       <aside class="mem-rail">
         <div class="mem-computer" data-computer></div>
         <div data-sync></div>
+        <details class="mem-today"><summary>Saved today</summary>
+          <div class="home-empty" role="status">Reading\u2026</div>
+          <div data-block="saved-today" hidden><span class="count" hidden></span><div class="home-list"></div></div>
+        </details>
         <div class="mem-rail-head">
           <span class="section-label">Projects</span>
           <span class="mem-rail-count" data-pcount></span>
         </div>
         <div class="mem-projects" data-projects></div>
         <div class="mem-rail-note" data-note hidden></div>
-        <details class="mem-today"><summary>Saved today</summary>
-          <div class="home-empty" role="status">Reading\u2026</div>
-          <div data-block="saved-today" hidden><span class="count" hidden></span><div class="home-list"></div></div>
-        </details>
       </aside>
       <section class="mem-main">
         <div class="mem-head">

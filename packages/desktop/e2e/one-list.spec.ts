@@ -90,3 +90,17 @@ test("a start reads only what Home shows, however many projects there are", asyn
   await page.waitForTimeout(5000);
   expect(asked.length, asked.join("\n")).toBeLessThan(20);
 });
+
+test("in a 1024 px window the panel leaves the chat free until Changes is pressed", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  h = await startHarness("one-list-panel", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "shop", "working")])] });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await page.locator(".sb-row", { hasText: "Fix login" }).click();
+  await expect(page.locator(".chat-title")).toHaveText("Fix login");
+  await expect(page.locator("#side")).toBeHidden();
+  await page.locator(".pc-primary").click({ trial: true });
+  await page.locator(".layout-panel").click();
+  await expect(page.locator("#side")).toBeVisible();
+  await page.locator(".chat-title").click();
+  await expect(page.locator("#side")).toBeHidden();
+});

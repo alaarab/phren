@@ -13,6 +13,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
 - **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
+- **In a window under 1200 px** the Changes panel no longer opens over the chat by itself. **Changes** opens it, and a press outside closes it.
 
 ### Fixed
 
