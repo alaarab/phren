@@ -237,7 +237,7 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
   }
   // Incomplete or reversed markers cannot establish ownership: leave them alone.
   if (updated !== existing) {
-    fs.writeFileSync(memoryFile, updated);
+    atomicWriteText(memoryFile, updated, { mode: fs.existsSync(memoryFile) ? fs.statSync(memoryFile).mode & 0o777 : 0o600 });
     log(`  rebuilt ${memoryFile} (pointer format)`);
   }
 
@@ -268,7 +268,7 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
         const after = existing.slice(endIdx + SUMMARY_END.length);
         const updated = `${before}${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}${after}`;
         if (updated !== existing) {
-          fs.writeFileSync(projectMemory, updated);
+          atomicWriteText(projectMemory, updated, { mode: fs.statSync(projectMemory).mode & 0o777 });
           log(`  refreshed ${projectMemory} (summary section updated)`);
         }
       } else if (startIdx === -1) {
@@ -279,7 +279,7 @@ export function rebuildMemory(phrenPath: string, projects: string[]) {
           existing.slice(0, insertAt) +
           `\n\n${SUMMARY_START}\n${summaryContent.trimEnd()}\n${SUMMARY_END}` +
           existing.slice(insertAt);
-        fs.writeFileSync(projectMemory, updated);
+        atomicWriteText(projectMemory, updated, { mode: fs.statSync(projectMemory).mode & 0o777 });
         log(`  refreshed ${projectMemory} (added managed summary section)`);
       }
     }

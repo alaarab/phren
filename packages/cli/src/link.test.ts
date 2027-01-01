@@ -10,6 +10,8 @@ import { PACKAGE_NAME } from "./package-metadata.js";
 import { repairMissingRepoLinks, runLink, runDoctor, parseSkillFrontmatter, validateSkillFrontmatter, validateSkillsDir, readSkillManifestHooks, updateFileChecksums, verifyFileChecksums } from "./link/link.js";
 import { linkSkillsDir, detectSkillCollisions } from "./link/skills.js";
 
+vi.mock("fs", async original => ({ ...await original<typeof import("fs")>() }));
+
 describe("link", () => {
   describe("isVersionNewer", () => {
     it("returns false when no previous version", () => {
@@ -446,6 +448,39 @@ describe("link", () => {
       link("second", "local\n");
       expect(fs.readFileSync(target, "utf8")).toContain("remote");
       expect(fs.readFileSync(target, "utf8")).toContain("local");
+    });
+
+    it.each(["root", "summary", "legacy", "teardown"])("preserves user memory on a partial %s write", async kind => {
+      const { rebuildMemory } = await import("./link/context.js");
+      const { generatedRootMemoryPath, removeGeneratedHomeFiles } = await import("./init/teardown.js");
+      const summary = path.join(phrenPath, "demo", "summary.md");
+      fs.mkdirSync(path.dirname(summary));
+      fs.writeFileSync(summary, "**What:** original");
+      rebuildMemory(phrenPath, ["demo"]);
+      const root = generatedRootMemoryPath();
+      const file = kind === "root" || kind === "teardown" ? root : path.join(path.dirname(root), "MEMORY-demo.md");
+      if (kind === "legacy") fs.writeFileSync(file, "# Legacy\n");
+      fs.appendFileSync(file, "\nPersonal notes\n");
+      fs.chmodSync(file, 0o600);
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(summary, "**What:** updated");
+      const write = fs.writeFileSync;
+      const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((target, data, options) => {
+        if (target === file || String(target).startsWith(file + ".tmp-")) {
+          write(target, "partial");
+          throw Object.assign(new Error("full"), { code: "ENOSPC" });
+        }
+        write(target, data, options);
+      });
+      const update = () => kind === "teardown" ? removeGeneratedHomeFiles() : rebuildMemory(phrenPath, ["demo"]);
+      try {
+        if (kind === "teardown") expect(update()).toEqual([]);
+        else expect(update).toThrow("full");
+        expect(fs.readFileSync(file)).toEqual(original);
+      } finally { spy.mockRestore(); }
+      update();
+      expect(fs.readFileSync(file, "utf8")).toContain("Personal notes");
+      if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     });
 
     it("rebuildMemory creates per-project MEMORY files", async () => {
