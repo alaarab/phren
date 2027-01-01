@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM without declarations
 import { inboxRows, inboxWords, pullRank } from "../ui/sections/home/pulls.js";
 // @ts-expect-error plain ESM without declarations
-import { createLimiter, createPullsFeed, freshProjectGit, planRead, rememberProjectGit, rememberFailure, resetProjectPulls, CADENCE_FOCUSED_MS, CADENCE_BLURRED_MS, COLD_MS, REST_MS, DROP_MS, SKIP_MS, PAGE_FRESH_MS } from "../ui/shell/project-pulls.js";
+import { createPullsFeed, freshProjectGit, planRead, rememberProjectGit, rememberFailure, resetProjectPulls, CADENCE_FOCUSED_MS, CADENCE_BLURRED_MS, COLD_MS, REST_MS, DROP_MS, SKIP_MS, PAGE_FRESH_MS } from "../ui/shell/project-pulls.js";
+// @ts-expect-error plain ESM without declarations
+import { createLimiter } from "../ui/shell/background-reads.js";
+// @ts-expect-error plain ESM without declarations
+import { repositories } from "../ui/shell/resources.js";
 
 const github = { kind: "github", name: "GitHub", webUrl: "https://github.com/you/phren", terms: { short: "PR", long: "pull request", ref: "#" } };
 const gitlab = { kind: "gitlab", name: "GitLab", webUrl: "https://gitlab.com/you/api", terms: { short: "MR", long: "merge request", ref: "!" } };
@@ -119,7 +123,7 @@ describe("the load budget", () => {
     expect(rememberFailure("Desk", "w", 1000)).toBe("failed");
   });
 
-  it("runs at most two requests per computer and four in all", async () => {
+  it("runs at most two requests per computer and three in all", async () => {
     const limit = createLimiter();
     let running = 0;
     const byComputer = new Map<string, number>();
@@ -132,9 +136,29 @@ describe("the load budget", () => {
       running--; byComputer.set(computer, byComputer.get(computer)! - 1);
     });
     await Promise.all(["a", "a", "a", "a", "b", "b", "b", "c", "c", "d", "d", "e"].map(job));
-    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeLessThanOrEqual(3);
     expect(Math.max(...peakBy.values())).toBeLessThanOrEqual(2);
     expect(peak).toBeGreaterThan(2);
+  });
+
+  it("lets a job marked first go ahead of those that wait", async () => {
+    const limit = createLimiter(1, 1);
+    const ran: string[] = [];
+    const job = (name: string, options?: object) => limit("a", async () => { ran.push(name); }, options);
+    await Promise.all([job("running"), job("waiting"), job("urgent", { first: true })]);
+    expect(ran).toEqual(["running", "urgent", "waiting"]);
+  });
+
+  it("does not hold up, or cancel, a page that asks for the repositories while the feed waits its turn", async () => {
+    let visible = true;
+    let turn = () => {};
+    const limit = (_computer: string, run: () => unknown) => new Promise((resolve, reject) => { turn = () => { Promise.resolve().then(run).then(resolve, reject); }; });
+    const feed = createPullsFeed({ computers: () => ["Desk"], onUpdate: () => {}, canRead: () => visible, get: async () => ({ repos: [] }), limit });
+    const round = feed.read();
+    await expect(repositories.read("Desk", { load: async () => ({ repos: ["mine"] }) })).resolves.toEqual({ repos: ["mine"] });
+    visible = false;
+    turn();
+    await round;
   });
 
   function feedFor(options: { repos?: Record<string, object[]>; answers?: Record<string, (project: string) => unknown>; visible?: () => boolean; clock?: { t: number }; active?: (c: string, p: string) => boolean; ready?: (c: string) => boolean; cadence?: () => number }) {

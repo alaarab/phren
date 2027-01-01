@@ -30,6 +30,16 @@ it("shares one lookup between sessions of a repository, and reads git status onl
   expect(count("/v1/projects/repos")).toBe(1);
 });
 
+it("reads a computer's repositories once for all of them, and a retry reads them anew", async () => {
+  const resolve = await load();
+  await resolve("Desk", {}, "/work/app");
+  expect((await resolve("Desk", {}, "/work/other")).project).toBeNull();
+  expect(count("/v1/projects/repos")).toBe(1);
+  vi.advanceTimersByTime(61_000);
+  await resolve("Desk", {}, "/work/other");
+  expect(count("/v1/projects/repos")).toBe(2);
+});
+
 it("asks again after a while when there was no project or no index", async () => {
   registered = false;
   const resolve = await load();
@@ -61,11 +71,11 @@ it("bounds retained project lookups and file results, including positive hits", 
   }
   await resolveProject("Desk255", {}, "/work/app");
   await index.fileReferences("255.ts");
-  expect(count("/v1/projects/repos")).toBe(256);
+  expect(count("/v1/code/status")).toBe(256);
   expect(count("/v1/code/file-references")).toBe(256);
   await resolveProject("Desk0", {}, "/work/app");
   await index.fileReferences("0.ts");
-  expect(count("/v1/projects/repos")).toBe(257);
+  expect(count("/v1/code/status")).toBe(257);
   expect(count("/v1/code/file-references")).toBe(257);
   vi.advanceTimersByTime(31_000);
   await index.fileReferences("255.ts");
