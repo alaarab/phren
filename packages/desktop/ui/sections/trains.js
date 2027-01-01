@@ -411,7 +411,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   function renderRepos() {
     if (!repos.length) {
       const text = !onlineComputers().length ? "No computer online."
-        : state.error || (state.settled ? "No open pull requests waiting." : "Loading\u2026");
+        : state.error || (state.settled ? `No open ${words(state.scope?.forge?.data?.host).request.plural} waiting.` : "Loading\u2026");
       patchChildren(reposEl, [{ key: "empty", node: el("div", "trains-empty", text) }]);
       return;
     }
