@@ -233,6 +233,28 @@ async function openAgentQueue(page: Page) {
 }
 
 /** Right-click on Send, and the choice that holds the message until the turn ends. */
+test("a double click on Send sends once and does not stop the agent; one click on Stop does", async ({ page }) => {
+  const sent: string[] = [], keys: unknown[] = [];
+  harness = await startHarness("double-send", {
+    overviewFrames: [overviewFrame([chatRow("queue-chat", "Queue parity", "working")])],
+    transcriptFrames: [{ raw: { type: "user", uuid: "ds-u1", message: { role: "user", content: "Fix the login flow" } } }],
+    routes: {
+      "POST /v1/prompt": (_req, body) => { sent.push((body as { text: string }).text); return { json: { delivered: true, state: "delivered" } }; },
+      "POST /v1/keys": (_req, body) => { keys.push((body as { keys: unknown }).keys); return { json: {} }; },
+    },
+  });
+  await openChat(page, harness.url, "Queue parity", "Fix the login flow");
+  await page.locator(".pc-input").fill("Also the tests");
+  await page.locator(".pc-primary").dblclick();
+  await expect.poll(() => sent).toHaveLength(1);
+  await page.waitForTimeout(300);
+  expect(keys).toEqual([]);
+  await page.waitForTimeout(500); // past the double click's time
+  await page.locator(".pc-primary").click();
+  await expect.poll(() => keys).toEqual([["Escape"]]);
+  expect(sent).toHaveLength(1);
+});
+
 async function sendAfterTurn(page: Page) {
   await page.locator(".pc-primary").click({ button: "right" });
   await page.getByRole("menuitem", { name: "After this turn", exact: true }).click();

@@ -1078,7 +1078,8 @@ export function createComposer({ computer, target, provider, branch, project, on
   modelSelect.button.addEventListener("click", (event) => { event.stopPropagation(); openModelsMenu(modelSelect.button); });
   effortSelect.button.addEventListener("click", (event) => { event.stopPropagation(); openPopover(effortSelect.button, drawEfforts); });
   extrasBtn.addEventListener("click", (event) => { event.stopPropagation(); openPopover(extrasBtn, drawExtras); });
-  primaryBtn.addEventListener("click", () => { if (working && !hasDraft()) stop(); else send(); });
+  // Sending empties the box and turns this button into Stop: the second click of a double click is not meant for it.
+  primaryBtn.addEventListener("click", (event) => { if (!working || hasDraft()) send(); else if (event.detail < 2) stop(); });
   primaryBtn.addEventListener("contextmenu", offerAfterTurn);
 
   function buildRing(percent) {
