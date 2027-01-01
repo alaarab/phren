@@ -23,7 +23,7 @@ export function sendWords(draft, look, host) {
   const several = draft.notes.some((note) => note.maybe && !note.sent);
   const empty = !waiting && !draft.body.trim() && draft.verdict === "comment" && !partly;
   return { title, ask: draft.verdict === "changes" && look.changesNeedWords ? "What should change?" : "A word about it, if you like", button: partly ? "Send the rest" : draft.verdict === "approve" && !waiting && !draft.body.trim() ? "Approve" : "Send review", disabled: empty || asksWords || several || look.phone === false,
-    why: look.phone === false ? "Your phone says yes to every review, and no phone is paired with this computer. Pair one in the Phren app. What you write is kept here."
+    why: look.phone === false ? "Pair a phone with this computer in the Phren app to send reviews: your phone says yes to each one. What you write is kept here."
       : several ? "Pick the line for each comment that fits more than one."
       : look.own ? `This ${words(host).request.long} is yours, so somebody else has to approve it. Your comments go out as one review.`
       : asksWords ? `${words(host).name} wants a sentence here when you ask for changes.`

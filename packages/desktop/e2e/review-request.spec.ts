@@ -353,7 +353,7 @@ test("without a paired phone nothing can be sent, and it says why", async ({ pag
   await comment(page, 17, "Can we also handle a missing hour?");
   await expect.poll(() => state.draft?.notes.length).toBe(1);
   await expect(page.locator(".rv-go")).toBeDisabled();
-  await expect(page.locator(".rv-send")).toContainText("no phone is paired with this computer");
+  await expect(page.locator(".rv-send")).toContainText("Pair a phone with this computer");
   await page.locator(".rv-send").scrollIntoViewIfNeeded();
   await shot(page, "review-no-phone");
 });

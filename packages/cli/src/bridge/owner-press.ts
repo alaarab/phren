@@ -127,7 +127,7 @@ export class OwnerPresses {
   private stage(press: Press, stage: Stage): void { const { next } = press.turn; press.stage = stage; press.turn = turn(); next(); }
 }
 
-export const NO_PHONE: Json = { ok: false, reason: "no-phone", message: "Your phone has to say yes to this, and no phone is paired with this computer. Pair one in the Phren app, then press again." };
+export const NO_PHONE: Json = { ok: false, reason: "no-phone", message: "Pair a phone with this computer in the Phren app, then press again. Your phone has to say yes to this." };
 
 /** One line of a card: no control or direction characters, cut at `max`. */
 export const cardLine = (value: string, max = 120): string => {
