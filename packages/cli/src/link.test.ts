@@ -479,6 +479,22 @@ describe("link", () => {
       expect(fs.readFileSync(files[1] + ".real", "utf8")).toContain("remote");
     });
 
+    it.skipIf(process.platform === "win32")("updates the backing file of a synced notes symlink", async () => {
+      const { readBackNativeMemory, rebuildMemory } = await import("./link/context.js");
+      const { generatedRootMemoryPath } = await import("./init/teardown.js");
+      const project = path.join(phrenPath, "demo");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "summary.md"), "Summary");
+      const target = path.join(project, "native-notes.md");
+      fs.writeFileSync(target + ".real", "");
+      fs.symlinkSync("native-notes.md.real", target);
+      rebuildMemory(phrenPath, ["demo"]);
+      fs.appendFileSync(path.join(path.dirname(generatedRootMemoryPath()), "MEMORY-demo.md"), "local\n");
+      readBackNativeMemory(phrenPath, ["demo"]);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(target + ".real", "utf8")).toBe("local\n");
+    });
+
     it("keeps remote notes when another home links an unchanged copy or edits concurrently", async () => {
       const { claudeProjectKey, readBackNativeMemory, rebuildMemory } = await import("./link/context.js");
       const project = path.join(phrenPath, "demo");
@@ -504,6 +520,15 @@ describe("link", () => {
       link("second", "local\n");
       expect(fs.readFileSync(target, "utf8")).toContain("remote");
       expect(fs.readFileSync(target, "utf8")).toContain("local");
+      expect(fs.readFileSync(target, "utf8")).toBe("base\ndecision\nremote\nlocal\n");
+      // A rewrite has no verified common prefix. Keep both files for manual repair.
+      fs.writeFileSync(target, "rewritten\n");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(link("second", "more\n")).toContain("base\ndecision\nremote\nlocal\nmore\n");
+        expect(fs.readFileSync(target, "utf8")).toBe("rewritten\n");
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("Reconcile both files"));
+      } finally { warn.mockRestore(); }
     });
 
     it.each(["root", "summary", "legacy", "teardown"])("preserves user memory on a partial %s write", async kind => {

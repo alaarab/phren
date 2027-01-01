@@ -63,6 +63,28 @@ describe("mcp mode configuration", () => {
     expect(parseMcpMode("")).toBeUndefined();
   });
 
+  it("honors the walkthrough profile for an existing custom store", async () => {
+    fs.mkdirSync(path.join(phrenPath, "global"));
+    const walkthrough = await import("./init/init-walkthrough.js");
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    for (const name of ["personal", "work"]) fs.writeFileSync(path.join(phrenPath, "profiles", name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    fs.writeFileSync(path.join(phrenPath, "machines.yaml"), "laptop: personal\n");
+    vi.stubEnv("PHREN_PATH", path.join(tmpRoot, "unused"));
+    const prompt = vi.spyOn(walkthrough, "runWalkthrough").mockResolvedValue({
+      storageChoice: "custom", storagePath: phrenPath, machine: "laptop", profile: "work",
+    } as Awaited<ReturnType<typeof walkthrough.runWalkthrough>>);
+    const cwd = process.cwd();
+    try {
+      process.chdir(homeDir);
+      await runInit({ express: true, managementPreset: "manual" });
+      expect(fs.readFileSync(path.join(phrenPath, "machines.yaml"), "utf8")).toContain("laptop: work");
+    } finally {
+      process.chdir(cwd);
+      prompt.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("preserves a cloned mapping when the walkthrough supplies personal", async () => {
     const walkthrough = await import("./init/init-walkthrough.js");
     const destination = path.join(tmpRoot, "clone");

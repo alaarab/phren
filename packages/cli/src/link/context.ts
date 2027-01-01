@@ -198,12 +198,20 @@ export function readBackNativeMemory(phrenPath: string, projects: string[], refr
         if (!existing) continue;
         merged = existing;
       } else {
-        // With no common baseline or edits on both sides, retain both versions.
+        // Merge only appends to the same verified block of complete lines.
         if (existing && last !== notesHash(existing)) {
-          merged = existing.includes(notes) ? existing : notes.includes(existing) ? notes : existing + "\n\n" + notes;
+          let shared = 0;
+          for (let i = 0; i < Math.min(existing.length, notes.length) && existing[i] === notes[i]; i++) {
+            if (notes[i] === "\n") shared = i;
+          }
+          if (!shared || notesHash(notes.slice(0, shared)) !== last) {
+            console.warn(`Skipping ${targetFile}: notes differ from ${nativeFile}. Reconcile both files before linking again.`);
+            continue;
+          }
+          merged = existing + notes.slice(shared);
         }
         if (merged !== existing) {
-          atomicWriteText(targetFile, merged + "\n");
+          writeMemory(targetFile, merged + "\n");
           log(`  synced native memory notes for ${project}`);
         }
       }

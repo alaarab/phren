@@ -891,7 +891,7 @@ it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("reta
   await expect(stat(path.join(state.home, file))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it.skipIf(process.platform === "win32")("disables a service-free Hook without systemctl", async () => {
+it.skipIf(process.platform === "win32").each([false, true])("disables a service-free Hook without systemctl (legacy: %s)", async legacy => {
   const { reconcileModuleHooks } = await import("./install.js");
   const { initializeModules, setModuleEnabled } = await import("../modules/config.js");
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
@@ -899,8 +899,29 @@ it.skipIf(process.platform === "win32")("disables a service-free Hook without sy
   initializeModules(store);
   setModuleEnabled(store, "hook", true);
   await install("0.2.14", true);
+  if (legacy) {
+    const file = path.join(process.env.PHREN_BRIDGE_HOME!, "installed.json");
+    const receipt = JSON.parse(await readFile(file, "utf8"));
+    delete receipt.noService;
+    await writeFile(file, JSON.stringify(receipt));
+  }
   setModuleEnabled(store, "hook", false);
   state.exec.mockClear().mockRejectedValue(new Error("spawn systemctl ENOENT"));
   await reconcileModuleHooks(store);
   expect(state.exec).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("leaves another Hook's service installed on %s", async platform => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  await install("0.2.14");
+  const file = path.join(state.home, platform === "linux" ? ".config/systemd/user/phren-hook.service" : "Library/LaunchAgents/com.phren.hook.plist");
+  const original = await readFile(file, "utf8");
+  const second = path.join(state.home, "second");
+  vi.stubEnv("PHREN_BRIDGE_HOME", second);
+  await install("0.2.15", true);
+  expect.soft(JSON.parse(await readFile(path.join(second, "installed.json"), "utf8")).noService).toBe(true);
+  state.exec.mockClear();
+  await uninstall();
+  expect(state.exec).not.toHaveBeenCalled();
+  expect(await readFile(file, "utf8")).toBe(original);
 });

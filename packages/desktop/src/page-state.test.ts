@@ -100,12 +100,17 @@ it("keeps a newer fallback draft after a failed backup and retries on flush", as
   expect(start().entriesFor(usual)?.draft).toBe("new");
 });
 
-it("does not promote an unchanged usual port over an unbacked fallback draft", async () => {
+it.each([
+  { changed: false, draft: "new" },
+  { changed: true, draft: "new" },
+  { changed: true, draft: undefined },
+])("keeps an unbacked fallback edit (notifications changed: $changed, draft: $draft)", async ({ changed, draft }) => {
   const state = start();
-  const old = { draft: "old", "phren.page-revision": "1" };
+  const old: Record<string, string> = { draft: "old", "phren.page-revision": "1" };
   state.save(usual, old, { usual: true });
   await state.idle();
-  const newer = { draft: "new", "phren.page-revision": "2" };
+  const newer: Record<string, string> = { "phren.page-revision": "2" };
+  if (draft !== undefined) newer.draft = draft;
   vi.mocked(writeFile).mockRejectedValueOnce(new Error("full"));
   state.save(other, newer, { usual: false });
   await state.idle();
@@ -123,14 +128,17 @@ it("does not promote an unchanged usual port over an unbacked fallback draft", a
       localStorage: Object.defineProperties(storage, {
         getItem: { value: (key: keyof typeof old) => storage[key] },
         setItem: { value: (key: keyof typeof old, value: string) => { storage[key] = value; } },
-        clear: { value: () => { storage.draft = ""; } },
+        removeItem: { value: (key: string) => { delete storage[key]; } },
+        clear: { value: () => { for (const key of Object.keys(storage)) delete storage[key]; } },
       }),
       process: { platform: "linux", argv: [] }, sessionStorage: { getItem: noop, setItem: noop },
       window: { addEventListener: (event: string, fn: () => void) => { if (event === "pagehide") close = fn; } },
       document: { addEventListener: noop }, setInterval: noop,
     });
+    if (changed && origin === usual) Object.assign(storage, { notifications: "on" });
     close();
     await shell.idle();
   }
-  expect(newer.draft).toBe("new");
+  expect(newer.draft).toBe(draft);
+  if (changed) expect(newer).toHaveProperty("notifications", "on");
 });

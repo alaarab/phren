@@ -359,7 +359,13 @@ function serviceDefinition() {
 
 // Older --no-service updates recorded the flag even when they left a service installed.
 async function serviceFree(flag: unknown) {
-  return flag === true && !await missingFile(lstat(serviceDefinition()));
+  const definition = await missingFile(readFile(serviceDefinition(), "utf8"));
+  if (definition === undefined) return flag === true;
+  // The service name is shared by all bridge homes. Only claim our own definition.
+  const home = process.platform === "darwin"
+    ? `<key>PHREN_BRIDGE_HOME</key><string>${xml(bridgeRoot())}</string>`
+    : systemdQuote("PHREN_BRIDGE_HOME=" + bridgeRoot());
+  return !definition.includes(home) && (flag === true || definition.includes("PHREN_BRIDGE_HOME"));
 }
 
 // A process can die after renaming current but before committing installed.json.
@@ -801,5 +807,6 @@ export async function reconcileModuleHooks(store: string, profile?: string): Pro
   await applyAgentHooks(edits);
   await carryCodexHookTrust(program, codexHooksBefore(edits));
   await applyOpencodePlugin(!modules.has("hook"));
-  if (!modules.has("hook") && !await serviceFree(receipt?.noService)) await stopService();
+  // Legacy receipts omitted noService. Without a definition there is nothing to disable.
+  if (!modules.has("hook") && !await serviceFree(receipt?.noService ?? true)) await stopService();
 }

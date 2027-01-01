@@ -196,6 +196,7 @@ export interface WalkthroughResult {
   storageRepoRoot?: string;
   machine: string;
   profile: string;
+  express?: boolean;
   mcp: McpMode;
   hooks: McpMode;
   projectOwnershipDefault: ProjectOwnershipMode;
@@ -277,6 +278,7 @@ export async function runWalkthrough(phrenPath: string, options?: WalkthroughOpt
 
   if (useExpress) {
     const expressResult: WalkthroughResult = {
+      express: true,
       storageChoice: "global",
       storagePath: path.resolve(homePath(".phren")),
       machine: getMachineName(),
