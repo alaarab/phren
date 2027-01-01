@@ -81,19 +81,19 @@ function projectPath(host: GitHost): string | null {
 const SIGN_IN = (domain: string) =>
   `Phren has no GitLab token for ${domain}. Connect it from the desktop's Changes pane, run phren bridge git-host set ${domain} gitlab on this computer, or sign in with glab auth login.`;
 
-interface Ctx { base: string; token: string; project: string; domain: string; account: { source: string; user?: string } }
+interface Ctx { base: string; oauth?: boolean; token: string; project: string; domain: string; account: { source: string; user?: string } }
 
 async function context(root: string, host: GitHost): Promise<Ctx | RequestList> {
   const path = projectPath(host);
   if (!host.domain || !path) return { available: false, reason: "unknown-host", message: "This repository has no GitLab remote.", pulls: [], current: null };
-  const token = await resolveHostToken("gitlab", host.domain);
-  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
   const base = await apiRoot(root, host.domain, `https://${host.domain}/api/v4`);
-  return { base, token: token.token, project: encodeURIComponent(path), domain: host.domain, account: { source: token.source, ...(token.user ? { user: token.user } : {}) } };
+  const token = await resolveHostToken("gitlab", host.domain, { origin: new URL(base).origin });
+  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
+  return { base, oauth: token.oauth, token: token.token, project: encodeURIComponent(path), domain: host.domain, account: { source: token.source, ...(token.user ? { user: token.user } : {}) } };
 }
 
 function call<T = unknown>(ctx: Ctx, path: string, init: { method?: "GET" | "POST" | "PUT"; body?: Json } = {}) {
-  return hostJson<T>(`${ctx.base}/projects/${ctx.project}${path}`, { token: ctx.token, scheme: "private-token", ...init });
+  return hostJson<T>(`${ctx.base}/projects/${ctx.project}${path}`, { token: ctx.token, scheme: ctx.oauth ? "bearer" : "private-token", ...init });
 }
 
 function listed(mr: Json): Json {
@@ -172,7 +172,7 @@ async function watchRequest(ctx: Ctx, iid: number, known?: string, seen?: WatchR
   const changes = (note: Json) => note.system === true && /^requested changes/i.test(String(note.body ?? ""));
   const told = notes.filter(note => note.created_at && (note.system !== true || changes(note)));
   if (!told.length) { look.news = []; return look; }
-  const viewer = ctx.account.user ?? String(obj((await hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: "private-token" })).json).username ?? "");
+  const viewer = ctx.account.user ?? String(obj((await hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: ctx.oauth ? "bearer" : "private-token" })).json).username ?? "");
   const ids = new Map(told.map(note => [String(obj(note.author).username ?? ""), String(obj(note.author).id ?? "")]));
   look.news = await trustNews(told.map((note): WatchNews => {
     const author = String(obj(note.author).username ?? "");
@@ -199,7 +199,7 @@ const placeOf = (position: Json) => ({ path: String(position.new_path ?? positio
 
 async function reviewLook(ctx: Ctx, iid: number): Promise<ReviewLook> {
   const at = `/merge_requests/${iid}`, mr = obj((await call<Json>(ctx, at)).json), refs = obj(mr.diff_refs), headSha = String(mr.sha ?? ""), author = obj(mr.author);
-  const [viewer, diffs, talks, approvals, reviewers] = await Promise.all([hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: "private-token" }).then(({ json }) => obj(json)), pages(ctx, `${at}/diffs`), pages(ctx, `${at}/discussions`),
+  const [viewer, diffs, talks, approvals, reviewers] = await Promise.all([hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: ctx.oauth ? "bearer" : "private-token" }).then(({ json }) => obj(json)), pages(ctx, `${at}/diffs`), pages(ctx, `${at}/discussions`),
     call<Json>(ctx, `${at}/approvals`).then(({ json }) => obj(json), () => ({}) as Json), call<unknown[]>(ctx, `${at}/reviewers`).then(({ json }) => (Array.isArray(json) ? json : []).map(obj), () => [] as Json[])]);
   const mine = (user: unknown) => !!viewer.id && String(obj(user).id ?? "") === String(viewer.id);
   const notes = talks.flatMap(talk => (Array.isArray(talk.notes) ? talk.notes : []).map(obj)).filter(note => note.system !== true);

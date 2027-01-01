@@ -46,7 +46,7 @@ export function createDialogs(ctx) {
       busy = true; connect.disabled = true; connect.textContent = "Checking…";
       setNotice(notice, "", false);
       try {
-        await connectProjectHost(detail.computer, detail.name, host, repository, input.value);
+        await connectProjectHost(detail.computer, detail.name, host, repository, input.value, asking => { connect.textContent = asking ? "Confirm on your phone…" : "Checking…"; });
         if (current() === sheet) closeSheet();
         if (at.here()) await loadForge({ force: true });
       } catch (error) {

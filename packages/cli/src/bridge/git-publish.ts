@@ -7,15 +7,18 @@ import { countGit } from "./metrics.js";
 import { defaultBranch, gitPulls, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
 import { detectHost, providerFor, unknownHost, type MergeRequest, type RequestFields } from "./git-hosts.js";
-import { writeHostToken } from "./git-host-auth.js";
-import { HostApiError, tokenDestination } from "./git-host-http.js";
+import { addAccount, removeAccount } from "./git-accounts.js";
+import type { Asker } from "./git-account-change.js";
+import { withWriteAccount } from "./git-selection.js";
+import { currentAccount } from "./git-host-auth.js";
+import { tokenDestination } from "./git-host-http.js";
 import { killProbeGroup, startProbe } from "./probe-processes.js";
 
 /** Finishing a session from the phone: commit what is staged, push the
  * current branch, open a pull request. Each acts on the repository the
  * existing /v1/git/* routes resolve (the pane's, a child's worktree, or a
  * listed worktree id). A refusal from Git itself (a hook, a rejected push,
- * gh's own error) is a normal answer carrying the output verbatim, since the
+ * a rejected push) is a normal answer carrying the output, since the
  * phone's error channel flattens and truncates text. */
 
 const MAX_OUTPUT = 65_536;
@@ -217,7 +220,7 @@ export const requestFields = (data: Json): RequestFields => RequestFieldsBody.pa
  * `reason: "failed"` with its output, and a request that already exists for
  * the branch is success with `existing: true`. A stubbed host is
  * `reason: "unsupported"`, an unrecognised one `reason: "unknown-host"`. */
-export async function gitPullRequest(cwd: string, draft: unknown, expected: PublishExpectation = {}, fields: RequestFields = {}): Promise<Json> {
+export async function gitPullRequest(cwd: string, draft: unknown, expected: PublishExpectation = {}, fields: RequestFields = {}, expectedAccount?: unknown): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
   requireBranch(branch, expected);
@@ -230,7 +233,7 @@ export async function gitPullRequest(cwd: string, draft: unknown, expected: Publ
   const host = await detectHost(root, branch);
   const provider = providerFor(host);
   if (!provider) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
-  try { return { ...await provider.open(root, branch, draft === true, host, fields), host }; }
+  try { return { ...await withWriteAccount(root, host, expectedAccount, () => provider.open(root, branch, draft === true, host, fields)), host }; }
   finally { invalidatePulls(root); }
 }
 
@@ -255,62 +258,74 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
   const host = await detectHost(root, branch);
   const { expectedRemote, automatic, ...rest } = request;
   if (automatic && (!expectedRemote || !request.expectedHeadSha)) throw new BridgeError(400, "An automatic merge names its remote and commit.");
-  const merge: MergeRequest = rest;
-  if (expectedRemote !== undefined) {
-    const current = await remoteIdentity(root, host);
-    // Not merged unchecked: the host's tool could not say (gh signed out, offline), which is not a moved remote.
-    if (!current) return { ok: false, reason: "failed", message: `Phren could not tell which repository ${host.name} merges in from this checkout, so nothing was merged. Check that its sign-in works, then try again.`, host };
-    if (current !== normalizeRemote(expectedRemote)) {
-      // The refresh the error asks for must read again: gh's choice of repository is not part of the cached listing's key.
-      invalidatePulls(root);
-      throw new BridgeError(409, "This checkout's remote is not the repository this pull request was reviewed in. Refresh pull requests before merging.", { code: "git-remote-changed" });
+  return withWriteAccount(root, host, (data as Json).expectedAccount, async () => {
+    const merge: MergeRequest = rest;
+    if (expectedRemote !== undefined) {
+      const current = await remoteIdentity(root, host);
+      // Not merged unchecked: the host's tool could not say (gh signed out, offline), which is not a moved remote.
+      if (!current) return { ok: false, reason: "failed", message: `Phren could not tell which repository ${host.name} merges in from this checkout, so nothing was merged. Check that its sign-in works, then try again.`, host };
+      if (current !== normalizeRemote(expectedRemote)) {
+        // The refresh the error asks for must read again: gh's choice of repository is not part of the cached listing's key.
+        invalidatePulls(root);
+        throw new BridgeError(409, `This checkout's remote is not the repository this ${host.terms.long} was reviewed in. Refresh before merging.`, { code: "git-remote-changed" });
+      }
+      if (automatic && !await automaticMergeAllowed(current)) {
+        return { ok: false, reason: "not-allowed", message: "This project's release rights do not allow merging by itself.", host };
+      }
+      if (automatic) {
+        // The looks that led here may have come from the cache; the last one never does.
+        invalidatePulls(root);
+        const { current: pull } = await gitPulls(root) as { current?: Json | null };
+        const ready = pull?.number === request.number && pull.state === "OPEN" && pull.headSha === request.expectedHeadSha && pull.checks === "passing"
+          && pull.checksCurrent !== false && pull.draft !== true && ["CLEAN", "HAS_HOOKS"].includes(String(pull.mergeState));
+        if (!ready) return { ok: false, reason: "not-ready", message: "The request or its checks changed just before the merge. Nothing was merged.", host };
+      }
+      merge.repository = current;
     }
-    if (automatic && !await automaticMergeAllowed(current)) {
-      return { ok: false, reason: "not-allowed", message: "This project's release rights do not allow merging by itself.", host };
-    }
-    if (automatic) {
-      // The looks that led here may have come from the cache; the last one never does.
-      invalidatePulls(root);
-      const { current: pull } = await gitPulls(root) as { current?: Json | null };
-      const ready = pull?.number === request.number && pull.state === "OPEN" && pull.headSha === request.expectedHeadSha && pull.checks === "passing"
-        && pull.checksCurrent !== false && pull.draft !== true && ["CLEAN", "HAS_HOOKS"].includes(String(pull.mergeState));
-      if (!ready) return { ok: false, reason: "not-ready", message: "The request or its checks changed just before the merge. Nothing was merged.", host };
-    }
-    merge.repository = current;
-  }
-  const provider = providerFor(host);
-  if (!provider) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
-  try { return { ...await provider.merge(root, merge, host), host }; }
-  finally { invalidatePulls(root); }
+    const provider = providerFor(host);
+    if (!provider) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
+    try { return { ...await provider.merge(root, merge, host), host }; }
+    finally { invalidatePulls(root); }
+  });
 }
 
 /** Connect (or, with an empty token, disconnect) this repository's GitLab or
  * gitboy host: the token is checked against the host first and stored in the
  * Hook's git-hosts.json with the account it signs in as. GitHub keeps gh's. */
-export async function gitHostToken(cwd: string, data: unknown): Promise<Json> {
-  const { token, expectedHost } = z.object({ token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253).optional() }).parse(data);
+export async function gitHostToken(cwd: string, data: unknown, by: Asker): Promise<Json> {
+  const { token, expectedHost, expectedAccount } = z.object({ expectedAccount: z.string().optional(), token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253).optional() }).parse(data);
   const root = await repository(cwd);
   const branch = (await git(root, "branch", "--show-current").catch(() => "")).trim();
   const host = await detectHost(root, branch);
   const { api, apiHost } = await tokenDestination(root, host);
   host.apiHost = apiHost;
   // Pin the resolved endpoint through validation, even if config changes now.
-  if (expectedHost !== undefined && apiHost !== expectedHost.toLowerCase()) {
+  if (apiHost !== (expectedHost?.toLowerCase() ?? host.domain)) {
     throw new BridgeError(409, "The project's remote changed. Reopen to review the new host.", { code: "host-changed" });
   }
   const provider = providerFor(host);
   if (!provider || !host.domain || !host.kind) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
-  if (host.kind === "github" || !provider.whoami || !api) return { ok: false, reason: "unsupported", message: "GitHub uses the GitHub CLI's sign-in: run gh auth login on this computer.", host };
+  if (host.kind === "github" && host.domain === "github.com") return { ok: false, reason: "unsupported", message: "GitHub uses the GitHub CLI's sign-in: run gh auth login on this computer.", host };
   const kind = host.kind;
-  if (!token.trim()) { await writeHostToken(host.domain, kind, ""); return { ok: true, disconnected: true, domain: host.domain, host }; }
+  const removed = (answer: Json): Json => answer.ok ? { ok: true, disconnected: true, domain: host.domain, host } : { ...answer, host };
+  // Asked again after the yes: the account may be gone already.
+  const answer = !token.trim() && by.press ? await by.presses?.resume(by.press) : undefined;
+  if (answer) return removed(answer);
+  if (!token.trim()) return withWriteAccount(root, host, expectedAccount, async () => {
+    const selected = currentAccount.getStore();
+    if (selected && selected.source !== "file") throw new BridgeError(409, "This account is managed externally.");
+    if (!selected) return { ok: true, disconnected: true, domain: host.domain, host };
+    return removed(await removeAccount(by, selected));
+  });
+  if (!provider.whoami || (kind !== "github" && !api)) return { ok: false, reason: "unsupported", host };
   try {
-    const identity = await provider.whoami(root, host, token.trim(), api);
-    const user = identity.user.replaceAll(token.trim(), "[redacted]");
-    const agent = identity.agent ?? identity.agent_token;
-    await writeHostToken(host.domain, kind, token.trim(), user || undefined, undefined, !!agent);
-    return { ok: true, domain: host.domain, kind, ...(user ? { user } : {}), ...(agent ? { agent: true } : {}), host };
+    const added = await addAccount(by, kind, host.domain, token.trim());
+    if (!added.ok) return { ...added, host };
+    const account = added.account as Json;
+    return { ok: true, domain: host.domain, kind, ...(account.user ? { user: account.user } : {}), ...(account.agent ? { agent: true } : {}), host };
   } catch (error) {
-    if (error instanceof HostApiError) return { ok: false, reason: error.reason, message: error.reason === "auth" ? `${host.name} refused that token.` : `${host.name} could not validate that token.`, host };
+    if (error instanceof BridgeError && error.message === "Could not verify this account.") return { ok: false, reason: error.status === 400 ? "auth" : "failed",
+      message: error.status === 400 ? `${host.name} refused that token.` : `${host.name} could not validate that token.`, host };
     throw error;
   }
 }

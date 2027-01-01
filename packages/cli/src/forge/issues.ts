@@ -73,7 +73,7 @@ export class IssueListError extends ForgeError {
   }
 }
 
-export async function listAcross(query: IssueQuery): Promise<IssueList> {
+export async function listAcross(query: IssueQuery, read = async (repo: RepoRef) => (await providerFor(repo)).list({ ...query, repos: [repo] })): Promise<IssueList> {
   const repos = new Map<string, RepoRef>();
   const errors: IssueListFailure[] = [];
   for (const input of query.repos ?? []) {
@@ -91,7 +91,7 @@ export async function listAcross(query: IssueQuery): Promise<IssueList> {
   await Promise.all(Array.from({ length: Math.min(4, repos.size) }, async () => {
     for (const repo of pending) {
       try {
-        issues.push(...await (await providerFor(repo)).list({ ...query, repos: [repo] }));
+        issues.push(...await read(repo));
         successful++;
       } catch (error) {
         const failure = error instanceof ForgeError ? error : forgeFailure(0);

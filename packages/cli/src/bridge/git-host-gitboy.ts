@@ -59,9 +59,9 @@ const SIGN_IN = (domain: string) =>
 async function context(root: string, host: GitHost): Promise<Ctx | RequestList> {
   const repo = host.webUrl?.replace(/^https?:\/\/[^/]+\//, "") ?? "";
   if (!host.domain || repo.split("/").length !== 2) return { available: false, reason: "unknown-host", message: "This repository has no gitboy remote of the form owner/repo.", pulls: [], current: null };
-  const token = await resolveHostToken("gitboy", host.domain);
-  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
   const api = await apiRoot(root, host.domain, `https://${host.domain}/api/v1`);
+  const token = await resolveHostToken("gitboy", host.domain, { origin: new URL(api).origin });
+  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
   return { api, web: api.replace(/\/api\/v1$/, ""), repo, token: token.token, domain: host.domain, account: { source: token.source, ...(token.user ? { user: token.user } : {}) } };
 }
 

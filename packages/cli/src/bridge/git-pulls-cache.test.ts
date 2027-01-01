@@ -31,7 +31,7 @@ describe("Hook pull lookup cache", () => {
     now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
   });
-  afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
   it("names each checkout's own repository and remote even when worktrees share the cached list", async () => {
     vi.spyOn(PROVIDERS.github, "list").mockResolvedValue(result(1));
@@ -115,7 +115,7 @@ describe("Hook pull lookup cache", () => {
     });
     expect(await withGitReadDeadline(() => gitPulls(root))).toMatchObject({ pulls: [{ number: 1 }] });
     expect(await gitPulls(root)).toMatchObject({ pulls: [{ number: 1 }] });
-    expect(list).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 2000 });
     refresh.resolve();
     await finished.promise;
     await vi.waitFor(async () => expect(await gitPulls(root)).toMatchObject({ pulls: [{ number: 2 }] }));
@@ -203,23 +203,23 @@ describe("Hook pull lookup cache", () => {
     await exec("git", ["init", "-q", "-b", "feature", other]);
     await exec("git", ["-C", other, "remote", "add", "origin", "git@gitboy.example.com:sam/other.git"]);
     await exec("git", ["-C", other, "config", "remote.origin.phrenHost", "gitboy"]);
-    vi.spyOn(PROVIDERS.gitboy, "whoami").mockResolvedValue({ user: "sam" });
+    vi.stubGlobal("fetch", async () => Response.json({ username: "sam" }));
     const list = vi.spyOn(PROVIDERS.gitboy, "list").mockResolvedValue(result(1));
-    await gitHostToken(root, { token: "old-token" });
+    await gitHostToken(root, { token: "old-token" }, { signed: true });
     await gitPulls(root);
     await gitPulls(other);
     now += 30_001;
     const old = deferred<RequestList>();
     list.mockReturnValueOnce(old.promise);
     await gitPulls(other);
-    await gitHostToken(root, { token: "" });
+    await gitHostToken(root, { token: "" }, { signed: true });
     list.mockResolvedValue({ available: false, reason: "auth", pulls: [], current: null });
     expect(await gitPulls(other)).toMatchObject({ available: false });
-    await gitHostToken(root, { token: "new-token" });
+    await gitHostToken(root, { token: "new-token" }, { signed: true });
     list.mockResolvedValue(result(3));
     expect(await gitPulls(other)).toMatchObject({ pulls: [{ number: 3 }] });
     // Reusing an earlier token cannot resurrect the previous generation.
-    await gitHostToken(root, { token: "old-token" });
+    await gitHostToken(root, { token: "old-token" }, { signed: true });
     list.mockResolvedValue(result(4));
     expect(await gitPulls(other)).toMatchObject({ pulls: [{ number: 4 }] });
     old.resolve(result(2));

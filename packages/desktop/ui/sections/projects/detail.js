@@ -90,7 +90,7 @@ export function createDetail(ctx) {
     const forge = forgeBlock(project);
     add(left, "forge", forge, [project.forge?.data?.directory, project.forge?.data?.host, project.forge?.fix]);
 
-    add(right, "issues", issuesBlock(project), project.issues?.rows?.map((issue) => issue.url));
+    add(right, "issues", issuesBlock(project), [project.forge?.data?.host?.webUrl, project.issues?.rows?.map(issue => [issue.url, issue.account?.id])]);
     add(right, "memory", memoryBlock(detail, project));
 
     const summary = el("section", "pj-block");

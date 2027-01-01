@@ -1,3 +1,7 @@
+import { hostRedactor } from "./git-host-http.js";
+import { enterprise } from "./git-enterprise.js";
+import { address, hostChoice } from "./git-discovery.js";
+import { configuredKind, currentAccount } from "./git-host-auth.js";
 import hosts from "../../git-hosts.json" with { type: "json" };
 import { execProbe as exec } from "./probe-processes.js";
 import type { Json } from "./protocol.js";
@@ -39,13 +43,13 @@ export interface GitHost {
   /** How the kind was found: from the URL, from an override, or not at all. */
   source: "url" | "remote-override" | "domain-override" | "none";
   terms: HostTerms;
-  /** False for a provider that is not built yet (GitLab, gitboy). */
+  /** False when the remote has no supported provider. */
   supported: boolean;
 }
 
 export interface RequestList { available: boolean; reason?: string; message?: string; pulls: Json[]; current: Json | null;
   /** Where the token came from and who it signs in as, when the host says. */
-  account?: { source: string; user?: string };
+  account?: { id?: string; source: string; user?: string };
   /** The hosted repository the requests were listed from, when the host's tool chose it (see `repository`). */
   repository?: string }
 
@@ -121,14 +125,32 @@ async function remoteFor(root: string, branch: string): Promise<string | null> {
 export async function detectHost(root: string, branch: string): Promise<GitHost> {
   const remote = await remoteFor(root, branch);
   const url = remote ? await config(root, `remote.${remote}.url`) : "";
-  const parsed = url ? parseRemoteUrl(url) : null;
+  let parsed = url ? parseRemoteUrl(url) : null;
+  if (parsed) {
+    try { parsed.domain = address(parsed.domain); } catch { parsed = null; }
+  }
+  // Main stripped HTTPS ports. Respect an existing bare-host HTTP login
+  // without ever forwarding its token to the port supplied by a checkout.
+  if (parsed?.domain.includes(":") && !await hostChoice(parsed.domain) && !await configuredKind(parsed.domain)) {
+    const bare = parsed.domain.split(":")[0];
+    const legacy = await configuredKind(bare, true);
+    if (legacy === "gitlab" || legacy === "gitboy") parsed.domain = bare;
+  }
+  const choice = parsed && await hostChoice(parsed.domain);
   let kind: HostKind | null = null;
   let source: GitHost["source"] = "none";
   const remoteOverride = remote ? asKind(await config(root, `remote.${remote}.phrenHost`)) : null;
   const domainOverride = parsed ? asKind(await config(root, `phren.${parsed.domain}.host`)) : null;
   if (remoteOverride) { kind = remoteOverride; source = "remote-override"; }
   else if (domainOverride) { kind = domainOverride; source = "domain-override"; }
-  else if (parsed && (kind = kindFromDomain(parsed.domain))) source = "url";
+  else if (choice && choice !== "later") { kind = choice; source = "domain-override"; }
+  else if (!choice && parsed && ["github.com", "gitlab.com"].includes(parsed.domain)) {
+    kind = kindFromDomain(parsed.domain); source = "url";
+  } else if (parsed && !choice) {
+    // A domain-specific credential is an existing explicit configuration.
+    kind = await configuredKind(parsed.domain);
+    if (kind) source = "domain-override";
+  }
   return hostInfo(kind, { domain: parsed?.domain ?? null, webUrl: parsed ? `https://${parsed.domain}/${parsed.path}` : null, remote, source });
 }
 
@@ -199,8 +221,14 @@ export function checkRuns(items: unknown): Json[] {
  * domain (a GitHub Enterprise server as much as the public one). An Enterprise
  * key in the environment belongs to the server GH_HOST names there. */
 export function ghEnv(host: Pick<GitHost, "domain">): NodeJS.ProcessEnv {
-  const own = !!host.domain && process.env.GH_HOST?.trim().toLowerCase() === host.domain;
-  const env = own ? process.env : Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GH|GITHUB)_ENTERPRISE_TOKEN$/i.test(name)));
+  const selected = currentAccount.getStore();
+  const own = !selected && !!host.domain && process.env.GH_HOST?.trim().toLowerCase() === host.domain;
+  const env: NodeJS.ProcessEnv = own ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GH|GITHUB)_ENTERPRISE_TOKEN$/i.test(name)));
+  if (host.domain !== "github.com") { delete env.GH_TOKEN; delete env.GITHUB_TOKEN; }
+  if (selected) {
+    if (selected.kind !== "github" || selected.domain !== host.domain) throw new Error("Account changed.");
+    if (selected.token) env[host.domain === "github.com" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"] = selected.token;
+  }
   return { ...env, GIT_CONFIG_NOSYSTEM: "1", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", ...(host.domain ? { GH_HOST: host.domain } : {}) };
 }
 
@@ -232,6 +260,7 @@ const github: GitHostProvider = {
   supported: true,
 
   async list(root, branch, host) {
+    const api = enterprise(host);
     const run = (args: string[]) => exec("gh", args, { cwd: root, timeout: 15_000, maxBuffer: 4_194_304, env: ghEnv(host) });
     const current = async (): Promise<Json | null> => {
       if (!branch) return null;
@@ -265,32 +294,44 @@ const github: GitHostProvider = {
       // gh picked the repository itself; its pull request URLs name it, without asking gh again.
       const listed = [mine, ...pulls].map(pull => /^(https:\/\/[^\s?#]+?)\/pull\/\d+$/.exec(String(pull?.url ?? ""))?.[1]).find(Boolean);
       return { available: true, pulls, current: mine, ...(listed ? { repository: listed } : {}) };
-    } catch {
+    } catch (error) {
+      const failure = error as { code?: string; stderr?: string };
+      if (api && failure.code === "ENOENT") return api.list(branch);
+      const message = hostRedactor(currentAccount.getStore()?.token)(failure.stderr ?? "").trim().slice(0, 1000);
+      if (failure.code === "ENOENT") return { available: false, reason: "missing", message: "Install the GitHub CLI (gh) on this computer.", pulls: [], current: null };
+      if (/rate limit|too many requests/i.test(message) || !/auth login|not logged in|bad credentials|repository .*not found|could not resolve to a repository|HTTP (401|403|404)/i.test(message)) {
+        return { available: false, reason: "failed", message: message || "Could not list requests.", pulls: [], current: null };
+      }
       return { available: false, reason: "auth", message: "The GitHub CLI (gh) is missing or not signed in on this computer. Install it, then run gh auth login there.", pulls: [], current: null };
     }
   },
 
   async open(root, branch, draft, host, fields = {}) {
+    const api = enterprise(host);
     const env = ghEnv(host);
     const run = (args: string[], timeout: number) => runCombined("gh", args, root, timeout, env);
     const version = await run(["--version"], 10_000);
+    if (version.missing && api) return api.open(root, branch, draft);
     if (version.missing || version.code !== 0) {
       return { ok: false, reason: "missing", message: "The GitHub CLI (gh) is not installed on this computer. Install it, then run gh auth login there." };
     }
-    const auth = await run(["auth", "status", ...(host.domain ? ["--hostname", host.domain] : [])], 15_000);
-    if (auth.code !== 0) {
-      return { ok: false, reason: "auth", message: "The GitHub CLI is not signed in on this computer. Run gh auth login there.", output: auth.output };
+    if (!currentAccount.getStore() && (await run(["auth", "status", ...(host.domain ? ["--hostname", host.domain] : [])], 15_000)).code !== 0) {
+      return { ok: false, reason: "auth", message: "The GitHub CLI is not signed in on this computer. Run gh auth login there." };
     }
     const result = await run(["pr", "create", "--fill", "--head", branch, ...(draft ? ["--draft"] : []),
       // Typed values win over --fill. One argument each, so a leading dash stays text.
       ...(fields.title ? [`--title=${fields.title}`] : []), ...(fields.body ? [`--body=${fields.body}`] : []), ...(fields.base ? [`--base=${fields.base}`] : [])], 60_000);
+    result.output = hostRedactor(currentAccount.getStore()?.token)(result.output);
+    if (/must first push the current branch/i.test(result.output)) return { ok: false, reason: "failed", message: "Push the current branch first." };
     const url = PULL_URL.exec(result.output)?.[0];
     if (result.code === 0 && url) return { ok: true, url, branch, draft };
     if (url && /already exists/i.test(result.output)) return { ok: true, url, branch, existing: true };
-    return { ok: false, reason: "failed", output: result.timedOut ? `${result.output}\n[gh did not finish within 60 seconds]`.trim() : result.output || "gh pr create failed." };
+    const output = result.timedOut ? (result.output + "\n[gh did not finish within 60 seconds]").trim() : result.output || "gh pr create failed.";
+    return { ok: false, reason: "failed", output, message: output };
   },
 
   async merge(root, request, host) {
+    const api = enterprise(host);
     // No --delete-branch: gh would also delete and leave the local branch,
     // which may be an agent's checkout.
     // A checked repository is named, so gh cannot resolve another one between the check and the merge.
@@ -298,12 +339,13 @@ const github: GitHostProvider = {
       ...(request.expectedHeadSha ? ["--match-head-commit", request.expectedHeadSha] : []),
       ...(request.repository ? ["--repo", request.repository] : [])];
     const result = await runCombined("gh", args, root, 60_000, ghEnv(host));
+    if (result.missing && api) return api.merge(request);
     if (result.missing) return { ok: false, reason: "missing", message: "The GitHub CLI (gh) is not installed on this computer." };
     if (result.code === 0) return { ok: true, number: request.number, method: request.method };
-    const output = result.output.trim();
-    if (/not mergeable|required status|review|protected|blocked|head branch was modified|match-head-commit|conflict/i.test(output)) return { ok: false, reason: "blocked", message: output.slice(0, 1000) };
-    if (/auth|login|401|403/i.test(output)) return { ok: false, reason: "auth", message: "The GitHub CLI is not signed in on this computer, or the account can't merge here. Run gh auth login there." };
-    return { ok: false, reason: "failed", message: output.slice(0, 1000) || "gh pr merge failed." };
+    const output = hostRedactor(currentAccount.getStore()?.token)(result.output).trim().slice(0, 1000);
+    if (/not mergeable|required status|review|protected|blocked|head branch was modified|match-head-commit|conflict/i.test(output)) return { ok: false, reason: "blocked", message: output };
+    if (/auth|login|401|403/i.test(output)) return { ok: false, reason: "auth", message: output || "The GitHub CLI is not signed in on this computer, or the account can't merge here. Run gh auth login there." };
+    return { ok: false, reason: "failed", message: output || "gh pr merge failed." };
   },
 
   async item(root, kind, number, host) {
@@ -400,7 +442,7 @@ const github: GitHostProvider = {
     try {
       const { stdout } = await exec("gh", ["repo", "view", "--json", "url", "--jq", ".url"], { cwd: root, timeout: 15_000, maxBuffer: 65_536, env: ghEnv(host) });
       return stdout.trim() || null;
-    } catch { return null; }
+    } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" && enterprise(host) ? host.webUrl : null; }
   },
 };
 

@@ -210,4 +210,5 @@ describe("checksWord", () => {
 
 it("uses bundled host words even with a Hook that omits terms", () => {
   expect(hostTerms({ kind: "gitlab" })).toMatchObject({ short: "MR", ref: "!", name: "GitLab" });
+  expect(tokenPage({ kind: "github", domain: "code.example" })).toContain("https://code.example/settings/tokens/new?");
 });

@@ -75,7 +75,7 @@ export async function runAll(run, { post, commit, repository, branch, target, he
     const open = () => { const pull = branchPull(status, pulls); return pull && pull.state !== "MERGED" && pull.state !== "CLOSED" ? pull : null; };
     if (!open()) {
       set("open", "busy", "Opening…");
-      const made = await post("/v1/git/pr", { draft: false, ...expected });
+      const made = await post("/v1/git/pr", { draft: false, ...expected, ...(pulls.account?.id ? { expectedAccount: pulls.account.id } : {}) });
       if (!made?.ok) return refuse(made?.message || made?.output || `The ${term.long} was not opened.`);
       run.url = made.url || "";
     }

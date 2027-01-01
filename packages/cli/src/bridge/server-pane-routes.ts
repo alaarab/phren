@@ -1,3 +1,4 @@
+import type { Asker } from "./git-account-change.js";
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
 import type { LimitContinues } from "./limit-continue.js";
@@ -528,7 +529,7 @@ export function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, 
     ...(status.state === "queued" ? { queued: true } : {}), ...(status.reason ? { reason: status.reason } : {}) };
 }
 
-export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, headers: IncomingHttpHeaders = {}): Promise<unknown> {
+export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, headers: IncomingHttpHeaders = {}, asker: Asker = { signed: false }): Promise<unknown> {
   if (url.pathname === "/v1/prompt/after-turn" || url.pathname.startsWith("/v1/prompt/after-turn/")) {
     if (!ctx.turnQueue) throw new BridgeError(404, "This Hook has no after-turn queue.");
     return turnQueueRoute(ctx.turnQueue, url.pathname, data);
@@ -544,13 +545,14 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // discarding or force-removing work directly, past the agents' permission modes.
   // Keep the checkpoint list owner-only as well.
   const gitWrite = isGitWriteRoute(url.pathname);
+  if (url.pathname === "/v1/git/host-token" && (headers["x-phren-origin"] !== undefined || data.origin !== undefined)) throw new BridgeError(403, "Only the owner can perform this Git action.");
   if (gitWrite) requireGitWrite(url.pathname, data.expectedRepository, headers, ctx.gitWrites);
   if (headers["x-phren-origin"] === "peer" && checkpointAction(url.pathname) === "list")
     throw new BridgeError(403, "Another computer can't read checkpoints here.");
   if (["/v1/diff", "/v1/git/status", "/v1/git/worktrees"].includes(url.pathname)) {
     return withGitReadDeadline(() => paneRouteOnce(ctx, url, data, response, () => {}, headers));
   }
-  if (url.pathname !== "/v1/prompt") return paneRouteOnce(ctx, url, data, response, () => {}, headers);
+  if (url.pathname !== "/v1/prompt") return paneRouteOnce(ctx, url, data, response, () => {}, headers, undefined, false, asker);
   // A retried send carries its first attempt's id; the Hook answers it with
   // that attempt's reply instead of typing the message a second time.
   const id = deliveryIdSchema.parse(data.deliveryId);
@@ -566,7 +568,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
     () => known?.state === "failed", object(data.target).starting === true);
 }
 
-export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {
+export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false, asker: Asker = { signed: false }): Promise<unknown> {
   const { agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions } = ctx;
   let result: unknown;
   if (url.pathname === "/v1/git/worktrees/remove/preview" || url.pathname === "/v1/git/worktrees/remove") {
@@ -1101,14 +1103,14 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths, data.fingerprints);
     else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message, data.indexTree);
     else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview, publishExpectation(data));
-    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data), requestFields(data));
+    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data), requestFields(data), data.expectedAccount);
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
     else if (url.pathname === "/v1/git/pr/watch") {
       if (!ctx.pullWatches) throw new BridgeError(404, "Watch is not available on this computer.");
       const asked = z.object({ number: z.number().int().positive(), on: z.boolean(), expectedRemote: z.string().min(1).max(1024) }).parse({ number: data.number, on: data.on, expectedRemote: data.expectedRemote });
       result = { ok: true, watch: await ctx.pullWatches.set(cwd, target, pane.terminal_id, { number: asked.number, on: asked.on, remote: asked.expectedRemote }) };
     }
-    else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
+    else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data, asker);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
     else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);
     else if (url.pathname === "/v1/git/checkout") result = await gitCheckout(cwd, data);

@@ -8,7 +8,9 @@ export function targetQuery(target) {
   return new URLSearchParams(target).toString();
 }
 
-async function parse(response) {
+// A background read can receive the only host question before a page opens.
+const questions = new Set();
+async function parse(response, computer) {
   const text = await response.text();
   let body = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text.slice(0, 300) }; }
@@ -21,15 +23,22 @@ async function parse(response) {
     error.body = body;
     throw error;
   }
+  if (computer && body?.reason === "unknown-host" && body.host?.domain) {
+    const key = JSON.stringify([computer, body.host.domain]);
+    if (body.ask) questions.add(key);
+    body.ask = questions.has(key);
+  }
   return body;
 }
 
 /** POST a JSON body to a Hook route ("/v1/git/status"). Throws Error{status, code, body} on non-2xx.
  * `signal` gives up a read nobody waits for, freeing its connection; never abort a write. */
 export async function hookPost(computer, route, body, { signal } = {}) {
-  return parse(await fetch(base(computer) + route, {
+  const result = await parse(await fetch(base(computer) + route, {
     method: "POST", headers: { "Content-Type": "application/json", "X-Phren-Desktop": "1" }, body: JSON.stringify(body), signal,
-  }));
+  }), computer);
+  if (route === "/v1/git/accounts/host" && result.ok) questions.delete(JSON.stringify([computer, body.domain]));
+  return result;
 }
 
 /** `GET /v1/dispatch` lists a Hook's 20 newest receipts unless asked for more (the answer stays under 256 KB). */
@@ -38,7 +47,7 @@ export const DISPATCH_LIST = { limit: "200" };
 /** GET a Hook route with query parameters (an object). */
 export async function hookGet(computer, route, query = {}, { signal } = {}) {
   const search = new URLSearchParams(query).toString();
-  return parse(await fetch(base(computer) + route + (search ? `?${search}` : ""), { signal }));
+  return parse(await fetch(base(computer) + route + (search ? `?${search}` : ""), { signal }), computer);
 }
 
 /** The largest file a Hook saves (`MAX_FILE_RANGE` in the CLI). */

@@ -16,7 +16,7 @@ const listeners = new Set();
 let wake = null;
 let generation = 0;
 
-const keyOf = (computer, repository, number) => `${computer}\u0000${repository || ""}\u0000${number}`;
+const keyOf = (computer, repository, number, account) => JSON.stringify([computer, repository, number, account]);
 const changed = () => { for (const fn of listeners) fn(); };
 
 /** What to do with an armed request given its latest look: "merge", "wait",
@@ -53,22 +53,22 @@ export function automaticDecision(arm, body) {
 }
 
 /** Whether this request is armed. */
-export function isArmed(computer, repository, number) {
-  return armed.has(keyOf(computer, repository, number));
+export function isArmed(computer, repository, number, expectedAccount) {
+  return armed.has(keyOf(computer, repository, number, expectedAccount));
 }
 
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
-export function armMerge({ computer, scope, number, method, headSha, repository, remote, ref = "#", title = "", project = "", automatic = false, base = "" }) {
+export function armMerge({ computer, scope, expectedAccount, number, method, headSha, repository, remote, ref = "#", title = "", project = "", automatic = false, base = "" }) {
   if (!repository || !headSha) return;
-  const key = keyOf(computer, repository, number);
-  armed.set(key, { generation: ++generation, remote, key, computer, scope, number, method, headSha, repository, ref, title, project, automatic, base, seen: null });
+  const key = keyOf(computer, repository, number, expectedAccount);
+  armed.set(key, { generation: ++generation, expectedAccount, remote, key, computer, scope, number, method, headSha, repository, ref, title, project, automatic, base, seen: null });
   changed();
   wake?.();
 }
 
-export function disarmMerge(computer, repository, number) {
-  if (armed.delete(keyOf(computer, repository, number))) changed();
+export function disarmMerge(computer, repository, number, expectedAccount) {
+  if (armed.delete(keyOf(computer, repository, number, expectedAccount))) changed();
 }
 
 /** Call `fn()` whenever the armed set changes. Returns the stop. */
@@ -81,19 +81,26 @@ export function onArmedChange(fn) {
 export function startMergeWhenGreen({ notify }) {
   let running = false;
   const tell = (arm, what) => notify?.(`${arm.project || "Merge when green"}: ${arm.ref}${arm.number} ${what}`, arm.title);
+  function changedAccount(arm, body) {
+    const user = body?.repository === arm.repository && body.remote === arm.remote && body.account?.user;
+    return `the account changed${user ? " to @" + user : ""} on ${arm.computer}. Review it and choose Merge again.`;
+  }
   async function look(arm) {
     const body = await hookPost(arm.computer, "/v1/git/pulls", { ...arm.scope, ...(arm.automatic ? { mergeRule: true } : {}) }).catch(() => null);
     if (!body || armed.get(arm.key)?.generation !== arm.generation) return; // a failed read waits for the next look
-    const decision = body.repository === arm.repository && body.remote === arm.remote ? (arm.automatic ? automaticDecision(arm, body) : mergeDecision(arm, body.current)) : { stop: "the checkout changed" };
+    const decision = arm.expectedAccount && body.account?.id !== arm.expectedAccount ? { stop: changedAccount(arm, body) }
+      : body.repository === arm.repository && body.remote === arm.remote ? (arm.automatic ? automaticDecision(arm, body) : mergeDecision(arm, body.current)) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
     if (decision !== "merge") { tell(arm, `not merged: ${decision.stop}`); return; }
     const res = await hookPost(arm.computer, "/v1/git/pr/merge", {
-      ...arm.scope, number: arm.number, method: arm.method,
+      ...arm.scope, ...(arm.expectedAccount ? { expectedAccount: arm.expectedAccount } : {}), number: arm.number, method: arm.method,
       expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
       expectedRepository: arm.repository, ...(arm.automatic ? { automatic: true } : {}),
-    }).catch((e) => ({ ok: false, message: e?.message, lost: noAnswer(e) }));
+    }).catch(async (e) => e?.code === "git-account-changed"
+      ? { ok: false, message: changedAccount(arm, await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null)) }
+      : { ok: false, message: e?.message, lost: noAnswer(e) });
     // Something changed between the two looks and the call: watch on from there.
     if (res?.reason === "not-ready") { if (!armed.has(arm.key)) { arm.seen = null; armed.set(arm.key, arm); changed(); } return; }
     if (res?.lost) { tell(arm, "may be merged: no answer came back. Look at it before trying again"); return; }
