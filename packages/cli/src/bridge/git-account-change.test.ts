@@ -25,7 +25,7 @@ beforeEach(async () => {
   for (const key of ["GITLAB_TOKEN", "GL_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITBOY_TOKEN"]) vi.stubEnv(key, "");
   phones = 1; cards = []; user = "sam";
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ username: user })));
-  presses = new OwnerPresses({ phones: async () => phones, waitMs: 20, hold: (card, _route, closed) => {
+  presses = new OwnerPresses({ phones: async () => phones, waitMs: 10_000, hold: (card, _route, closed) => {
     cards.push(card);
     return new Promise((resolve, reject) => {
       answer = yes => yes ? resolve() : reject(new BridgeError(403, "no", { code: "owner-confirm-denied" }));
@@ -65,6 +65,20 @@ describe("an account is changed after the phone's yes", () => {
     expect(cards).toHaveLength(2);
     expect(await saved()).not.toContain("secret-key-one");
     await expect(accountRoute("add", add, { signed: false })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("never speaks of a yes while it still reads what would change", async () => {
+    let read!: () => void;
+    const slow = new Promise<void>(resolve => { read = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async () => { await slow; return Response.json({ username: user }); }));
+    presses = new OwnerPresses({ phones: async () => 1, waitMs: 20, hold: async card => { cards.push(card); } });
+    const early = await accountRoute("add", add, by(1));
+    expect(early).toMatchObject({ ok: false, reason: "working" });
+    expect(early.message).not.toMatch(/yes/);
+    expect(cards).toEqual([]);
+    read();
+    expect(await settle("add", add, 1)).toMatchObject({ ok: true });
+    expect(cards).toHaveLength(1);
   });
 
   it("counts a yes for nothing when the key names somebody else by then", async () => {
