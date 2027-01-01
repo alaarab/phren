@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { availablePaneEvidence } from "./session-evidence.js";
+import { availablePaneEvidence, effectivePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
@@ -14,6 +14,26 @@ vi.mock("./herdr.js", async importOriginal => ({
 
 const target: Target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1",
   source: "codex", session: "aaaaaaaa-1111-4111-8111-111111111111" };
+
+describe("remembered terminal permissions", () => {
+  let hooks: AgentHooks;
+  const pane = { pane_id: target.pane, tab_id: target.tab, workspace_id: target.workspace, agent: target.source, agent_status: "working" };
+  beforeEach(() => {
+    hooks = new AgentHooks();
+    vi.mocked(rpc).mockReset().mockResolvedValue({ read: { text: "Working" } });
+    (hooks as unknown as { rememberTerminalPrompt(target: Target, body: unknown): void })
+      .rememberTerminalPrompt(target, { tool: "Bash", input: { command: "ls src" } });
+  });
+  afterEach(() => { hooks.close(); vi.useRealTimers(); });
+
+  it.each([true, false])("does not count working evidence as waiting (live turn %s)", async live => {
+    const record = live ? { terminal: "term", source: target.source, session: target.session, seq: 1,
+      prompt: { seq: 1, at: new Date().toISOString() } } : null;
+    await effectivePaneEvidence(target.server, pane, target.session, hooks, undefined, record);
+    await hooks.syncTerminalDialog(target, false, "working");
+    expect(hooks.terminalPrompt(target)?.toolName).toBe("Bash");
+  });
+});
 
 describe("verified terminal menu navigation", () => {
   let hooks: AgentHooks, highlight: number | undefined, ignored: number, loseHighlight: boolean;

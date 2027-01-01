@@ -733,9 +733,9 @@ export class AgentHooks {
     // The permission callback can beat Herdr's first blocked snapshot. Only
     // a return to working after that snapshot means the pane resumed.
     if (target.source === "codex" && entry && !entry.dialog && !entry.released && !entry.questions) {
-      if (active) entry.waitingSeen = true;
+      if (status === "blocked" || status === "waiting") entry.waitingSeen = true;
       // Answered before any snapshot saw it waiting, it must not linger.
-      else if (status === "working" && !entry.waitingSeen && Date.now() - entry.at < 30_000) return;
+      else if (!active && status === "working" && !entry.waitingSeen && Date.now() - entry.at < 30_000) return;
     }
     if (!active) this.clearTerminalPrompt(target);
     const running = this.dialogFlights.get(key);
@@ -1308,7 +1308,7 @@ export class AgentHooks {
       if (target.source !== "claude" && [...this.pending.values()].some(held => targetKey(held.target) === key)) continue;
       // Read the dialog even with no push device: the overview marks the
       // tab as needing permission from it, and the phone answers it there.
-      await this.syncTerminalDialog(target, true).catch(() => {});
+      await this.syncTerminalDialog(target, true, String(pane.agent_status)).catch(() => {});
       if (!this.push.available || [...this.pending.values()].some(held => targetKey(held.target) === key)) continue;
       const entry = this.terminalPrompts.get(key);
       const title = entry?.dialog || entry?.released ? entry.choice?.title : undefined;

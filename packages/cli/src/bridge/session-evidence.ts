@@ -93,7 +93,7 @@ export async function effectivePaneEvidence(server: string, pane: Json, session:
     // A failed lookup leaves children pending without cutting the other reads short.
     source.success ? childActivity(source.data, session, record).then(value => { children = value; }, () => undefined) : undefined,
     phase?.phase === "ended" ? liveCommands(server, pane, record).then(value => { commands = value; }) : undefined,
-    hooks?.syncTerminalDialog?.(target, ["blocked", "waiting"].includes(String(pane.agent_status)) || phase?.phase === "working"),
+    hooks?.syncTerminalDialog?.(target, ["blocked", "waiting"].includes(String(pane.agent_status)) || phase?.phase === "working", String(pane.agent_status)),
     pane.agent === "codex" ? questions?.pending(target).then(value => { question = !!value?.length; }) : undefined,
   ]), recover ? codexRecoveryMs : undefined);
   const available = availablePaneEvidence(server, pane, session, record, hooks);
