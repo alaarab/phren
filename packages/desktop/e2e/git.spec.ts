@@ -562,6 +562,7 @@ for (const older of [false, true]) test(`Changes asks again after refreshing ${o
   await page.route("**/v1/git/pulls", async (route) => {
     const response = await route.fetch({ timeout: 10_000 });
     const json = await response.json();
+    json.current ??= { ...json.pulls[0], state: "OPEN", draft: false };
     json.current.headSha = older ? undefined : (next ? "b" : "a").repeat(40);
     json.current.title = next ? "Refreshed" : "Original";
     await route.fulfill({ response, json });

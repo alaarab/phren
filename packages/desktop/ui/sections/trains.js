@@ -222,6 +222,8 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   async function poll() {
+    // Older Hooks and dispatch receipts may give only a branch. It cannot identify a commit across reads.
+    if (state.confirm && !state.confirm.headSha) state.confirm = null;
     const computers = onlineComputers();
     render();
     await Promise.all([loadReturns(computers), loadAuthority(computers), loadIntegrator(computers), loadPulls()]);
@@ -246,7 +248,12 @@ export function mountTrains(container, { scoped = false } = {}) {
     const local = (group) => Number(group.computer === source.computer);
     for (const group of groups.sort((a, b) => local(b) - local(a))) {
       if (!sameRepository(source, group.source)) continue;
-      for (const [key, pr] of group.prs) if (!one.prs.has(key)) one.prs.set(key, pr);
+      for (const [key, pr] of group.prs) {
+        const own = one.prs.get(key);
+        if (!own) one.prs.set(key, pr);
+        // A live listing may have advanced since the project page read the checkout.
+        else if (own.from.key === pr.from.key && pr.headSha && own.headSha !== pr.headSha) own.headSha = null;
+      }
     }
     return [one];
   }
@@ -292,9 +299,11 @@ export function mountTrains(container, { scoped = false } = {}) {
     for (const pull of pulls ?? []) {
       if (pull?.number == null || !belongsTo(group.source, pull)) continue;
       const pr = mergePr(group, `#${pull.number}`, pull);
+      pr.headSha = pull.headSha;
       if (current?.number === pull.number && belongsTo(group.source, current)) {
         pr.checks = normalizeChecks(current.checks) ?? pr.checks;
-        pr.headSha ??= current.headSha;
+        pr.headSha = pr.headSha && current.headSha && pr.headSha !== current.headSha
+          ? null : pr.headSha || current.headSha;
       }
     }
   }
@@ -547,7 +556,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   let confirmationId = 0;
   function askConfirm(group, pr, action) {
     state.confirm = {
-      id: ++confirmationId, groupKey: group.key, prKey: pr.target, action, source: pr.from,
+      id: ++confirmationId, groupKey: group.key, prKey: pr.target, action, source: pr.from, headSha: pr.headSha,
       what: `${repoBasename(pr.from.path)} #${pr.number} ${pr.title || pr.branch}`.trim(),
       status: "idle", note: "",
     };
@@ -615,7 +624,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     open(scope) {
       const other = placeKey(state.scope) !== placeKey(scope);
       state.scope = scope;
-      if (other) state.confirm = null;
+      if (other || (scope.forge?.loading && !state.confirm?.headSha)) state.confirm = null;
       if (other && state.visible) void poll(); else render();
     },
     show() { state.visible = true; timer.start(); void poll(); },
