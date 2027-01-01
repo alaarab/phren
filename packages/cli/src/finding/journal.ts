@@ -87,7 +87,7 @@ export function appendFindingJournal(
   text: string,
   opts: { sessionId?: string; repo?: string; commit?: string; file?: string; source?: FindingProvenanceSource } = {}
 ): PhrenResult<string> {
-  if (!isValidProjectName(project) && project !== launchedProject()) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
+  if (!isValidProjectName(project) && project !== launchedProject(phrenPath)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const filePath = journalFileFor(phrenPath, project, opts.sessionId);
   const entry: FindingJournalEntry = {
     at: new Date().toISOString(),

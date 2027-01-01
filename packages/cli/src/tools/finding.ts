@@ -815,7 +815,7 @@ async function handlePushChanges(
 // ── Registration ─────────────────────────────────────────────────────────────
 
 export function register(server: McpServer, ctx: McpContext): void {
-  const pinned = launchedProject();
+  const pinned = launchedProject(ctx.phrenPath);
   server.registerTool(
     "add_finding",
     {

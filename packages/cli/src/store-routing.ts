@@ -1,5 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
+import { resolveRepoRootForPath } from "./git-worktree.js";
+import { getProjectSourcePath } from "./project-config.js";
 import { getProjectDirs } from "./phren-paths.js";
 import { PhrenError } from "./phren-core.js";
 import { isValidProjectName, safeProjectPath } from "./utils.js";
@@ -51,12 +53,28 @@ export function isProjectReference(root: string, ref: string): boolean {
   return isValidProjectName(ref) || (ref.includes("/") && storeAwareProjectPath(root, ref) !== null);
 }
 
-/** Only project memory is pinned. Profiles, global rules and session files stay at the main root. */
-export function launchedProject(): string | undefined {
+/** A child process inherits the launch environment even when it starts in
+ * another checkout. Only the selected store's registered folder and its
+ * worktrees may use the pin. Never infer ownership from a bare name. */
+export function launchedProject(phrenPath: string, cwd?: string): string | undefined {
   const ref = process.env.PHREN_LAUNCH_PROJECT;
-  if (!ref) return undefined;
-  const { storeName, projectName } = parseStoreQualified(ref);
-  return storeName && isValidStoreName(storeName) && isValidProjectName(projectName) ? ref : undefined;
+  if (!ref || !parseStoreQualified(ref).storeName) return undefined;
+  try {
+    const { store, projectName } = resolveProject(phrenPath, ref, undefined, { subscribedOnly: true });
+    const source = getProjectSourcePath(store.path, projectName);
+    if (!source) return undefined;
+    const root = fs.realpathSync.native(source);
+    const belongs = (folder: string) => {
+      const actual = fs.realpathSync.native(folder);
+      return actual === root || actual.startsWith(root + path.sep) || resolveRepoRootForPath(actual) === root;
+    };
+    const current = process.cwd();
+    if (!belongs(current) || (cwd && cwd !== current && !belongs(cwd))) return undefined;
+    return ref;
+  } catch {
+    // The store or checkout may have disappeared since launch.
+    return undefined;
+  }
 }
 
 // ── Resolution ───────────────────────────────────────────────────────────────

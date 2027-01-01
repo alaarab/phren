@@ -66,9 +66,15 @@ afterEach(() => {
 });
 
 describe("add_finding MCP tool", () => {
-  it("pins launched MCP findings when project is omitted", async () => {
+  it.each([true, false])("checks an inherited pin for launched MCP findings (in project: %s)", async inProject => {
     const team = path.join(tmp.path, ".team");
     seedProject(team);
+    const checkout = path.join(tmp.path, ".checkout");
+    const other = checkout + "-other";
+    for (const dir of [checkout, other]) fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(team, PROJECT, "phren.project.yaml"), JSON.stringify({ sourcePath: checkout }));
+    fs.writeFileSync(path.join(tmp.path, PROJECT, "phren.project.yaml"), JSON.stringify({ sourcePath: other }));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(inProject ? checkout : other);
     grantAdmin(team);
     addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
     vi.stubEnv("PHREN_LAUNCH_PROJECT", "shared/myapp");
@@ -77,11 +83,17 @@ describe("add_finding MCP tool", () => {
       register(server as never, { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
         rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn() });
       const finding = "Checkout retries require a fresh warehouse reservation before packaging.";
-      expect(parseResult(await server.call("add_finding", { finding })).ok).toBe(true);
       const journal = path.join(team, PROJECT, "journal");
+      if (!inProject) {
+        // The ordinary schema requires a project. An inherited pin cannot supply it.
+        await expect(async () => server.call("add_finding", { finding })).rejects.toThrow();
+        expect(fs.existsSync(journal)).toBe(false);
+        return;
+      }
+      expect(parseResult(await server.call("add_finding", { finding })).ok).toBe(true);
       expect(fs.readdirSync(journal).some(file => fs.readFileSync(path.join(journal, file), "utf8").includes(finding))).toBe(true);
       expect(fs.existsSync(findingsPath())).toBe(false);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { cwd.mockRestore(); vi.unstubAllEnvs(); }
   });
 
   it("accepts a slash-joined device list through the registered tool", async () => {
