@@ -9,12 +9,22 @@ GitHub release notes, and the app shows them when that version is available.
 ### Added
 
 - **Accounts.** Sign in to GitHub, GitLab and gitboy in **Settings › Accounts**, or where you work. Git shows which account opens or merges a request, and asks again when it changes. Phren asks once what an unknown server is. Your paired phone says yes before an account is added or removed.
+- **Copy a picture from a chat**: right-click it and choose **Copy picture**, or use the button in the large view.
 - **Review a pull request with comments on its lines** from the project’s Pull requests tab, and send them as one review: Comment, Approve or Ask for changes. Drafts wait on that computer until you send them, also after a restart. If the branch moved, you look at the new commit first. If sending stops halfway, **Send the rest** sends only what is missing. Your phone confirms every review before it goes out, so a paired phone is needed to send one.
 
 ### Changed
 
+- **One press of Enter sends, also while the agent works.** No question first: your message is in the chat right away and the cursor stays in the box. A message the agent has not read yet has a small clock; click it, or right-click the message, for **Send now**, **Edit** and **Cancel**. To hold a message until the turn ends, right-click Send and choose **After this turn**.
+- **Background shows only what runs now**, with its time, and goes away when nothing does. Finished work was counted as running before, and a second list stood at the top of the chat.
+- **The notes Phren gives an agent read as words**, with the project each came from, no longer as raw text with tags.
 - **The agents’ list shows who asks for you.** Those agents have a second line with the branch and why: a question, an error or a new result. Working agents keep one line, with the branch where it fits. Everything done and looked at is in one line at the foot, **12 done**, and comes back when something happens. Snoozed agents and those on an offline computer no longer count as needing you there, as on Home.
 - **An agent that stopped says why**: its usage limit, with the time it is back, a server fault, signed out or another error. One button fits the reason: **Continue at 8:32** sends one message when the limit ends, also with the app closed, **Try again** after a server fault, **Sign in** opens that computer’s terminal. Before, it looked done or still at work. It needs a Hook with this feature on that computer.
+- **New agent shows the usage of the agent you chose**, no longer whichever account on that computer has the least left. An agent that is used up says "out of quota" on its own button.
+
+### Fixed
+
+- A chat with short last messages fills the window with earlier ones, no longer leaving half of it empty.
+- **Switch** under Running low on Home stands beside the text, not on top of it.
 
 ## [0.3.0] - 2027-01-01
 

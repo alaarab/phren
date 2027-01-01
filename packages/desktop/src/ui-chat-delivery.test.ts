@@ -142,7 +142,7 @@ describe("chat delivery reconciliation", () => {
     const next = c.echoes()[0].id;
     c.socket.frame({ type: "append", totalLines: 1, entries: [user(0, "yes")] });
     expect(c.echoes().map(e => e.id)).toEqual([next]);
-    expect(c.el.find("pc-pending-state queued")?.textContent).toBe("Queued");
+    expect(c.echoes()).toMatchObject([{ id: next, deliveryState: "queued", waits: false }]); // a bubble with a clock
     await vi.advanceTimersByTimeAsync(2000);
     const polls = fetchMock.mock.calls.filter(([url]) => url.endsWith("/v1/prompt/status"));
     expect(polls.map(([, options]) => JSON.parse(options.body).deliveryId)).toEqual([next]);
@@ -205,7 +205,7 @@ describe("chat delivery reconciliation", () => {
     c.socket.frame({ type: "append", totalLines: 1, entries: [{ ...queued, raw: { ...queued.raw, phrenQueued: true } }] });
     expect(c.echoes()).toMatchObject([{ id, waits: true }]);
     expect(c.el.find("pc-pending-state queued")).toBeUndefined();
-    expect(c.el.find("pc-held-state")?.textContent).toBe("Queued in the agent");
+    expect(c.el.find("pc-held-row")).toBeUndefined(); // its bubble in the chat shows it, not a box above the input
     await vi.advanceTimersByTimeAsync(2000);
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/v1/prompt/status"))).toHaveLength(1);
     c.socket.frame({ type: "delivery", deliveryId: id, state: "failed", reason: "Cancelled before consumption" });
@@ -220,8 +220,7 @@ describe("chat delivery reconciliation", () => {
     const [one, two] = c.echoes().map(e => e.id);
     const raw = user(0, "yes").raw;
     c.socket.frame({ type: "append", totalLines: 1, entries: [{ line: 0, raw: { ...raw, phrenQueued: true, phrenDeliveryId: two } }] });
-    expect(c.echoes().map(e => e.waits)).toEqual([true, true]);
-    expect(c.el.find("pc-pending-msg")?.textContent).toBe("yes"); // the first one, which the agent does not list
+    expect(c.echoes().map(e => e.waits)).toEqual([false, true]); // the first one, which the agent does not list, keeps its own bubble
     c.socket.frame({ type: "append", totalLines: 2, entries: [{ line: 1, raw: { ...raw, phrenDeliveryId: "somebody-else" } }] });
     expect(c.echoes().map(e => e.id)).toEqual([one, two]);
     c.socket.frame({ type: "append", totalLines: 3, entries: [{ line: 2, raw: { ...raw, phrenDeliveryId: two } }] });
@@ -244,7 +243,7 @@ describe("chat delivery reconciliation", () => {
     c.socket.frame({ type: "append", totalLines: 4, entries: [user(3, "yes")] });
     expect(c.echoes().map(e => e.id)).toEqual([two]);
     expect(c.el.find("pc-pending-state queued")).toBeUndefined();
-    expect(c.el.find("pc-held-text")?.textContent).toBe("yes");
+    expect(c.echoes()).toMatchObject([{ id: two, waits: true }]); // the agent's row for it is the one bubble
     if (reconnect) {
       // The reconnect window retains A's real row but neither original queue row.
       c.socket.frame({ type: "backlog", reset: true, startLine: 3, totalLines: 100, entries: [user(3, "yes")] });
@@ -313,7 +312,7 @@ describe("chat delivery reconciliation", () => {
     c.socket.frame({ type: "delivery", deliveryId: one.id, state: "delivered" });
     await vi.advanceTimersByTimeAsync(1200);
     expect(c.echoes().map(e => e.id)).toEqual([two.id]);
-    expect(c.el.find("pc-pending-msg")!.textContent).toBe("two");
+    expect(c.echoes()[0]).toMatchObject({ text: "two", deliveryState: "queued" });
     await vi.advanceTimersByTimeAsync(800);
     const polls = fetchMock.mock.calls.filter(([url]) => url.endsWith("/v1/prompt/status"));
     expect(polls).toHaveLength(1);

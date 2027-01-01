@@ -214,11 +214,12 @@ test("queued chat stays pending through cancellation and recovers on a late deli
   await expect(page.locator(".ct-column")).toContainText("Fix the login flow");
   await page.locator(".pc-input").fill("Next review step");
   await page.locator(".pc-input").press("Enter");
-  await expect(page.locator(".pc-pending-state")).toHaveText("Queued");
+  await expect(page.locator(".ct-waits")).toHaveText("Next review step");
   const raw = { type: "user", message: { role: "user", content: "Next review step" } };
   hook.pushTranscript(undefined, { type: "append", totalLines: 21, entries: [{ line: 20, raw: { ...raw, phrenQueued: true } }] });
-  // The agent's row takes over: the message stands in one place, with the agent's actions.
-  await expect(page.locator(".pc-held-text")).toHaveText("Next review step");
+  // The agent's row takes over: the message stands in one place, as the same bubble, now with the agent's actions.
+  await expect(page.locator("button.ct-waiting")).toBeVisible();
+  await expect(page.locator(".ct-waits")).toHaveText("Next review step");
   await expect(page.getByText("Next review step")).toHaveCount(1);
   hook.pushTranscript(undefined, { type: "delivery", deliveryId, state: "failed", reason: "Cancelled before consumption" });
   await expect(page.locator(".pc-pending-state")).toHaveText("Failed: Cancelled before consumption");
@@ -238,16 +239,16 @@ test("a queued row and its real turn settle only one repeated chat submission", 
   for (let i = 0; i < 2; i++) {
     await page.locator(".pc-input").fill("Repeat review");
     await page.locator(".pc-input").press("Enter");
-    await expect(page.locator(".pc-pending-state.queued")).toHaveCount(i + 1);
+    await expect(page.locator(".ct-waits")).toHaveCount(i + 1);
   }
   const raw = { type: "user", message: { role: "user", content: "Repeat review" } };
   hook.pushTranscript(undefined, { type: "append", totalLines: 21, entries: [{ line: 20, raw: { ...raw, phrenQueued: true } }] });
   // Two submissions, two places: one the agent lists, one it does not yet.
-  await expect(page.locator(".pc-held-text")).toHaveText("Repeat review");
-  await expect(page.locator(".pc-pending-row")).toHaveCount(1);
+  await expect(page.locator("button.ct-waiting")).toHaveCount(1);
+  await expect(page.locator(".ct-waits")).toHaveCount(2);
   await expect(page.getByText("Repeat review")).toHaveCount(2);
   hook.pushTranscript(undefined, { type: "append", totalLines: 22, entries: [{ line: 21, raw: { ...raw, message: { role: "user", content: "  Repeat\nreview  " } } }] });
-  await expect(page.locator(".pc-pending-row")).toHaveCount(1);
+  await expect(page.locator(".ct-waits")).toHaveCount(1);
   await expect(page.locator(".ct-pending")).toHaveCount(0);
   hook.pushTranscript(undefined, { type: "append", totalLines: 23, entries: [{ line: 22, raw }] });
   await expect(page.locator(".pc-pending")).toBeHidden();
@@ -1166,6 +1167,27 @@ async function hookCapabilities(page: import("@playwright/test").Page, capabilit
     });
   });
 }
+
+test("New agent shows the usage of the chosen agent, and out of quota on the agent it is true of", async ({ page }) => {
+  await page.route("**/v1/harnesses", (route) => route.fulfill({ json: { harnesses: ["codex", "claude"].map((source) => ({ source, installed: true, usable: true })) } }));
+  await page.route("**/v1/dispatch/capacity", (route) => route.fulfill({ json: { working: 1, usage: [
+    { source: "codex", account: "default", leftPercent: 0, exhausted: true }, { source: "claude", account: "default", leftPercent: 62 }] } }));
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.locator("#conn-count .conn-mark").first().waitFor();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">new agent");
+  await page.keyboard.press("Enter");
+  const sheet = page.locator(".launch-sheet"), computer = sheet.locator(".launch-computer.selected");
+  await expect(sheet.locator(".launch-seg.selected", { hasText: "Claude" })).toHaveText("Claude");
+  await expect(computer).toContainText("Claude 62% left");
+  await expect(computer).not.toContainText("out of quota");
+  const codex = sheet.locator(".launch-seg", { hasText: "Codex" });
+  await expect(codex).toHaveText("Codex out of quota");
+  await page.waitForTimeout(200);
+  await sheet.screenshot({ path: test.info().outputPath("desktop-new-agent-usage.png") });
+  await codex.click();
+  await expect(computer).toContainText("Codex out of quota");
+});
 
 test("Quick chat starts phren's agent in chat mode on the project", async ({ page }) => {
   await hookCapabilities(page, { quickChat: true });
