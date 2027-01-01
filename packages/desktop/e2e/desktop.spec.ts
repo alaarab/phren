@@ -1463,7 +1463,7 @@ test("Memory hides the out-of-date filter when no finding has freshness data", a
   await expect(page.locator('.mem-chip[data-filter="stale"]')).toHaveCount(0);
 });
 
-test("a project page opens with Today: its chats, pull request and memory from today", async ({ page }) => {
+test("a project page shows its agents, and Today with its pull request and memory", async ({ page }) => {
   await page.routeWebSocket(/\/api\/overview$/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
@@ -1506,7 +1506,7 @@ test("a project page opens with Today: its chats, pull request and memory from t
   // Back on the same project page; showing it again inside the five minute window reads nothing.
   await expect(today).toBeVisible();
   expect(memoryReads).toHaveLength(1);
-  await today.locator('[data-group="chats"] .pj-row').click();
+  await page.locator(".pj-sessions .pj-row", { hasText: "Fix login" }).click();
   await expect(page).toHaveURL(/#\/agents$/);
 });
 

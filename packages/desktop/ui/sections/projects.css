@@ -160,7 +160,7 @@
 .pj-tag.bug { color: var(--danger); }
 .pj-block { display: grid; gap: 8px; }
 .pj-block-head { display: flex; align-items: center; gap: 8px; }
-.pj-block .section-label { display: flex; align-items: center; gap: 8px; margin: 0; }
+.pj-block .section-label { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 24px; }
 .pj-count:not(:empty) { padding: 0 7px; border-radius: 999px; background: var(--raised); color: var(--text-2); font-size: 11px; }
 .pj-subhead { margin-top: 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
 .pj-summary {
