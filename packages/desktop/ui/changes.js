@@ -489,7 +489,7 @@ export function openChanges(el, ctx) {
     if (state.busy || !repository) return;
     state.busy = "pr";
     try {
-      const body = scopeBody({ draft: !!draft, ...fields, expectedRepository: repository });
+      const body = scopeBody({ draft: !!draft, ...fields, ...(state.sheet?.expectedAccount ? { expectedAccount: state.sheet.expectedAccount } : {}), expectedRepository: repository });
       const res = await hookPost(computer, "/v1/git/pr", body);
       const t = hostTerms(res && res.host);
       if (res && res.ok && res.url) state.notice = { title: res.existing ? `This branch already has a ${t.long}` : `${capitalize(t.long)} opened`, message: res.url, url: res.url, site: t.name };
@@ -992,7 +992,7 @@ export function openChanges(el, ctx) {
   }
 
   function openPrSheet(s) {
-    state.sheet = { title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
+    state.sheet = { expectedAccount: state.pulls?.account?.id, title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
     render();
   }
 
@@ -1294,7 +1294,7 @@ export function openChanges(el, ctx) {
     const line = account && account.user ? `@${account.user}${via ? ` · ${via}` : ""}` : via;
     if (line || (account && account.source === "file")) {
       const sub = div("chg-host-sub", line);
-      if (account?.source === "file" && res.repository) { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host }, res.repository)); sub.appendChild(out); }
+      if (account?.source === "file" && res.repository) { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host }, res.repository, account.id)); sub.appendChild(out); }
       who.appendChild(sub);
     }
     bar.appendChild(who);
@@ -1346,11 +1346,11 @@ export function openChanges(el, ctx) {
     return card;
   }
 
-  async function doConnect(token, host, repository) {
+  async function doConnect(token, host, repository, expectedAccount) {
     if (state.busy || !repository) return;
     state.busy = "connect"; render();
     try {
-      const res = await hookPost(computer, "/v1/git/host-token", scopeBody({ token: String(token || "").trim(), expectedRepository: repository, expectedHost: host.apiHost ?? host.domain }));
+      const res = await hookPost(computer, "/v1/git/host-token", scopeBody({ ...(expectedAccount ? { expectedAccount } : {}), token: String(token || "").trim(), expectedRepository: repository, expectedHost: host.apiHost ?? host.domain }));
       if (res && res.ok) {
         state.connect = null;
         toast(res.disconnected ? `Disconnected ${res.domain}` : `Connected${res.user ? ` as @${res.user}` : ""}`);
@@ -1526,7 +1526,7 @@ export function openChanges(el, ctx) {
     const pull = data.current;
     const previous = state.pulls;
     if (!pull || !previous?.current || pull.headSha !== previous.current.headSha || pull.number !== previous.current.number
-        || data.repository !== previous.repository || data.remote !== previous.remote) state.merge = null;
+        || data.account?.id !== previous.account?.id || data.repository !== previous.repository || data.remote !== previous.remote) state.merge = null;
     // An identical redraw keeps its method selector and handlers. Withdraw only the unverified question.
     else if (!pull.headSha && state.merge) state.merge.confirm = false;
     state.pulls = data;
@@ -1566,7 +1566,7 @@ export function openChanges(el, ctx) {
     bar.appendChild(row);
     if (p.headSha && !avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
       bar.appendChild(button("Merge when checks pass", "chg-btn stage chg-merge-later", () => armMerge({
-        computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository, remote,
+        computer, scope: scopeBody(), expectedAccount: state.pulls?.account?.id, number: p.number, method: m.method, headSha: p.headSha, repository, remote,
         ref: terms().ref, title: p.title || "", project: projectOf(ctx.child),
       })));
     }
@@ -1580,7 +1580,7 @@ export function openChanges(el, ctx) {
     state.busy = "merge"; render();
     const m = state.merge;
     try {
-      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
+      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ ...(state.pulls.account?.id ? { expectedAccount: state.pulls.account.id } : {}), number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
         ...(remote ? { expectedRemote: remote } : {}), expectedRepository: repository }));
       if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); state.landed = `merged-${p.number}`; }
       else state.notice = { title: res && res.reason === "blocked" ? `${terms().ref}${p.number} can't be merged yet` : "The merge was refused", message: (res && res.message) || "The host refused the merge." };

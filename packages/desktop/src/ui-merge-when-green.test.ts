@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { mergeDecision } from "../ui/shell/merge-when-green.js";
+import { describe, expect, it, vi } from "vitest";
+import { armMerge, mergeDecision, startMergeWhenGreen } from "../ui/shell/merge-when-green.js";
 
 const arm = { number: 42, headSha: "abc1234" };
 const pull = (over: Record<string, unknown> = {}) => ({ number: 42, state: "OPEN", headSha: "abc1234", checks: "passing", mergeState: "CLEAN", ...over });
@@ -27,4 +27,28 @@ describe("mergeDecision", () => {
 it("never carries a merge across a read without a head", () => {
   expect(mergeDecision(arm, pull({ headSha: undefined }))).toHaveProperty("stop");
   expect(mergeDecision({ number: 42 }, pull())).toHaveProperty("stop");
+});
+
+const post = vi.hoisted(() => vi.fn());
+vi.mock("../ui/api.js", () => ({ hookPost: post }));
+
+it.each(["same", "changed", "legacy"])("keeps the account from arming through a %s account read", async mode => {
+  post.mockReset();
+  const notify = vi.fn();
+  const watcher = startMergeWhenGreen({ notify });
+  const repository = "/work/app", remote = "gitlab.example/team/app";
+  const expectedAccount = mode === "legacy" ? undefined : "first";
+  post.mockResolvedValueOnce({ repository, remote, current: pull(), account: mode === "legacy" ? undefined : { id: mode === "same" ? "first" : "second" } });
+  post.mockResolvedValueOnce({ ok: true });
+  try {
+    armMerge({ ...arm, scope: {}, computer: "dev", repository, remote, expectedAccount, method: "merge" });
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce(), { timeout: 2000 });
+    if (mode === "changed") expect(post).toHaveBeenCalledOnce();
+    else {
+      const [, route, body] = post.mock.calls[1];
+      expect(route).toBe("/v1/git/pr/merge");
+      if (mode === "legacy") expect(body).not.toHaveProperty("expectedAccount");
+      else expect(body.expectedAccount).toBe("first");
+    }
+  } finally { watcher.stop(); }
 });

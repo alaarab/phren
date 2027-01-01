@@ -38,10 +38,10 @@ export function isArmed(computer, repository, number) {
 
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
-export function armMerge({ computer, scope, number, method, headSha, repository, remote, ref = "#", title = "", project = "" }) {
+export function armMerge({ computer, scope, expectedAccount, number, method, headSha, repository, remote, ref = "#", title = "", project = "" }) {
   if (!repository || !headSha) return;
   const key = keyOf(computer, repository, number);
-  armed.set(key, { generation: ++generation, remote, key, computer, scope, number, method, headSha, repository, ref, title, project });
+  armed.set(key, { generation: ++generation, expectedAccount, remote, key, computer, scope, number, method, headSha, repository, ref, title, project });
   changed();
   wake?.();
 }
@@ -63,13 +63,13 @@ export function startMergeWhenGreen({ notify }) {
   async function look(arm) {
     const body = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
     if (!body || armed.get(arm.key)?.generation !== arm.generation) return; // a failed read waits for the next look
-    const decision = body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
+    const decision = arm.expectedAccount && body.account?.id !== arm.expectedAccount ? { stop: "the account changed" } : body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
     if (decision !== "merge") { tell(arm, `not merged: ${decision.stop}`); return; }
     const res = await hookPost(arm.computer, "/v1/git/pr/merge", {
-      ...arm.scope, number: arm.number, method: arm.method,
+      ...arm.scope, ...(arm.expectedAccount ? { expectedAccount: arm.expectedAccount } : {}), number: arm.number, method: arm.method,
       expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
       expectedRepository: arm.repository,
     }).catch((e) => ({ ok: false, message: e?.message }));
