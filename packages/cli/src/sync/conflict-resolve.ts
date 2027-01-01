@@ -31,7 +31,7 @@ export function conflictStrategy(relFile: string): Strategy {
   const name = path.posix.basename(file).toLowerCase();
   if (name === "findings.md") return "findings";
   if (/(^|\/)reference\/topics\/[^/]+\.md$/i.test(file)) return "topic";
-  if (name === "summary.md") return "summary";
+  if (/^[^/]+\/summary\.md$/i.test(file)) return "summary";
   if (name === "review.md") return "union";
   if (name === "truths.md") return "truths";
   // Coordination state Phren rewrites itself (maintenance-writer.ts): the remote's copy holds.
@@ -78,14 +78,14 @@ function splitBlock(content: string, start: string, end: string): { rest: string
 }
 
 /** A line-level three-way merge through `git merge-file`; null when lines still conflict. */
-function mergeText(base: string, ours: string, theirs: string): string | null {
+function mergeText(base: string, ours: string, theirs: string, preferIncoming = false): string | null {
   if (ours === theirs || ours === base) return theirs;
   if (theirs === base) return ours;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phren-merge-"));
   try {
     const [o, b, t] = ["ours", "base", "theirs"].map((name) => path.join(dir, name));
     fs.writeFileSync(o, ours); fs.writeFileSync(b, base); fs.writeFileSync(t, theirs);
-    const result = spawnSync("git", ["merge-file", "-p", o, b, t], { encoding: "utf8", env: nonInteractiveGitEnv(), timeout: EXEC_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+    const result = spawnSync("git", ["merge-file", ...(preferIncoming ? ["--theirs"] : []), "-p", o, b, t], { encoding: "utf8", env: nonInteractiveGitEnv(), timeout: EXEC_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
     return result.status === 0 ? result.stdout : null;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -257,10 +257,13 @@ function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | "truths" |
       const merged = mergeWithGeneratedBlock(base, ours, theirs, NOW_START, NOW_END, "top");
       return merged === null ? null : separateDivergedFindings(merged);
     }
-    // Summaries are regenerated from the store: when the hand-written part
-    // doesn't merge cleanly, take the incoming file whole and let the next
-    // summarize pass fold in anything only this machine had.
-    case "summary": return mergeWithGeneratedBlock(base, ours, theirs, KNOWS_START, KNOWS_END, "bottom", mergeText) ?? theirs;
+    // Keep the incoming wording of conflicting lines in generated summaries,
+    // without discarding independent edits elsewhere in the file.
+    case "summary": {
+      if (![base, ours, theirs].some(text => text.includes(KNOWS_END))) return unionText(base, ours, theirs);
+      return mergeWithGeneratedBlock(base, ours, theirs, KNOWS_START, KNOWS_END, "bottom",
+        (b, o, t) => mergeText(b, o, t, true));
+    }
     case "notes": {
       // Both sides have the file here, so it is never DELETED_FILE.
       const merged = mergeNotes(base, ours, theirs);

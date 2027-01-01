@@ -762,9 +762,17 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     // A new Hook loads its bundle before it answers, which takes seconds on a
     // loaded CI runner: wait until it answers or exits, not a fixed 2 s.
     const started = hook;
+    // The public health route starts listening before the callback socket.
+    // Wait for both listeners without submitting a permission request twice.
+    const callbacksReady = () => new Promise<boolean>(resolve => {
+      const socket = createConnection(path.join(root, "bridge/agent.sock"));
+      socket.once("connect", () => { socket.end(); resolve(true); });
+      socket.once("error", () => resolve(false));
+      socket.setTimeout(HOOK_START_MS, () => { socket.destroy(); resolve(false); });
+    });
     let ready = false;
     await waitFor(async () => started.exitCode !== null || started.signalCode !== null
-      || (ready = await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
+      || (ready = await callbacksReady() && await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
     expect(ready, log).toBe(true);
   }
   /** SIGTERM, then SIGKILL when a Hook still has not exited three seconds later. */
@@ -3174,8 +3182,8 @@ schedules:
     it("uses the usual checkout for a unique store project but refuses it for namesakes", async () => {
       const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
       const main = path.join(root, ".phren"), team = path.join(root, "team");
-      const cwd = path.join(root, "Projects/shop");
-      await mkdir(path.join(cwd, ".git"), { recursive: true });
+      await mkdir(path.join(root, "Projects/shop/.git"), { recursive: true });
+      const cwd = realpathSync(path.join(root, "Projects/shop"));
       await mkdir(path.join(team, "shop"), { recursive: true });
       await mkdir(main, { recursive: true });
       const store = registerStoreIdentity(team);

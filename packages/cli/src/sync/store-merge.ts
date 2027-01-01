@@ -39,7 +39,7 @@ export interface StoreMergeOptions {
 /** The staged diff, added lines only, for `storeAutoCommitBlocker`. */
 export const STAGED_DIFF = ["diff", "--cached", "--no-color", "--no-ext-diff", "-U0"];
 
-export const SENSITIVE_STORE_PATHSPECS = [".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
+export const SENSITIVE_STORE_PATHSPECS = [".phren-import-*/*", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
 
 /**
  * Files phren is allowed to auto-stage in a team store. Anything not in this
@@ -107,13 +107,17 @@ export async function stageStoreWrites(cwd: string, git: RunStoreGit, team?: boo
   await recoverStoreLocks(cwd, git);
   if (isTeamStore(cwd, team)) {
     // One at a time: a single pathspec that matches nothing would abort the whole add.
-    for (const spec of TEAM_STORE_PATHSPECS) await git(cwd, ["add", "--sparse", "--", spec, EXCLUDE_STORE_LOCKS]);
+    for (const spec of TEAM_STORE_PATHSPECS) {
+      const add = await git(cwd, ["add", "--sparse", "--", spec, EXCLUDE_STORE_LOCKS]);
+      if (add.ok) continue;
+      const reason = (add.stderr || add.error || "").trim();
+      if (!reason.endsWith(`fatal: pathspec '${spec}' did not match any files`)) return add;
+    }
   } else {
     const add = await git(cwd, ["add", "--sparse", "-A", "--", ".", EXCLUDE_STORE_LOCKS]);
     if (!add.ok) return add;
   }
-  await git(cwd, ["reset", "HEAD", "--", ...SENSITIVE_STORE_PATHSPECS]);
-  return { ok: true, output: "" };
+  return git(cwd, ["reset", "HEAD", "--", ...SENSITIVE_STORE_PATHSPECS]);
 }
 
 /** The one automatic commit of local writes: never during an unfinished Git operation, never with conflict markers. */

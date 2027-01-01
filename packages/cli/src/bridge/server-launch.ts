@@ -264,13 +264,19 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
     const before = await screenText();
     const deadline = Date.now() + agent.timeoutMs;
     let ran = false;
+    let recheck = false;
     let result: { error?: unknown } | undefined;
     const starting = startWhenShellReady(server, pane, agent, beforeStart).then(
       () => { result = {}; ran = true; }, error => { result = { error }; });
     try {
       for (;;) {
         await Promise.race([starting, new Promise(resolve => setTimeout(resolve, 250))]);
+        // A process reading begun before the start completed can still describe
+        // the old shell, even if the start has completed when it arrives.
+        const settledBeforeRead = !!result;
         const processes = await terminal.processes?.(server, pane).catch(() => undefined);
+        // After a reading that may have shown a real exit, a failed one proves nothing.
+        if (processes) recheck = false;
         const state = await terminal.snapshot(server);
         const current = objects(state.panes).find(row => row.pane_id === pane);
         const shell = processes?.shellPid;
@@ -282,7 +288,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
           if (ran || exitMessage) {
             // A screen or process observation cannot cancel a pending start.
             // Wait for it, then observe again: it might still launch Codex.
-            if (!result) { await starting; continue; }
+            if (!settledBeforeRead) { await starting; recheck = true; continue; }
             if (attempt === 0) break;
             const last = screen.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
             throw new BridgeError(409, `Codex exited at start: ${last || "process returned to its shell"}`);
@@ -290,7 +296,9 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         }
         if (result && "error" in result) throw result.error;
         if (result) {
-          if (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status)) || Date.now() >= deadline) return;
+          const expired = Date.now() >= deadline;
+          if (recheck && expired) throw new BridgeError(504, "Could not confirm that Codex started. Look at its terminal.");
+          if (expired || (!recheck && (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status))))) return;
           await new Promise(resolve => setTimeout(resolve, 250));
         } else if (Date.now() >= deadline) { await starting; }
       }

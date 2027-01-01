@@ -16,11 +16,13 @@ afterEach(() => {
 describe("noninteractive Git environment", () => {
   it("overrides inherited interactive helpers while preserving caller settings", () => {
     const inherited = {
+      LC_ALL: "de_DE.UTF-8",
       PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "1", GCM_INTERACTIVE: "always",
       GIT_ASKPASS: "interactive-helper", SSH_ASKPASS: "interactive-helper", SSH_ASKPASS_REQUIRE: "prefer",
       GIT_SSH_COMMAND: "ssh -F /home/sam/ssh-config", GIT_OPTIONAL_LOCKS: "0",
     };
     const env = nonInteractiveGitEnv(inherited);
+    expect(env.LC_ALL).toBe("C");
     expect(env).toMatchObject({
       PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
       GIT_ASKPASS: "false", SSH_ASKPASS: "false", SSH_ASKPASS_REQUIRE: "force", GIT_OPTIONAL_LOCKS: "0",

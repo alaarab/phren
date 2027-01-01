@@ -269,6 +269,30 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
 
   // The MacBook store diverged this way: both machines appended notes, review
   // items and topic bullets at the same spot and edited the summary's prose.
+  it.each(["demo/summary.md", "demo/reference/obsidian/summary.md"])("keeps independent prose in %s", async file => {
+    const base = "Original paragraph.\n\nUnchanged paragraph.\n";
+    const { local, writer, commit } = fixture({ [file]: base });
+    commit(local, { [file]: base.replace("Original", "Local") + "\nLocal addition.\n" }, "local");
+    commit(writer, { [file]: base.replace("Original", "Remote") }, "remote");
+    git(writer, "push");
+    expect((await pullAtSessionStart(local)).ok).toBe(true);
+    const merged = read(local, file);
+    expect(merged).toContain("Local addition.");
+    expect(merged).toContain("Remote paragraph.");
+    if (file.includes("obsidian")) expect(merged).toContain("Local paragraph.");
+  });
+
+  it("keeps independent edits beside conflicting generated summary prose", async () => {
+    const file = "demo/summary.md";
+    const base = summary("2026-09-20").replace("A sample project.", "Original.\n\nUnchanged.");
+    const { local, writer, commit } = fixture({ [file]: base });
+    commit(local, { [file]: base.replace("Original.", "Local.").replace("Unchanged.", "Unchanged.\n\nLocal addition.") }, "local");
+    commit(writer, { [file]: base.replace("Original.", "Remote.") }, "remote");
+    git(writer, "push");
+    expect((await pullAtSessionStart(local)).ok).toBe(true);
+    expect(read(local, file)).toBe(base.replace("Original.", "Remote.").replace("Unchanged.", "Unchanged.\n\nLocal addition."));
+  });
+
   it("unions notes, review items and topic bullets and takes the incoming summary", async () => {
     const note = (id: string, text: string) => [`## ${id} <!-- nid:${id} -->`, "", text, ""];
     const review = (items: string[]) => ["# demo Review Queue", "", "## Review", "", ...items, ""].join("\n");

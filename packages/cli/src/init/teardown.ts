@@ -8,7 +8,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { findPhrenPath, homeDir, homePath, getProjectDirs } from "../phren-paths.js";
+import { atomicWriteText, findPhrenPath, homeDir, homePath, getProjectDirs } from "../phren-paths.js";
 import { phrenRootFromGlobalClaudeLink } from "./guard-globals.js";
 import { managedSkillRoots, removeManagedSkillLink, removeSkillArtifacts } from "../skill/files.js";
 import { isPhrenWrapper } from "../hooks.js";
@@ -62,7 +62,7 @@ export function removeGeneratedHomeFiles(): string[] {
         const introduction = generatedIntros.find((intro) => remaining.startsWith(intro));
         if (introduction) remaining = remaining.slice(introduction.length);
       }
-      if (remaining.trim()) fs.writeFileSync(file, remaining);
+      if (remaining.trim()) atomicWriteText(file, remaining, { mode: fs.statSync(file).mode & 0o777 });
       else fs.unlinkSync(file);
       changed.push(file);
       log(`  Removed phren-managed content: ${file}`);

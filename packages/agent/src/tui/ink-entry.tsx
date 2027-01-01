@@ -12,9 +12,10 @@ import type { InputMode } from "../repl.js";
 import { useSlashCommands } from "./hooks/useSlashCommands.js";
 import { resolveSkillGesture, resolveCustomCommand } from "../commands.js";
 import { isMcpPromptCommand, resolveMcpPromptCommand } from "../mcp-prompts.js";
+import type { DoneEvent } from "../multi/types.js";
 import type { AgentSpawner } from "../multi/spawner.js";
 import { decodeDiffPayload, DIFF_MARKER, renderInlineDiff } from "../multi/diff-renderer.js";
-import { formatToolInput } from "./tool-render.js";
+import { childStatus, formatToolInput } from "./tool-render.js";
 import * as os from "os";
 import * as fs from "node:fs";
 import { execSync } from "node:child_process";
@@ -942,7 +943,7 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
       if (selectedAgentId === agentId) update();
     });
 
-    spawner.on("done", (agentId: string, result: { finalText: string; turns: number; toolCalls: number; totalCost?: string }) => {
+    spawner.on("done", (agentId: string, result: DoneEvent["result"]) => {
       const convo = getOrCreateConvo(agentId);
       if (convo.streamingText || convo.toolCalls.length > 0) {
         convo.messages.push({
@@ -958,11 +959,10 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
       convo.toolCalls = [];
       convo.activeTool = null;
       rebuildAgentTabs();
-      // Notify main stream that an agent completed
       completedMessages.push({
         id: nextId(),
         kind: "status",
-        text: `\x1b[2m${spawner!.getAgent(agentId)?.displayName || agentId} completed (${result.turns} turns, ${result.toolCalls} tools)\x1b[0m`,
+        text: `\x1b[2m${spawner!.getAgent(agentId)?.displayName || agentId} ${childStatus(result)}\x1b[0m`,
       });
       update();
     });

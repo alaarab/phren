@@ -366,7 +366,8 @@ export async function runInit(opts: InitOptions = {}) {
     phrenPath = resolveInitPhrenPath(opts);
     hasExistingInstall = hasInstallMarkers(phrenPath);
     opts.machine = opts.machine || answers.machine;
-    opts.profile = opts.profile || answers.profile;
+    // Clone and express defaults are not a request to remap an existing machine.
+    if (!answers.cloneUrl && (!hasExistingInstall || !answers.express)) opts.profile = opts.profile || answers.profile;
     opts.mcp = opts.mcp || answers.mcp;
     opts.hooks = opts.hooks || answers.hooks;
     opts.projectOwnershipDefault = opts.projectOwnershipDefault || answers.projectOwnershipDefault;
@@ -407,7 +408,7 @@ export async function runInit(opts: InitOptions = {}) {
   }
 
   // If the walkthrough provided a clone URL, clone it and treat as existing install
-  if (opts._walkthroughCloneUrl) {
+  if (!dryRun && opts._walkthroughCloneUrl) {
     log("\nCloning existing phren...");
     try {
       execFileSync("git", ["clone", opts._walkthroughCloneUrl, phrenPath], {
@@ -524,8 +525,9 @@ export async function runInit(opts: InitOptions = {}) {
         log(`  Would set PHREN_PATH in ${path.join(storageRepoRoot, ".env")}`);
       }
     }
-    if (hasExistingInstall) {
-      log(`phren install detected at ${phrenPath}`);
+    if (opts._walkthroughCloneUrl || hasExistingInstall) {
+      if (opts._walkthroughCloneUrl) log(`Would clone into ${phrenPath}`);
+      else log(`phren install detected at ${phrenPath}`);
       log(`Would update configuration for the existing install:\n`);
       log(`  MCP mode: ${mcpLabel}`);
       log(`  Hooks mode: ${hooksLabel}`);
@@ -605,9 +607,12 @@ export async function runInit(opts: InitOptions = {}) {
         fs.mkdirSync(path.dirname(profile), { recursive: true });
         fs.writeFileSync(profile, "name: default\nprojects:\n  - global\n", { flag: "wx" });
       }
+      if (opts.machine?.trim()) persistMachineName(opts.machine);
       if (!hadMachines) {
         fs.writeFileSync(machines, "", { flag: "wx" });
-        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), "default");
+        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), opts.profile || "default");
+      } else if (opts.machine || opts.profile) {
+        updateMachinesYaml(phrenPath, opts.machine, opts.profile);
       }
       ensureGovernanceFiles(phrenPath);
       // Persist the preset before repair so the every-session self-heal and any

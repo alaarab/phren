@@ -5,6 +5,7 @@
  * "spin up workers", etc. The LLM decides the name, task, and count itself.
  */
 import type { AgentTool, AgentToolResult } from "./types.js";
+import type { DoneEvent } from "../multi/types.js";
 import type { AgentSpawner } from "../multi/spawner.js";
 import type { PermissionConfig, PermissionMode } from "../permissions/types.js";
 
@@ -236,8 +237,12 @@ export function createSpawnAgentTool(
           resolve(result);
         };
 
-        const onDone = (doneId: string, result: { finalText: string; turns: number; toolCalls: number }) => {
+        const onDone = (doneId: string, result: DoneEvent["result"]) => {
           if (doneId !== agentId) return;
+          if (result.stopReason && result.stopReason !== "end_turn") {
+            finish({ is_error: true, output: `Agent "${name}" stopped (${result.stopReason}).\n${result.finalText}`.trimEnd() });
+            return;
+          }
           finish({
             output: result.finalText || `Agent "${name}" completed (${result.turns} turns, ${result.toolCalls} tool calls)`,
           });

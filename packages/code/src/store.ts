@@ -229,7 +229,7 @@ export function replaceFileSymbols(
   db: CodeSqlDatabase,
   file: string,
   symbols: SymbolInput[],
-  blame: BlameInput[],
+  blame: BlameInput[] | null,
   source?: string,
 ): Map<string, number> {
   const oldSymbols: OldSymbol[] = rowsOf(db, `SELECT id, name, line FROM symbols WHERE file = ?`, [file]).map(row => ({
@@ -239,7 +239,7 @@ export function replaceFileSymbols(
   let nextId = numberAt(rowsOf(db, `SELECT COALESCE(MAX(id), 0) FROM symbols`)[0], 0) + 1;
   db.run(`DELETE FROM symbols_fts WHERE rowid IN (SELECT id FROM symbols WHERE file = ?)`, [file]);
   db.run(`DELETE FROM symbols WHERE file = ?`, [file]);
-  db.run(`DELETE FROM blame WHERE file = ?`, [file]);
+  if (blame !== null) db.run(`DELETE FROM blame WHERE file = ?`, [file]);
   db.run(`DELETE FROM "references" WHERE file = ?`, [file]);
 
   const sourceLines = source?.split("\n");
@@ -247,6 +247,9 @@ export function replaceFileSymbols(
   const newIdsByKey = new Map<string, number>();
   const insert = db.prepare(`INSERT INTO symbols (id, file, name, kind, line, end_line, signature, doc, parent, exported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const fts = db.prepare(`INSERT INTO symbols_fts (rowid, name, signature, doc) VALUES (?, ?, ?, ?)`);
+  const upsertChange = db.prepare(`INSERT INTO symbol_changes (symbol_id, hash, indexed_at) VALUES (?, ?, ?)
+    ON CONFLICT(symbol_id) DO UPDATE SET hash = excluded.hash,
+    indexed_at = CASE WHEN symbol_changes.hash = excluded.hash THEN symbol_changes.indexed_at ELSE excluded.indexed_at END`);
   const insertBlame = db.prepare(`INSERT OR REPLACE INTO blame (file, line, author_hash, at) VALUES (?, ?, ?, ?)`);
   try {
     for (const symbol of symbols) {
@@ -257,16 +260,15 @@ export function replaceFileSymbols(
       fts.run([id, symbol.name, symbol.signature, symbol.doc]);
       const hash = createHash("sha256").update(JSON.stringify(symbol))
         .update(sourceLines?.slice(Math.max(0, symbol.line - 1), symbol.endLine).join("\n") ?? "").digest("hex");
-      db.run(`INSERT INTO symbol_changes (symbol_id, hash, indexed_at) VALUES (?, ?, ?)
-        ON CONFLICT(symbol_id) DO UPDATE SET hash = excluded.hash,
-        indexed_at = CASE WHEN symbol_changes.hash = excluded.hash THEN symbol_changes.indexed_at ELSE excluded.indexed_at END`, [id, hash, observedAt]);
+      upsertChange.run([id, hash, observedAt]);
       newIdsByKey.set(key, id);
     }
-    for (const entry of blame) insertBlame.run([file, entry.line, entry.authorHash, entry.at]);
+    for (const entry of blame ?? []) insertBlame.run([file, entry.line, entry.authorHash, entry.at]);
   } finally {
     insert.free();
     fts.free();
     insertBlame.free();
+    upsertChange.free();
   }
   for (const id of oldIds.values()) {
     db.run(`DELETE FROM "references" WHERE symbol_id = ?`, [id]);
@@ -284,17 +286,17 @@ export function replaceReferenceNames(db: CodeSqlDatabase, file: string, referen
   } finally { insert.free(); }
 }
 
-/** Aggregate names once, including ambiguous common names, before resolving callers. */
+/** Resolve local names through the (file, name) index. Ambiguous locals are also ambiguous globally. */
 export function resolveReferences(db: SqlJsDatabase): void {
   db.run(`DELETE FROM "references"`);
-  db.run(`INSERT INTO "references" (symbol_id, file, line, kind)
-    WITH local AS (SELECT file, name, MIN(id) AS id, COUNT(*) AS n FROM symbols GROUP BY file, name),
-         global AS (SELECT name, MIN(id) AS id, COUNT(*) AS n FROM symbols GROUP BY name)
-    SELECT CASE WHEN local.n = 1 THEN local.id ELSE global.id END, r.file, r.line, r.kind
-    FROM reference_names r
-    LEFT JOIN local ON local.file = r.file AND local.name = r.name
-    LEFT JOIN global ON global.name = r.name
-    WHERE local.n = 1 OR (local.n IS NULL AND global.n = 1)`);
+  // The NOT NULL constraint skips unresolved names.
+  db.run(`INSERT OR IGNORE INTO "references" (symbol_id, file, line, kind)
+    WITH global AS (SELECT name, MIN(id) AS id FROM symbols GROUP BY name HAVING COUNT(*) = 1)
+    SELECT COALESCE(global.id,
+      CASE WHEN NOT EXISTS (SELECT 1 FROM symbols WHERE file = r.file AND name = r.name LIMIT 1 OFFSET 1)
+        THEN (SELECT id FROM symbols WHERE file = r.file AND name = r.name LIMIT 1) END
+    ), r.file, r.line, r.kind
+    FROM reference_names r LEFT JOIN global ON global.name = r.name`);
 }
 
 /**

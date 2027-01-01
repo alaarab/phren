@@ -58,3 +58,8 @@ export function renderToolCall(name: string, input: Record<string, unknown>, out
 
   return `${header}\n${body}${more}`;
 }
+
+export function childStatus(result: import("../multi/types.js").DoneEvent["result"]): string {
+  const status = result.stopReason && result.stopReason !== "end_turn" ? `stopped (${result.stopReason})` : "completed";
+  return `${status} (${result.turns} turns, ${result.toolCalls} tools)`;
+}

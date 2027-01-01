@@ -147,9 +147,10 @@ async function _drainEmbQueue(): Promise<void> {
     const model = getEmbeddingModel();
     for (const { docPath, content } of docs) {
       try {
-        if (cache.get(docPath, model)) continue;
+        if (cache.get(docPath, model, content)) continue;
+        if (cache.get(docPath, model)) cache.delete(docPath);
         const vec = await embedText(content);
-        if (vec) cache.set(docPath, getEmbeddingModel(), vec);
+        if (vec) cache.set(docPath, getEmbeddingModel(), vec, content);
       } catch (err: unknown) {
         logger.debug("embeddingQueue embedText", errorMessage(err));
         _embQueue.clear();

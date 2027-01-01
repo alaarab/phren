@@ -221,6 +221,7 @@ async function runTask(state: AgentState, task: string): Promise<DoneEvent["resu
 
   return {
     finalText: result.finalText,
+    stopReason: result.stopReason,
     turns: result.turns,
     toolCalls: result.toolCalls,
     totalCost: result.totalCost,
