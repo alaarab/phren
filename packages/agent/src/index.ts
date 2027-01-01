@@ -781,7 +781,6 @@ export async function runAgentCli(raw: string[]) {
     }
     let turnResult: Awaited<ReturnType<typeof runTurn>> = { text: "", turns: 0, toolCalls: 0, stopReason: "end_turn" };
     let turnStartedAt = startedAt;
-    let reflected = false;
     for await (const next of prompts()) {
       emitHerdrHook("UserPromptSubmit");
       turnResult = await runTurn(next, session, agentConfig, headlessHooks).finally(() => emitHerdrHook("Stop"));
@@ -790,9 +789,8 @@ export async function runAgentCli(raw: string[]) {
         : undefined;
       if (structured && "stopReason" in structured && structured.stopReason) turnResult.stopReason = structured.stopReason;
 
-      // Stream input has no final totals frame. Reflect once, before the first result with usage.
-      if (!reflected && phrenCtx && sessionId && !chat && turnResult.turns > 0) {
-        reflected = true;
+      // Stream input has no final usage frame, and later prompts may need the remaining budget.
+      if (!streamInput && phrenCtx && sessionId && !chat && turnResult.turns > 0) {
         try { await evolveProjectContext(phrenCtx, provider, session.messages, { sessionId, costTracker }); } catch { /* best effort */ }
       }
       if (!args.print) continue;

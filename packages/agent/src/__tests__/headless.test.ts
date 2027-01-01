@@ -344,14 +344,14 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     return { PHREN_PATH: storeDir, PHREN_AGENT_REPLAY: fixture, PHREN_AGENT_PRICE_IN: "100000" };
   }
 
-  it("counts one reflection in a project stream without spending again per prompt", async () => {
+  it("reserves the project stream budget for both prompts", async () => {
     const { stdout } = await run(
-      ["--project", "app", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
-      workDir, meteredProject(["one", "reflection", "two", "extra"]),
+      ["--project", "app", "--budget", "2", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
+      workDir, meteredProject(["one", "two", "extra"]),
       ["one", "two"].map(content => JSON.stringify({ type: "user", message: { role: "user", content } })).join("\n"),
     );
     const results = stdout.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === "result");
-    expect(results.map(r => [r.result, r.total_cost_usd])).toEqual([["one", 2], ["two", 3]]);
+    expect(results.map(r => [r.result, r.total_cost_usd])).toEqual([["one", 1], ["two", 2]]);
   }, 90_000);
 
   it.each([1, 10])("publishes schema and reflection usage within budget %i", async (budget) => {
