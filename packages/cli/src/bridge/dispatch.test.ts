@@ -945,6 +945,24 @@ describe("a brief that went with the launch", () => {
     expect((await dispatchStatus())[0].error).toBeUndefined();
   });
 
+  it("collects a launched worker after the launch reply times out", async () => {
+    let launches = 0;
+    vi.mocked(peerRequest).mockImplementation(async (_peer, route) => {
+      if (route === "/v1/dispatch/capacity") return { product: "phren-hook", protocol: 1, computer: { id: remoteID }, servers: ["default"], working: 0 };
+      if (route.startsWith("/v1/workspaces/launch")) {
+        launches++;
+        throw new BridgeError(504, "Reply lost");
+      }
+      if (route.startsWith("/v1/dispatch/arrival")) return { arrival: accepted };
+      if (route === "/v1/dispatch/workers") return { workers: [{ state: "done", completed: true, session: session.session, reply: "finished" }] };
+      throw new Error(route);
+    });
+    const result = await new DispatchService().dispatch({ ...brief, computer: "Desk" });
+    expect(result).toMatchObject({ state: "uncertain", launchOutcome: "ambiguous" });
+    await new DispatchReturns().poll();
+    expect((await dispatchStatus())[0]).toMatchObject({ state: "accepted", target: session, returned: { state: "done", reply: "finished" } });
+    expect(launches).toBe(1);
+  });
   it("stays uncertain, not failed, while the worker has not confirmed", async () => {
     receiving({ agentStatus: "idle", target }, [{}], [{ id: "p1", agentStatus: "idle" }]);
     const result = await new DispatchService(undefined, undefined, 1).dispatch({ ...brief, computer: "Desk" });

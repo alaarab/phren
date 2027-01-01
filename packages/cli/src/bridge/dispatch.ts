@@ -1708,7 +1708,8 @@ export class DispatchService {
         } else {
           if (receipt.target) receipt.launchOutcome = "started";
           else receipt.launchOutcome = launchFailureOutcome(error);
-          receipt.state = receipt.state === "launching" && error instanceof BridgeError && [400, 404, 429, 504].includes(error.status) ? "failed" : "uncertain";
+          receipt.state = receipt.state === "launching" && (receipt.launchOutcome === "not-started"
+            || (receipt.brief === "typed" && error instanceof BridgeError && error.status === 504)) ? "failed" : "uncertain";
           receipt.error = error instanceof BridgeError ? error.message.slice(0, 500) : "Remote delivery was not confirmed. Inspect this dispatch before retrying.";
         }
       }
