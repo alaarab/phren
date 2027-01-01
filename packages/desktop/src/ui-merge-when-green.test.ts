@@ -86,6 +86,7 @@ describe("a merge nobody looks at again", () => {
 });
 
 it("goes on watching when the Hook finds the request changed right before the merge", async () => {
+  post.mockImplementation((await vi.importActual<{ hookPost: () => unknown }>("../ui/api.js")).hookPost);
   vi.useFakeTimers();
   let minute = 0;
   const answers = ["not-ready", "merged"], merges: unknown[] = [], told: string[] = [];
