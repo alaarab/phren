@@ -16,10 +16,10 @@ export function upFor(seconds) {
   return `on for ${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** Names of cards without the maker's and the board's words, which do not fit a bar: "RX 7900 XTX". */
+/** A card's name without the maker's words, which do not fit a bar: "RX 7900 XTX". Two of a kind are "GPU 1" and "GPU 2"; the full name is the row's title. */
 function cardName(name, index, all) {
-  const short = String(name || "Graphics").replace(/^(NVIDIA|AMD|Advanced Micro Devices, Inc\.|Intel(\(R\))?)\s+/i, "").replace(/^(Radeon|GeForce)\s+(?=\S*X\b)/i, "").replace(/\s*\[.*\]$/, "");
-  return all.filter((one) => one.name === name).length > 1 ? `${short} ${all.slice(0, index + 1).filter((one) => one.name === name).length}` : short;
+  if (all.filter((one) => one.name === name).length > 1) return `GPU ${index + 1}`;
+  return String(name || "Graphics").replace(/^(NVIDIA|AMD|Advanced Micro Devices, Inc\.|Intel(\(R\))?)\s+/i, "").replace(/^(Radeon|GeForce)\s+(?=\S*X\b)/i, "").replace(/\s*\[.*\]$/, "");
 }
 
 /** @returns {Array<{key:string, label:string, percent?:number, note?:string, level?:string, title?:string}>} */

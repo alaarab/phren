@@ -59,7 +59,7 @@ export function mountSettings(root) {
   let current = null;
   function select(id) {
     const pane = panes.get(id);
-    if (!pane) return;
+    if (!pane || (id === current && pane.built)) return;
     if (current && current !== id) panes.get(current)?.refresh?.hide?.();
     current = id;
     for (const [pid, p] of panes) {
@@ -79,10 +79,10 @@ export function mountSettings(root) {
   }
 
   for (const def of PAGES) panes.get(def.id).tab.addEventListener("click", () => select(def.id));
-  select("approvals");
 
   return {
-    show() { if (current) panes.get(current)?.refresh?.(); },
+    // Settings mounted in the background reads nothing; its first page is built when it is shown.
+    show() { if (current) panes.get(current)?.refresh?.(); else select("approvals"); },
     hide() { if (current) panes.get(current)?.refresh?.hide?.(); },
     close() { for (const pane of panes.values()) pane.refresh?.close?.(); },
     open(pageId) { select(pageId); },

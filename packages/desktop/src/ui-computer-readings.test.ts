@@ -23,7 +23,8 @@ it("names each graphics card, tells two of a kind apart, and never calls a silen
     { id: "c", name: "NVIDIA RTX 5090", state: "silent" },
   ];
   const rows = bars({ gpus });
-  expect(rows.map((one: { label: string; percent?: number; note?: string }) => [one.label, one.percent ?? one.note])).toEqual([["RX 7900 XTX 1", 73], ["RX 7900 XTX 2", "asleep"], ["RTX 5090", "\u2013"]]);
+  expect(rows.map((one: { label: string; percent?: number; note?: string }) => [one.label, one.percent ?? one.note])).toEqual([["GPU 1", 73], ["GPU 2", "asleep"], ["RTX 5090", "\u2013"]]);
+  expect(rows[1].title).toContain("AMD Radeon RX 7900 XTX");
   expect(rows[0].title).toContain("18.0 GB of 24.0 GB in use");
 });
 

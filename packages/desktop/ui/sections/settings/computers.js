@@ -278,6 +278,7 @@ export function computerCard(initial, meta, rerender) {
   const healthRead = createHealthRead(state.computer, (health, error) => {
     if (health) state.health = health;
     state.healthError = error?.message ?? null;
+    state.healthOld = error?.code === "route-not-found";
     gitWrites.textContent = state.healthError
       ? "Git writes without a repository check: Could not load"
       : formatGitWrites(state.health?.gitWrites);
@@ -290,9 +291,9 @@ export function computerCard(initial, meta, rerender) {
     const chips = state.health ? peerChips(state.health, store.version(state.computer)) : [];
     peerRow.replaceChildren();
     if (state.healthError) {
-      peerRow.append(el("span", "comp-peer-error", `Peers: ${state.healthError}`));
+      peerRow.append(el("span", "comp-peer-error", state.healthOld ? "Which computers it reaches shows once Phren there is updated." : `Which computers it reaches could not be read: ${state.healthError}`));
     } else {
-      if (chips.length) peerRow.append(el("span", "comp-peer-label", "Peers"));
+      if (chips.length) peerRow.append(el("span", "comp-peer-label", "Connected to"));
       for (const chip of chips) {
         const node = el("span", `comp-chip comp-peer ${chip.level}`, chip.label);
         node.title = chip.title;
@@ -371,7 +372,7 @@ export function computerCard(initial, meta, rerender) {
   }
 
   function renderPeers() {
-    peers.replaceChildren(el("div", "comp-section-label", "Peers"));
+    peers.replaceChildren(el("div", "comp-section-label", "Connections"));
     const health = state.health;
     if (!health) { peers.append(el("div", "settings-note", "Not loaded.")); return; }
     const info = health.peers ?? {};

@@ -320,8 +320,10 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   await page.waitForTimeout(300);
   await page.screenshot({ path: test.info().outputPath("desktop-settings.png") });
   await page.locator(".settings-theme", { hasText: "Charcoal" }).click();
-  await page.locator(".settings-tab", { hasText: "Computers" }).click();
-  await expect(page.locator(".settings-page-computers")).toContainText("This computer");
+  // The computers' health, connections and files stand on the Computers page.
+  await expect(page.locator(".settings-tab", { hasText: "Computers" })).toHaveCount(0);
+  await page.locator('.section-pill[data-section="computers"]').click();
+  await expect(page.locator(".section-computers")).toContainText("This computer");
 });
 
 test("composer matches the phone's bar", async ({ page }) => {

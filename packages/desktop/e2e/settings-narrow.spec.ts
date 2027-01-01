@@ -4,7 +4,7 @@ import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./he
 let h: Harness | undefined;
 let unlinkUi: () => void;
 
-const PAGES = ["Computers", "Approvals", "Keys", "Extensions", "Studio", "Appearance", "Notifications", "Diagnostics", "About"];
+const PAGES = ["Approvals", "Keys", "Extensions", "Studio", "Appearance", "Notifications", "Diagnostics", "About"];
 
 test.beforeAll(() => { unlinkUi = linkUi(); });
 test.afterAll(() => { unlinkUi(); });
@@ -53,6 +53,26 @@ for (const width of [360, 390, 420]) {
       });
       expect(report.scroll, `${name} document width`).toBeLessThanOrEqual(report.inner);
       expect(report.out, `${name} controls outside the viewport`).toEqual([]);
+    }
+  });
+}
+
+for (const width of [360, 420]) {
+  test(`the Computers page fits ${width}px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+    await page.locator('.section-pill[data-section="computers"]').click();
+    for (const name of ["This computer", "build-box"]) {
+      await page.locator(".cm-card", { hasText: name }).click();
+      await page.waitForTimeout(250);
+      const outside = await page.evaluate(() => {
+        const left = document.querySelector("#list")!.getBoundingClientRect().right;
+        return [...document.querySelectorAll(".section-computers :is(button, input, select, textarea, a[href])")].flatMap((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width && r.height && (r.left < left - 0.5 || r.right > innerWidth + 0.5) ? [`${e.tagName}.${e.className} ${Math.round(r.left)}..${Math.round(r.right)}`] : [];
+        });
+      });
+      expect(outside, name).toEqual([]);
     }
   });
 }

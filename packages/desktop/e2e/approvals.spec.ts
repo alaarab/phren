@@ -63,9 +63,15 @@ test("one computer's error does not hide the other's rules; Refresh reads again 
 test("is not read until the page is shown", async ({ page }) => {
   await start({ json: { rules: [] } });
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
-  await page.locator('.section-pill[data-section="settings"]').click();
-  await page.locator(".settings-tab", { hasText: "Computers" }).waitFor();
+  await page.locator('.section-pill[data-section="settings"]').waitFor();
+  await page.waitForTimeout(500);
   expect(reads()).toBe(0);
+  await page.locator('.section-pill[data-section="settings"]').click();
+  await expect.poll(reads).toBe(2);
+  // Another page of Settings and back: one more read of each computer.
+  await page.locator(".settings-tab", { hasText: "Appearance" }).click();
+  await page.locator(".settings-tab", { hasText: "Approvals" }).click();
+  await expect.poll(reads).toBe(4);
 });
 
 for (const width of [360, 420]) {
