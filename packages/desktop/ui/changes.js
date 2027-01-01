@@ -594,16 +594,21 @@ export function openChanges(el, ctx) {
 
   async function doPullRequest(draft, fields, repository) {
     if (state.busy || !repository) return;
-    state.busy = "pr";
+    const sheet = state.sheet;
+    state.busy = "pr"; if (sheet) sheet.error = "";
+    render();
+    // What was typed stays in the open form when nothing was opened.
+    const failed = (message) => { if (sheet && state.sheet === sheet) sheet.error = message; else state.notice = { title: `Could not open a ${terms().long}`, message }; };
     try {
-      const body = scopeBody({ draft: !!draft, ...fields, expectedRepository: repository });
+      const { head, ...typed } = fields;
+      const body = scopeBody({ draft: !!draft, ...typed, expectedRepository: repository, ...(head ? { expectedBranch: head } : {}) });
       const res = await hookPost(computer, "/v1/git/pr", body);
       const t = hostTerms(res && res.host);
-      if (res && res.ok && res.url) state.notice = { title: res.existing ? `This branch already has a ${t.long}` : `${capitalize(t.long)} opened`, message: res.url, url: res.url, site: t.name };
-      else state.notice = { title: `Could not open a ${t.long}`, message: res.message || res.output || `The ${t.long} was not created.` };
+      if (!res?.ok || !res.url) { failed(res?.message || res?.output || `The ${t.long} was not created.`); return; }
+      state.notice = { title: res.existing ? `This branch already has a ${t.long}` : `${capitalize(t.long)} opened`, message: res.existing && (typed.title || typed.body) ? `${res.url}\nIt was left as it is; what you typed was not used.` : res.url, url: res.url, site: t.name };
       state.sheet = null;
       await refresh();
-    } catch (e) { state.notice = { title: `Could not open a ${terms().long}`, message: e.message || String(e) }; }
+    } catch (e) { failed(e.message || String(e)); }
     finally { state.busy = null; render(); }
   }
 
@@ -1146,7 +1151,7 @@ export function openChanges(el, ctx) {
   }
 
   function openPrSheet(s) {
-    state.sheet = { title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
+    state.sheet = { title: "", body: "", repository: s.repository, base: s.defaultBranch || "", head: s.branch || "", error: "" };
     render();
   }
 
@@ -2017,17 +2022,21 @@ export function openChanges(el, ctx) {
     const card = div("chg-sheet-card");
     const t = terms();
     card.appendChild(div("chg-sheet-h", `Open a ${t.long}`));
-    for (const [label, key, multiline, hint] of [["Title", "title", false, "Derived from the commits"], ["Body", "body", true, "Derived from the commits"], ["Base", "base", false, "Default branch"]]) {
+    // An older Hook takes none of these, so it is not asked for them.
+    const typed = store.can(computer, "gitRequestFields") === true;
+    for (const [label, key, multiline, hint] of !typed ? [] : [["Title", "title", false, "Derived from the commits"], ["Body", "body", true, "Derived from the commits"], ["Base", "base", false, "Default branch"]]) {
       const field = sheetField(label, key, s[key], multiline, hint);
       // Kept in state: a read that was already running redraws the open form.
       field.children[1].addEventListener("input", (e) => { s[key] = e.target.value; });
       card.appendChild(field);
     }
-    card.appendChild(div("chg-log-meta", `The computer opens this on ${t.name}, titled from the commits.`));
+    card.appendChild(div("chg-log-meta", typed ? `Opens on ${t.name}. Without a title or body, the commits give them.` : `Opens on ${t.name}, with title and body from the commits, into the default branch.`));
     const actions = div("chg-sheet-actions");
     actions.appendChild(button("Cancel", "chg-btn stage", () => { state.sheet = null; render(); }));
     actions.appendChild(button("Open as draft", "chg-btn stage", () => submitPr(card, true)));
     actions.appendChild(button(state.busy === "pr" ? "Opening…" : `Open ${t.long}`, "chg-btn commit", () => submitPr(card, false)));
+    for (const b of actions.children) b.disabled = !!state.busy;
+    if (s.error) { const error = div("chg-error", s.error); error.setAttribute("role", "alert"); card.appendChild(error); }
     card.appendChild(actions);
     sheet.appendChild(card);
     return sheet;

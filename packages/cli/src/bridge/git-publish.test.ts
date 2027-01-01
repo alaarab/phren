@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkRollup, gitPulls, gitStatus, invalidatePulls } from "./git.js";
-import { gitCommit, gitPullRequest, gitPush, runCombined } from "./git-publish.js";
+import { gitCommit, gitPullRequest, gitPush, requestFields, runCombined } from "./git-publish.js";
 import { BridgeError } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -386,6 +386,12 @@ GIT_INDEX_FILE=.git/index git add ${file}
     expect(await gitPullRequest(root, true)).toMatchObject({ ok: true, url: "https://github.com/sam/phren/pull/51", branch: "feature/pr", draft: true,
       host: { kind: "github", name: "GitHub", source: "remote-override", terms: { short: "PR" } } });
     expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --draft");
+
+    await gitPullRequest(root, false, {}, requestFields({ title: " -x: typed ", body: "My words", base: "release/1" }));
+    expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --title=-x: typed --body=My words --base=release/1");
+    await rejects(gitPullRequest(root, false, {}, { base: "feature/pr" }), 400, /into itself/);
+    expect(requestFields({ title: " ", body: "", base: "" })).toEqual({});
+    for (const bad of [{ title: "two\nlines" }, { base: "--web" }, { base: "a b" }, { base: "a..b" }, { title: 4 }]) expect(() => requestFields(bad)).toThrow();
 
     await writeFile(path.join(stub, "create.out"), "a pull request for branch \"feature/pr\" into branch \"main\" already exists:\nhttps://github.com/sam/phren/pull/51\n");
     await writeFile(path.join(stub, "create.code"), "1");

@@ -4,9 +4,9 @@ import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { checkoutGitEnv, git, gitRoot, stagedFingerprint } from "./projects.js";
 import { countGit } from "./metrics.js";
-import { defaultBranch, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
+import { defaultBranch, gitPulls, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
-import { detectHost, providerFor, unknownHost, type MergeRequest } from "./git-hosts.js";
+import { detectHost, providerFor, unknownHost, type MergeRequest, type RequestFields } from "./git-hosts.js";
 import { writeHostToken } from "./git-host-auth.js";
 import { HostApiError, tokenDestination } from "./git-host-http.js";
 import { killProbeGroup, startProbe } from "./probe-processes.js";
@@ -202,13 +202,22 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
   return { ok: true, branch, remote, upstream: `${remote}/${destination}`, setUpstream: !tracked, output: run.output };
 }
 
+const blank = (value: string) => value.trim() || undefined;
+const RequestFieldsBody = z.object({
+  title: z.string().max(256).refine(value => !/[\r\n\0]/.test(value), "The title is one line.").transform(blank).optional(),
+  body: z.string().max(60_000).refine(value => !value.includes("\0"), "Invalid text.").transform(blank).optional(),
+  base: z.string().max(244).refine(value => !value.trim() || (!/[\s\x00-\x1f\x7f~^:?*[\\]|\.\.|@\{/.test(value.trim()) && !/^[-/]|[/.]$/.test(value.trim())), "That is not a branch name.").transform(blank).optional(),
+});
+/** The form's title, body and base; an empty one is taken from the commits or the host. */
+export const requestFields = (data: Json): RequestFields => RequestFieldsBody.parse({ title: data.title, body: data.body, base: data.base });
+
 /** Open a pull or merge request for the current branch on the remote's host
  * (git-hosts.ts). GitHub's: `gh pr create --fill`; a missing or signed-out
  * CLI is `{ ok: false, reason: "missing" | "auth" }`, the host's own refusal
  * `reason: "failed"` with its output, and a request that already exists for
  * the branch is success with `existing: true`. A stubbed host is
  * `reason: "unsupported"`, an unrecognised one `reason: "unknown-host"`. */
-export async function gitPullRequest(cwd: string, draft: unknown, expected: PublishExpectation = {}): Promise<Json> {
+export async function gitPullRequest(cwd: string, draft: unknown, expected: PublishExpectation = {}, fields: RequestFields = {}): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
   requireBranch(branch, expected);
@@ -217,10 +226,11 @@ export async function gitPullRequest(cwd: string, draft: unknown, expected: Publ
     const pushed = upstream ? (await git(root, "rev-parse", "--verify", "--quiet", upstream).catch(() => "")).trim() : "";
     if (pushed !== expected.head) throw new BridgeError(409, `${branch} on the remote is not the commit you looked at. Nothing was opened.`, { code: "git-head-changed" });
   }
+  if (fields.base === branch) throw new BridgeError(400, `${branch} cannot go into itself. Choose another base.`);
   const host = await detectHost(root, branch);
   const provider = providerFor(host);
   if (!provider) { const { reason, message } = unknownHost(host); return { ok: false, reason, message, host }; }
-  try { return { ...await provider.open(root, branch, draft === true, host), host }; }
+  try { return { ...await provider.open(root, branch, draft === true, host, fields), host }; }
   finally { invalidatePulls(root); }
 }
 
@@ -257,6 +267,14 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
     }
     if (automatic && !await automaticMergeAllowed(current)) {
       return { ok: false, reason: "not-allowed", message: "This project's release rights do not allow merging by itself.", host };
+    }
+    if (automatic) {
+      // The looks that led here may have come from the cache; the last one never does.
+      invalidatePulls(root);
+      const { current: pull } = await gitPulls(root) as { current?: Json | null };
+      const ready = pull?.number === request.number && pull.state === "OPEN" && pull.headSha === request.expectedHeadSha && pull.checks === "passing"
+        && pull.checksCurrent !== false && pull.draft !== true && ["CLEAN", "HAS_HOOKS"].includes(String(pull.mergeState));
+      if (!ready) return { ok: false, reason: "not-ready", message: "The request or its checks changed just before the merge. Nothing was merged.", host };
     }
     merge.repository = current;
   }

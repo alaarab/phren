@@ -2483,7 +2483,7 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 | --- | --- | --- |
 | `POST /v1/git/commit` | `message` (required, at most 20,000 characters) | `{ok, sha, short, subject, branch, output?}`. Commits the index only; 409 when nothing is staged. Hooks always run (never `--no-verify`), and a hook's refusal is `{ok: false, output}`. |
 | `POST /v1/git/push` | `confirmDefault?: true`, `expectedBranch?`, `expectedHead?` | `{ok, branch, remote, upstream, setUpstream, output}`. Pushes the current branch to its upstream, or to `origin` with the upstream set. Never forced. The default branch (the remote's `HEAD`, else `main`/`master`) is 409 without `confirmDefault`; a detached HEAD or missing remote is 409. With `expectedBranch` or `expectedHead` (capability `gitPinnedPublish`), another branch or commit there now is 409 `git-branch-changed` or `git-head-changed`, and exactly that commit is pushed. `POST /v1/git/pr` takes both too; there `expectedHead` is compared with the pushed branch. |
-| `POST /v1/git/pr` | `draft?: true` | `{ok, url, branch, number?, draft?, existing?}` on the remote's host (see Git hosts): `gh pr create --fill` on GitHub; on GitLab and gitboy a title and body from the commits as `--fill` does. `{ok: false, reason: "missing" \| "auth", message}` when gh is missing or a host isn't signed in; `reason: "failed"` with the host's `output` or `message` otherwise. |
+| `POST /v1/git/pr` | `draft?: true`, `title?` (one line, 256), `body?` (60,000), `base?` | `{ok, url, branch, number?, draft?, existing?}` on the remote's host (see Git hosts): `gh pr create --fill` on GitHub; on GitLab and gitboy a title and body from the commits as `--fill` does. A `title`, `body` or `base` that is given wins (capability `gitRequestFields`); an empty one counts as not given, and a request that already exists is left as it is. `{ok: false, reason: "missing" \| "auth", message}` when gh is missing or a host isn't signed in; `reason: "failed"` with the host's `output` or `message` otherwise. |
 
 ### Commit detail, branches and sync
 
@@ -2542,7 +2542,9 @@ rights say in writing (`actions.merge`, else the entry's `default`) that this re
 may be merged without a click. The repository is matched by the remote of the project's
 own folder, never by a folder name; silence, two projects that disagree, or anything that
 cannot be read is `false`. `POST /v1/git/pr/merge` with `automatic: true` asks the same
-again at that moment and answers `reason: "not-allowed"`. `readAt` is when the host was
+again at that moment and answers `reason: "not-allowed"`. It also reads the
+host once more, past the cache, and answers `reason: "not-ready"` when the head, the
+checks or the merge state are no longer what an automatic merge needs. `readAt` is when the host was
 really read, since an answer can come from the cache. On GitLab, `current.checksCurrent:
 false` means the pipeline shown is not the head commit's.
 

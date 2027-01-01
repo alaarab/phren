@@ -238,7 +238,7 @@ export const gitboy: GitHostProvider = {
     } catch (error) { return failed(error, ctx.domain); }
   },
 
-  async open(root, branch, draft, host) {
+  async open(root, branch, draft, host, fields = {}) {
     const ctx = await context(root, host);
     if (!("api" in ctx)) return { ok: false, reason: ctx.reason, message: ctx.message };
     try {
@@ -246,8 +246,9 @@ export const gitboy: GitHostProvider = {
       const existing = rows(open).find(pull => pull.head_branch === branch);
       if (existing) return { ok: true, url: pullUrl(ctx, existing), number: existing.index as number, branch, existing: true };
       const { json: repo } = await call<Json>(ctx, "");
-      const target = String(obj(repo).default_branch ?? "main");
-      const fill = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch);
+      const main = String(obj(repo).default_branch ?? "main"), target = fields.base || main;
+      const commits = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch, `${host.remote ?? "origin"}/${main}`);
+      const fill = { title: fields.title || commits.title, body: fields.body || commits.body };
       // A gitboy with draft pull requests sends `draft` on every one; an older
       // one has none, and the title says it, as GitLab's convention does.
       const native = draft && await hasDraftState(ctx, open);

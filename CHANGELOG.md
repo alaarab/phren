@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** `/v1/store/directory` names each store's remote on any Git host, `/v1/projects/repos` says which project a checkout belongs to and whether it is a worktree, and project memory can be read from a chosen store (`?store=<id>`) when two stores have a project of the same name.
 - **Hook:** `/v1/workspaces/close` can be asked to end a plain shell only (`shell: "idle"` or `"any"`). It refuses a pane that runs an agent, and with `idle` a shell that runs a command. The capability is `shellClose`.
 - **Hook:** the Git status counts a branch's lines against its base. Push and open request can name the branch and commit a client looked at, and refuse when another is there now. An automatic merge needs a written yes in the release rights of the project with this remote.
+- **Hook:** opening a request takes a title, a body and a base branch on GitHub, GitLab and gitboy (capability `gitRequestFields`).
 
 ### Fixed
 

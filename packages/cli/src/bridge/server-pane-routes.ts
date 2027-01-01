@@ -16,7 +16,7 @@ import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
 import { previewWorktreeRemoval, removeWorktree, type WorktreeRemovalLiveSession } from "./git-worktree-remove.js";
-import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation } from "./git-publish.js";
+import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation, requestFields } from "./git-publish.js";
 import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { gitApply, gitFile, sessionChanges } from "./git-review.js";
@@ -1090,7 +1090,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths, data.fingerprints);
     else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message, data.indexTree);
     else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview, publishExpectation(data));
-    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data));
+    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data), requestFields(data));
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);

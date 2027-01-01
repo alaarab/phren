@@ -47,6 +47,9 @@ export interface RequestList { available: boolean; reason?: string; message?: st
   /** The hosted repository the requests were listed from, when the host's tool chose it (see `repository`). */
   repository?: string }
 
+/** What a person typed for a new request. */
+export interface RequestFields { title?: string; body?: string; base?: string }
+
 export interface GitHostProvider {
   readonly kind: HostKind;
   readonly name: string;
@@ -55,7 +58,8 @@ export interface GitHostProvider {
   /** Open requests and the checked-out branch's own (any state) with its checks. */
   list(root: string, branch: string, host: GitHost): Promise<RequestList>;
   /** Open a request from `branch` into the default branch, titled from its commits. */
-  open(root: string, branch: string, draft: boolean, host: GitHost): Promise<Json>;
+  /** Title, body and base come from `fields` where given, else from the commits and the host's default branch. */
+  open(root: string, branch: string, draft: boolean, host: GitHost, fields?: RequestFields): Promise<Json>;
   /** Merge request `number`, only while its head is still `expectedHeadSha`
    * when one is given. The host's own refusal (checks, approvals, conflicts)
    * comes back as `{ ok: false, reason: "blocked", message }`. */
@@ -243,7 +247,7 @@ const github: GitHostProvider = {
     }
   },
 
-  async open(root, branch, draft, host) {
+  async open(root, branch, draft, host, fields = {}) {
     const env = ghEnv(host);
     const run = (args: string[], timeout: number) => runCombined("gh", args, root, timeout, env);
     const version = await run(["--version"], 10_000);
@@ -254,7 +258,9 @@ const github: GitHostProvider = {
     if (auth.code !== 0) {
       return { ok: false, reason: "auth", message: "The GitHub CLI is not signed in on this computer. Run gh auth login there.", output: auth.output };
     }
-    const result = await run(["pr", "create", "--fill", "--head", branch, ...(draft ? ["--draft"] : [])], 60_000);
+    const result = await run(["pr", "create", "--fill", "--head", branch, ...(draft ? ["--draft"] : []),
+      // Typed values win over --fill. One argument each, so a leading dash stays text.
+      ...(fields.title ? [`--title=${fields.title}`] : []), ...(fields.body ? [`--body=${fields.body}`] : []), ...(fields.base ? [`--base=${fields.base}`] : [])], 60_000);
     const url = PULL_URL.exec(result.output)?.[0];
     if (result.code === 0 && url) return { ok: true, url, branch, draft };
     if (url && /already exists/i.test(result.output)) return { ok: true, url, branch, existing: true };

@@ -156,8 +156,10 @@ function failed(error: unknown, domain: string): RequestList {
 
 /** gh's --fill: one commit gives the title and body; several give a title from
  * the branch and a body listing them. */
-export async function fillFromCommits(root: string, baseRef: string, branch: string): Promise<{ title: string; body: string }> {
-  const raw = await git(root, "log", "--reverse", "--format=%s%x1f%b%x1e", `${baseRef}..${branch}`).catch(() => "");
+export async function fillFromCommits(root: string, baseRef: string, branch: string, fallbackRef?: string): Promise<{ title: string; body: string }> {
+  // A base typed in the form may not be fetched here; the default branch then tells which commits are new.
+  const read = (ref: string) => git(root, "log", "--reverse", "--format=%s%x1f%b%x1e", `${ref}..${branch}`);
+  const raw = await read(baseRef).catch(() => fallbackRef ? read(fallbackRef) : "").catch(() => "");
   const commits = raw.split("\x1e").map(entry => entry.trim()).filter(Boolean).map(entry => { const [subject, body = ""] = entry.split("\x1f"); return { subject: subject.trim(), body: body.trim() }; });
   if (commits.length === 1) return { title: commits[0].subject, body: commits[0].body };
   const words = branch.replace(/^[^/]+\//, "").replace(/[-_]+/g, " ").trim();
@@ -183,7 +185,7 @@ export const gitlab: GitHostProvider = {
     } catch (error) { return failed(error, ctx.domain); }
   },
 
-  async open(root, branch, draft, host) {
+  async open(root, branch, draft, host, fields = {}) {
     const ctx = await context(root, host);
     if (!("base" in ctx)) return { ok: false, reason: ctx.reason, message: ctx.message };
     try {
@@ -192,8 +194,9 @@ export const gitlab: GitHostProvider = {
         throw error;
       });
       const { json: project } = await call<Json>(ctx, "");
-      const target = String(obj(project).default_branch ?? "main");
-      const fill = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch);
+      const main = String(obj(project).default_branch ?? "main"), target = fields.base || main;
+      const commits = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch, `${host.remote ?? "origin"}/${main}`);
+      const fill = { title: fields.title || commits.title, body: fields.body || commits.body };
       const title = draft && !/^draft:/i.test(fill.title) ? `Draft: ${fill.title}` : fill.title;
       try {
         const { json } = await call<Json>(ctx, "/merge_requests", { method: "POST", body: { source_branch: branch, target_branch: target, title, description: fill.body, remove_source_branch: true } });
