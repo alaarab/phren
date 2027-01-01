@@ -174,12 +174,21 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
       throw error;
     }
   };
+  const deadline = began + (options.timeoutMs ?? Infinity);
+  const remaining = () => {
+    const left = deadline - now();
+    if (left <= 0) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said || "the queue is busy"}`);
+    return left;
+  };
+  let queued = false;
   let said = "", busySaid = false, longSaid = false, busySince: number | undefined;
   try {
     for (;;) {
+      if (queued) remaining();
       const pressure = await options.pressure().catch(() => undefined);
       Object.assign(options, options.limits?.());
       const attempt = (): Decision => {
+        if (queued) remaining();
         // Other waiters read this ticket's limit to decide whether they may pass it.
         if (ticket.slots !== options.slots) { ticket.slots = options.slots; if (!options.redeem) write(); }
         const tickets = readTickets(dir);
@@ -241,8 +250,8 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
         }
         if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       }
-      if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said || "the queue is busy"}`);
-      await sleep(options.pollMs ?? 5_000);
+      queued = true;
+      await sleep(Math.min(options.pollMs ?? 5_000, remaining()));
     }
   } catch (error) { release(); throw error; }
 }

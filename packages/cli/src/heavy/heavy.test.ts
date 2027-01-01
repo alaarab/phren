@@ -141,6 +141,16 @@ describe("heavy-job slots", () => {
     first.release();
   });
 
+  it("does not take a slot freed after the queue deadline", async () => {
+    const { take } = pool();
+    const first = await take("first");
+    let clock = Date.now();
+    const sleep = vi.fn(async () => { clock += 2_000; first.release(); });
+    await expect(take("late", { timeoutMs: 600, pollMs: 5_000, now: () => clock, sleep })).rejects.toBeInstanceOf(QueueTimeout);
+    expect(sleep).toHaveBeenCalledWith(600);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+    (await take("probe", { timeoutMs: 0 })).release();
+  });
   it("gives up after the timeout and leaves no ticket behind", async () => {
     const { take } = pool();
     const held = await take("first");
