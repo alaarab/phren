@@ -59,6 +59,18 @@ describe.skipIf(process.platform === "win32")("phren unpair", () => {
     expect(left).toContain("phren-computer:mini");
   });
 
+  it("ends what was said about a phone with it, and keeps what was said about the others", async () => {
+    const raw = (key: string) => Buffer.from(key.split(" ")[1], "base64").subarray(19).toString("base64"), list = path.join(directory, "phone-keys.json");
+    vi.stubEnv("PHREN_BRIDGE_HOME", directory);
+    await writeFile(list, JSON.stringify({ v: 1, keys: [raw(KEY_A)], refused: [raw(KEY_B)] }), { mode: 0o600 });
+    const quiet = { sshDirectory: directory, endConnections: async () => 0, forgetPush: async () => 0 };
+    expect(await runUnpair(["1"], quiet)).toBe(0);
+    expect(JSON.parse(await readFile(list, "utf8"))).toEqual({ v: 1, keys: [], refused: [raw(KEY_B)] });
+    expect(await runUnpair(["--all"], quiet)).toBe(0);
+    expect(JSON.parse(await readFile(list, "utf8"))).toEqual({ v: 1, keys: [], refused: [] });
+    vi.unstubAllEnvs();
+  });
+
   it("changes nothing and ends nothing when no phone matches", async () => {
     const never = async () => { throw new Error("must not end connections"); };
     expect(await runUnpair(["7"], { sshDirectory: directory, endConnections: never })).toBe(1);

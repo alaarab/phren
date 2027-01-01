@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { hookRequest } from "./client.js";
 import { removeAuthorizedKeys } from "./computers.js";
 import { forcedCommand } from "./install.js";
+import { phoneKeyLines, PhoneKeys } from "./phone-keys.js";
 import { bridgeRoot } from "./protocol.js";
 
 const exec = promisify(execFile);
@@ -146,6 +147,7 @@ export async function runUnpair(args: string[], options: { sshDirectory?: string
   const lines = new Set(chosen.map(key => key.line));
   const removed = await removeAuthorizedKeys(line => lines.has(line), sshDirectory);
   if (!removed) { console.error("The key was already gone. Run phren unpair to list what is paired now."); return 1; }
+  await new PhoneKeys().forget(phoneKeyLines([...lines].join("\n")).map(key => key.raw)).catch(error => console.error(`Could not update the list of phones that say yes for you (${(error as Error).message}).`));
   console.log(`Removed ${removed === 1 ? `the ${deviceName(chosen[0])} key ${chosen[0].fingerprint}` : `${removed} phone keys`}. It can no longer sign in.`);
   try {
     const ended = await (options.endConnections ?? endGatewayConnections)();
