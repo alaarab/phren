@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 // @ts-expect-error plain browser module
-import { dispatches, repositories, schedules } from "../ui/shell/resources.js";
+import { dispatches, repositories, resource, schedules } from "../ui/shell/resources.js";
 
 it("shares pending and warm reads across six computers and keeps the last answer on failure", async () => {
   const replies = new Map<string, (response: Response) => void>();
@@ -31,4 +31,22 @@ it("shares pending and warm reads across six computers and keeps the last answer
     vi.unstubAllGlobals();
     for (const cache of [dispatches, schedules, repositories]) cache.clear();
   }
+});
+
+it("a refresh never settles for a background read that began before it", async () => {
+  const answers: Array<(value: string) => void> = [];
+  const load = vi.fn(() => new Promise<string>((resolve) => answers.push(resolve)));
+  const shared = resource(load);
+  const poll = shared.read("a");
+  const refresh = shared.read("a", { force: true });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(shared.read("a", { force: true })).toBe(refresh);
+  expect(shared.read("a")).toBe(refresh);
+  answers[1]!("new");
+  expect(await refresh).toBe("new");
+  answers[0]!("old");
+  expect(await poll).toBe("old");
+  expect(shared.peek("a")).toBe("new");
+  expect(await shared.read("a")).toBe("new");
+  expect(load).toHaveBeenCalledTimes(2);
 });

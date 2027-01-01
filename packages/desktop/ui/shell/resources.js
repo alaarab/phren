@@ -5,11 +5,14 @@ import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
 export function resource(fetchValue, freshMs = 10_000) {
   const entries = new Map();
   function read(computer, { force = false, now = Date.now, load = fetchValue } = {}) {
-    const entry = entries.get(computer) ?? {};
-    if (entry.pending) return entry.pending;
+    let entry = entries.get(computer) ?? {};
+    // A refresh asks anew: a slow background request may carry an answer older than the click.
+    if (entry.pending && (!force || entry.forced)) return entry.pending;
+    if (entry.pending) entry = { value: entry.value, at: entry.at };
     const age = now() - entry.at;
     if (!force && age >= 0 && age < freshMs) return Promise.resolve(entry.value);
     entries.set(computer, entry);
+    entry.forced = force;
     entry.pending = load(computer).then((value) => {
       Object.assign(entry, { value, at: now(), error: null });
       return value;
