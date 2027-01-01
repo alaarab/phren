@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { prepareCommand } from "../process-launch.js";
 import { atomicWriteText } from "../phren-paths.js";
-import { livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
+import { livenessGone, livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
 import { codex } from "./adapters/codex.js";
 import { opencode } from "./adapters/opencode.js";
 import { claude } from "./adapters/claude.js";
@@ -27,6 +27,26 @@ export function readJob(store: string, id: string): FanoutManifest {
 export function listJobs(store: string): FanoutManifest[] {
   if (!fs.existsSync(jobsRoot(store))) return [];
   return fs.readdirSync(jobsRoot(store)).flatMap(id => { try { return [readJob(store, id)]; } catch { return []; } });
+}
+/** Called under the launch lock. Only this computer's matching round can be retired. */
+export async function runningJobs(store: string, env: NodeJS.ProcessEnv = process.env) {
+  const running: FanoutManifest[] = [];
+  for (const job of listJobs(store)) {
+    const directory = path.join(jobsRoot(store), job.id), exit = path.join(directory, "exit.txt");
+    if (fs.existsSync(exit)) continue;
+    if (job.status === "running" && await livenessGone(directory, job, env)) {
+      const fresh = readJob(store, job.id);
+      if (fs.existsSync(exit)) continue;
+      if (fresh.startedAt === job.startedAt && fresh.status === "running") {
+        const now = new Date().toISOString();
+        writeManifest(directory, { ...fresh, status: "failed", exitCode: 1, finishedAt: now, updatedAt: now });
+        atomicWriteText(exit, "1\n", { mode: 0o600 });
+        continue;
+      }
+    }
+    running.push(job);
+  }
+  return running;
 }
 export function swiftBuildCount(): number {
   if (process.platform === "win32") return 0;

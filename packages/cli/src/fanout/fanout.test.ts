@@ -7,7 +7,7 @@ import { fanoutChildren } from "../bridge/fanouts.js";
 import { makeTempDir } from "../test-helpers.js";
 import { defaultPolicy, pick } from "./picker.js";
 import { parseProviderErrors } from "./usage.js";
-import { adapters, createJob, launch, readJob } from "./launcher.js";
+import { adapters, createJob, launch, readJob, runningJobs } from "./launcher.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 const now = Date.parse("2026-09-21T12:00:00Z");
 const base = { policy: defaultPolicy, tier: "narrow" as const, usage: [], errors: [], running: [], swiftBuilds: 0, needsSwift: false, now };
@@ -80,10 +80,15 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
     wrapper.kill("SIGKILL");
     await closed;
     expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "running" }]);
+    const choose = async () => pick({ ...base, policy: { ...defaultPolicy, computerCap: 1 }, running: await runningJobs(env.PHREN_PATH, env) });
+    await expect(choose()).rejects.toThrow("Computer concurrency cap");
     process.kill(-pid, "SIGKILL");
     await vi.waitFor(async () => {
       expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "gone" }]);
     });
+    await expect(choose()).resolves.toMatchObject({ provider: "opencode" });
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
   } finally {
     await cleanup();
   }

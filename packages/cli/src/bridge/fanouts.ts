@@ -273,7 +273,7 @@ export async function localLiveness(jobRoot: string, manifest: FanoutManifest, e
   return sidecar;
 }
 
-async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
+export async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
   const sidecar = await localLiveness(jobRoot, manifest, env);
   if (!sidecar || !(await processGone(sidecar.wrapperPid, sidecar.wrapperStart))) return false;
   if (!(await processGone(sidecar.childPid, sidecar.childStart))) return false;
