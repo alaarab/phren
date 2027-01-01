@@ -83,6 +83,33 @@ it("keeps the index queue's newer vector when startup finishes last", async () =
   }
 });
 
+it("skips a later document refreshed while startup embeds the first", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { EmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  makeProject(root, "alpha", { "reference/a.md": "Deploy", "reference/b.md": "Billing" });
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    const cache = new EmbeddingCache(root);
+    const rows = queryRows(db, "SELECT path, content FROM docs", [])!;
+    expect(rows).toHaveLength(2);
+    const second = String(rows[1][0]);
+    const embedText = vi.fn(async () => {
+      if (embedText.mock.calls.length === 1) cache.set(second, "fixture", [0, 1], "Accounting");
+      return [1, 0];
+    });
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", embedText, sleep: async () => {},
+    });
+    expect(cache.get(second, "fixture", "Accounting")).toEqual([0, 1]);
+    expect(embedText).toHaveBeenCalledOnce();
+  } finally {
+    db.close();
+  }
+});
+
 it("drops stale embeddings from memory and disk when startup cannot refresh them", async () => {
   const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
   const { EmbeddingCache } = await import("./shared/embedding-cache.js");

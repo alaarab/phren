@@ -78,7 +78,8 @@ export function register(server: McpServer, ctx: McpContext): void {
           const entries: string[] = [];
           for (const line of fs.readFileSync(source, "utf8").split("\n")) {
             if (!line.startsWith("- ")) continue;
-            const attributed = /<!--\s*source:.*?-->/.test(line) ? line.trimEnd() : `${line.trimEnd()} ${attribution}`;
+            const entry = line.slice(2).trim();
+            const attributed = /<!--\s*source:.*?-->/.test(entry) ? `- ${entry}` : `- ${entry} ${attribution}`;
             const id = parseFindingId(line);
             if (seen.has(id ?? attributed)) continue;
             if (id) seen.add(id);
@@ -162,17 +163,7 @@ export function register(server: McpServer, ctx: McpContext): void {
           });
         }
 
-        const store = fs.realpathSync(phrenPath);
-        const parent = path.dirname(store);
-        const stage = (dir: string) => fs.mkdtempSync(path.join(dir, `.phren-import-${projectName}-`));
-        // Prefer private recovery outside the store when atomic renames are possible.
-        let stagingRoot: string;
-        try {
-          stagingRoot = stage(fs.statSync(parent).dev === fs.statSync(store).dev ? parent : store);
-        } catch (error) {
-          if (!["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-          stagingRoot = stage(store);
-        }
+        const stagingRoot = fs.mkdtempSync(path.join(phrenPath, `.phren-import-${projectName}-`));
         const stagedProjectDir = path.join(stagingRoot, projectName);
         const backupDir = path.join(stagingRoot, "previous");
         const replaced = new Map<string, boolean>();

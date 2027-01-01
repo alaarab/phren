@@ -56,7 +56,7 @@ describe("mcp-data: export/import round-trip", () => {
     tmp.cleanup();
   });
 
-  it.each(["read-only", "another device"])("stages inside the store when its parent is %s", async reason => {
+  it.each(["read-only", "another device", "writable with the same device number"])("stages inside the store when its parent is %s", async reason => {
     const store = path.join(tmp.path, "store");
     fs.mkdirSync(store);
     register(server as any, makeCtx(store));
@@ -102,7 +102,7 @@ describe("mcp-data: export/import round-trip", () => {
     expect(fs.existsSync(path.join(store, "sample", "summary.md"))).toBe(false);
     expect(result.error).toMatch(/incomplete rollback/i);
     const recovery = /Recovery files retained in (.+)\.$/.exec(result.error)![1];
-    expect(path.dirname(recovery)).toBe(fs.realpathSync(tmp.path));
+    expect(path.dirname(recovery)).toBe(fs.realpathSync(store));
     if (overwrite) {
       const backup = path.join(recovery, "previous", "FINDINGS.md");
       expect(fs.readFileSync(backup, "utf8")).toBe("previous");
@@ -112,7 +112,11 @@ describe("mcp-data: export/import round-trip", () => {
     }
   });
 
-  it.each([false, true])("round-trips team entries once (materialized=%s)", async materialized => {
+  it.each([
+    [false, "- Keep old backups"],
+    [true, "- Keep old backups"],
+    [true, "-  Keep old backups"],
+  ] as const)("round-trips team entries once (materialized=%s, bullet=%j)", async (materialized, bullet) => {
     const team = path.join(tmp.path, "team-store");
     writeFile(path.join(tmp.path, "stores.yaml"), JSON.stringify({ version: 1, stores: [
       { id: "aaaaaaaa", name: "personal", path: tmp.path, role: "primary", sync: "managed-git" },
@@ -122,7 +126,7 @@ describe("mcp-data: export/import round-trip", () => {
     if (!entry.ok) throw new Error(entry.error);
     const raw = fs.readFileSync(path.join(team, "demo", "journal", entry.data), "utf8");
     const stableId = raw.match(/fid:([a-f0-9]+)/)![1];
-    fs.appendFileSync(path.join(team, "demo", "journal", entry.data), "- Keep old backups\n");
+    fs.appendFileSync(path.join(team, "demo", "journal", entry.data), `${bullet}\n`);
     writeFile(path.join(team, "demo", "journal", entry.data.replace("-tester.md", "-zoe.md")), "- Keep old backups\n");
     if (materialized) expect(materializeTeamFindings(team, "demo").ok).toBe(true);
     register(server as any, makeCtx(tmp.path));

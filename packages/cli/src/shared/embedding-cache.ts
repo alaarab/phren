@@ -110,6 +110,11 @@ export class EmbeddingCache {
     return this.source;
   }
 
+  getDigest(docPath: string, model: string): string | undefined {
+    const entry = this.cache.get(docPath);
+    return entry?.model === model ? entry.digest : undefined;
+  }
+
   get(docPath: string, model: string, content?: string): number[] | null {
     const entry = this.cache.get(docPath);
     if (!entry || entry.model !== model) return null;
