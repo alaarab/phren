@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.20] - 2027-01-01
+
+### Fixed
+
+- **Hook:** Ask glab only about hosts it is signed in to.
+- **Hook:** Use an Enterprise key only for its own host.
+
+## [0.4.19] - 2027-01-01
+
 ### Added
 
 - The Hook accepts a store ID for launches and folder lookup. Projects with the same name use their own checkout and memory while session logs and approvals stay in the main store.
@@ -21,6 +30,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Cancelling a message that waits for the end of the turn answers with the state it had (`from`), so an app does not send again what may already have been typed.
 - **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.
 - **Windows:** `phren heavy` recognises the process that holds a slot even when Windows is slow to answer the first time.
+- **Hook:** Codex is no longer started a second time while its first start is still under way.
+- **Hook:** discarding, committing and pushing act on what was reviewed. They stop when a file, the staged changes or the branch's commit changed since. Unstaging a renamed file unstages both of its names.
+- **Hook:** sending a message again after a lost answer compares its exact text and leaves it out when it has already arrived.
+- A worker job ends when its own program ends, even if something it started keeps the output open. Its slot stays taken while work runs, is freed afterwards, and survives a restart or a reused process number.
+- A worker's reply is matched to the turn it belongs to, and waiting for a worker always has a limit.
+- An interrupted import, topic split or summary no longer leaves half of its changes or overwrites edits made meanwhile. Project backups include the team journal.
+- Installing and updating keep your computer's name, profile, services and links. An update that was interrupted brings the previous Hook back, and uninstalling works without a service manager.
+- `phren doctor` names launchers that Phren does not manage.
+- **Phren Code:** resuming stays in the current project or folder, long answers arrive whole, a subagent that did not finish says so, and no model is asked once the budget is used up. Cancelling on Windows ends everything the command started.
+- **Code index:** `@phren/code` 0.2.16 keeps accented file names, shows the newest change of each file after a commit, and stays within its time limit in large repositories.
 
 ## [0.4.18] - 2026-12-31
 

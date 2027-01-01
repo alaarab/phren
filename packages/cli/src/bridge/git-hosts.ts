@@ -196,9 +196,12 @@ export function checkRuns(items: unknown): Json[] {
 }
 
 /** gh never prompts, never nags about updates, and talks to the remote's own
- * domain (a GitHub Enterprise server as much as the public one). */
+ * domain (a GitHub Enterprise server as much as the public one). An Enterprise
+ * key in the environment belongs to the server GH_HOST names there. */
 export function ghEnv(host: Pick<GitHost, "domain">): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", ...(host.domain ? { GH_HOST: host.domain } : {}) };
+  const own = !!host.domain && process.env.GH_HOST?.trim().toLowerCase() === host.domain;
+  const env = own ? process.env : Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GH|GITHUB)_ENTERPRISE_TOKEN$/i.test(name)));
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", ...(host.domain ? { GH_HOST: host.domain } : {}) };
 }
 
 const PULL_URL = /https:\/\/[^\s"'<>]+\/pull\/\d+/;

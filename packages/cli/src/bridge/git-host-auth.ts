@@ -3,6 +3,7 @@ import { homeDir } from "../home-paths.js";
 import type { GitHost } from "./git-hosts.js";
 import { invalidatePullsForDomain } from "./git.js";
 import { mkdir, readFile, stat } from "node:fs/promises";
+import { load } from "js-yaml";
 import path from "node:path";
 import { execProbe as exec } from "./probe-processes.js";
 import { atomic, bridgeRoot } from "./protocol.js";
@@ -86,11 +87,33 @@ function fromEnv(kind: TokenHostKind, domain: string, env: NodeJS.ProcessEnv): s
   return named && named === domain ? clean(env.GITBOY_TOKEN) : undefined;
 }
 
-/** glab's stored token for a domain, when glab is installed and signed in. */
+/** Where glab keeps its config: GLAB_CONFIG_DIR alone when set, else its old folder, the system's config folder, and the one for all users. */
+function glabConfigFiles(): string[] {
+  const { GLAB_CONFIG_DIR, XDG_CONFIG_HOME, XDG_CONFIG_DIRS, LOCALAPPDATA } = process.env, home = homeDir();
+  if (GLAB_CONFIG_DIR) return [path.join(GLAB_CONFIG_DIR, "config.yml")];
+  return [path.join(home, ".config"), XDG_CONFIG_HOME, process.platform === "darwin" ? path.join(home, "Library", "Application Support") : undefined,
+    process.platform === "win32" ? LOCALAPPDATA : undefined, ...(XDG_CONFIG_DIRS || "/etc/xdg").split(path.delimiter)]
+    .flatMap(dir => dir ? [path.join(dir, "glab-cli", "config.yml")] : []);
+}
+
+/** Whether glab's own config names this host. */
+async function glabKnows(domain: string): Promise<boolean> {
+  for (const file of glabConfigFiles()) {
+    try {
+      const { hosts } = (load(await readFile(file, "utf8")) ?? {}) as { hosts?: unknown };
+      if (hosts && typeof hosts === "object" && Object.keys(hosts).some(host => normalDomain(host) === domain)) return true;
+    } catch { /* missing or unreadable: glab has no sign-in there */ }
+  }
+  return false;
+}
+
+/** glab's stored token for a domain, when glab is installed and signed in to it.
+ * What the environment holds is `fromEnv`'s to read. */
 async function fromCli(kind: TokenHostKind, domain: string): Promise<string | undefined> {
-  if (kind !== "gitlab") return undefined;
+  if (kind !== "gitlab" || !await glabKnows(domain)) return undefined;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/TOKEN|^GLAB_ENABLE_CI_AUTOLOGIN$/i.test(name)));
   try {
-    const { stdout } = await exec("glab", ["config", "get", "token", "--host", domain], { timeout: 5_000, env: { ...process.env, NO_COLOR: "1", GLAB_NO_PROMPT: "1" } });
+    const { stdout } = await exec("glab", ["config", "get", "token", "--host", domain], { timeout: 5_000, env: { ...env, NO_COLOR: "1", GLAB_NO_PROMPT: "1" } });
     return clean(stdout);
   } catch { return undefined; }
 }
