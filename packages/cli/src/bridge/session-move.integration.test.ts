@@ -10,7 +10,7 @@ import path from "node:path";
 import { paneIdentity, snapshot } from "./herdr.js";
 import { objects, type Json } from "./protocol.js";
 import { launchSession } from "./server-launch.js";
-import { claudeHome } from "./claude-accounts.js";
+import { claudeHome, forgetClaudeHomes } from "./claude-accounts.js";
 import { copyClaudeConversation, readMove, SessionMover } from "./session-move.js";
 import { resetTmuxBinary, tmuxBinary, tmuxTerminal } from "./terminal-tmux.js";
 import { privateTmuxServer, testSocketName } from "./tmux-test-server.js";
@@ -27,11 +27,13 @@ const NEXT = "00000004-2222-4222-8222-222222222222";
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms = 15_000): Promise<T> {
   const deadline = Date.now() + ms;
-  for (;;) {
+  for (let attempt = 0; attempt <= Math.ceil(ms / 100); attempt++) {
     const value = await read();
-    if (done(value) || Date.now() > deadline) return value;
+    if (done(value)) return value;
+    if (Date.now() >= deadline) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  throw new Error(`Timed out after ${ms} ms waiting for ${done}`);
 }
 
 describe.skipIf(!binary || process.platform === "win32")("moving a session on a real tmux", () => {
@@ -75,9 +77,10 @@ describe.skipIf(!binary || process.platform === "win32")("moving a session on a 
       + `  const m = /=== PHREN HANDOFF (\\w+) BEGIN ===/.exec(line);\n  if (!m) return;\n`
       + `  const row = (type, text) => JSON.stringify({ type, message: { role: type, content: type === "user" ? text : [{ type: "text", text }] } }) + "\\n";\n`
       + `  fs.appendFileSync(${JSON.stringify(transcript)}, row("user", line) + row("assistant", "=== PHREN HANDOFF " + m[1] + " BEGIN ===\\n## Goal\\nFix the parser.\\n=== PHREN HANDOFF " + m[1] + " END ==="));\n});\n`);
-    // Stand-in Codex: records the arguments it started with.
+    // Record the arguments before drawing the composer and footer. With no
+    // lifecycle hooks, these are the readiness signal the tmux provider reads.
     await writeFile(path.join(folder, "codex"), `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(path.join(folder, "codex-args.json"))}, JSON.stringify(process.argv.slice(2)));\n`
-      + `process.stdout.write("fake codex ready\\n");\nrequire("node:readline").createInterface({ input: process.stdin }).on("line", () => {});\n`);
+      + `process.stdout.write("› Ask a question\\n  ? for shortcuts\\n");\nrequire("node:readline").createInterface({ input: process.stdin }).on("line", () => {});\n`);
     await chmod(path.join(folder, "claude"), 0o755);
     await chmod(path.join(folder, "codex"), 0o755);
     process.env.SHELL = "/bin/sh";
@@ -125,7 +128,9 @@ describe.skipIf(!binary || process.platform === "win32")("moving a session on a 
       expect(record.handedOffTo).toEqual({ target: record.target });
       expect(record.handedOffFrom?.target).toEqual({ ...place, source: "claude", session: SESSION });
     }
-    const pane = objects((await snapshot(server)).panes).find(row => row.pane_id === place.pane) as Json;
+    const panes = objects((await snapshot(server)).panes);
+    expect(panes.find(row => row.pane_id === record.target?.pane)).toMatchObject({ agent: "codex", agent_status: "idle" });
+    const pane = panes.find(row => row.pane_id === place.pane) as Json;
     expect(pane.agent).toBe(mode === "replace" ? "codex" : "claude");
     const handoff = await readFile(record.handoff!.path, "utf8");
     expect(handoff).toContain("## Goal\nFix the parser.");
@@ -146,6 +151,7 @@ describe.skipIf(!binary || process.platform === "win32")("moving a session on a 
     await writeFile(source, `${JSON.stringify({ type: "user", message: { role: "user", content: "Fix the parser" } })}\n`);
     await mkdir(path.join(home, ".claude-work"), { recursive: true });
     await writeFile(path.join(home, ".claude-work", ".claude.json"), "{}");
+    forgetClaudeHomes(); // Earlier launches may have cached the home list before this account existed.
     await rm(path.join(folder, "claude-starts.jsonl"), { force: true });
     await tmuxTerminal.create(server, { label: "base", cwd: repo });
     const launched = await launchSession(server, { cwd: repo, label: "parser fix", kind: "claude" });

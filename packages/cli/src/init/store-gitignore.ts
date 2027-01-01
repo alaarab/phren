@@ -28,6 +28,7 @@ export const STORE_SECRET_GITIGNORE_LINES = [
   // Credential store (API keys, OpenAI Codex OAuth access + refresh tokens),
   // debug/hook-error logs, and cached memory content.
   ".runtime/",
+  ".phren-import-*/",
   // Session transcripts and per-session message artifacts.
   ".sessions/",
   // Feature flags *and* API keys — see docs/environment.md. Written by

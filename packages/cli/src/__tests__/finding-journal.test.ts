@@ -70,6 +70,19 @@ describe("finding journal", () => {
     expect(content.match(/Rotate backups weekly/g)).toHaveLength(1);
   }, 35000);
 
+  it("isolates a partial record from the next finding and retains it for recovery", () => {
+    const opts = { sessionId: "partial" };
+    const seed = appendFindingJournal(tmp.path, "demo", "Initial entry", opts);
+    if (!seed.ok) throw new Error(seed.error);
+    fs.writeFileSync(seed.data, '{"project":"demo"');
+    expect(appendFindingJournal(tmp.path, "demo", "Rotate backups weekly", opts).ok).toBe(true);
+    expect(compactFindingJournals(tmp.path, "demo").added).toBe(1);
+    expect(compactFindingJournals(tmp.path, "demo").added).toBe(0);
+    const findings = fs.readFileSync(path.join(tmp.path, "demo", "FINDINGS.md"), "utf8");
+    expect(findings.match(/Rotate backups weekly/g)).toHaveLength(1);
+    expect(fs.readFileSync(seed.data + ".invalid", "utf8")).toContain('{"project":"demo"');
+  });
+
   it("defers a claim while another process has the journal open for append", () => {
     const opts = { sessionId: "shared" };
     const seed = appendFindingJournal(tmp.path, "demo", "Refresh staging certificates", opts);

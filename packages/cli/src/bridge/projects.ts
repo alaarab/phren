@@ -1,11 +1,12 @@
+import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { request } from "node:http";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { homeDir } from "../home-paths.js";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { phrenStoreRoot } from "./transcripts.js";
 import { locateProject } from "./locate.js";
@@ -67,6 +68,35 @@ export function checkoutGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Bind the staged paths, modes and full blob IDs to their branch and base
+ * without writing tree objects into a possibly read-only repository. */
+export async function stagedFingerprint(root: string): Promise<string> {
+  const [head, branch, changes] = await Promise.all([
+    gitHead(root), git(root, "branch", "--show-current"),
+    git(root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z"),
+  ]);
+  return createHash("sha256").update(JSON.stringify([head, branch, changes])).digest("hex");
+}
+
+// Git replaces its index by rename. Read one copy for the listing, counts,
+// patches and fingerprint so later staging cannot change what the id covers.
+const reviewIndex = new AsyncLocalStorage<string>();
+export async function withReviewIndex<T>(root: string, read: () => Promise<T>): Promise<{ data: T; indexTree?: string }> {
+  const source = (await git(root, "rev-parse", "--git-path", "index")).replace(/\r?\n$/, "");
+  const dir = await mkdtemp(path.join(tmpdir(), "phren-review-"));
+  const index = path.join(dir, "index");
+  try {
+    await copyFile(path.resolve(root, source), index).catch(error => {
+      if (error.code !== "ENOENT") throw error; // An unborn branch may have no index.
+    });
+    return await reviewIndex.run(index, async () => {
+      const indexTree = await stagedFingerprint(root).catch(() => undefined);
+      const data = await read();
+      return { data, indexTree };
+    });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const budget = gitReadBudget.getStore();
   const timeout = budget ? remainingGitTime(budget) : 10_000;
@@ -80,8 +110,11 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
       || (command === "symbolic-ref" && !args.includes("--delete") && args.filter(arg => !arg.startsWith("-")).length === 2)
       || (command === "worktree" && verb === "list") || (command === "submodule" && verb === "status")
       || (command === "stash" && verb === "list");
+    const env = checkoutGitEnv();
+    const index = reviewIndex.getStore();
+    if (index) env.GIT_INDEX_FILE = index;
     pending = (reading ? execProbe : exec)("git", ["-C", cwd, "--no-pager", ...args], {
-      timeout, maxBuffer: 4_194_304, env: checkoutGitEnv(),
+      timeout, maxBuffer: 4_194_304, env,
       ...(budget ? { signal: budget.controller.signal, killSignal: "SIGKILL" as const } : {}),
     });
     budget?.pending.add(pending);
@@ -125,6 +158,15 @@ export async function gitHead(root: string): Promise<string | undefined> {
   }
 }
 
+// Include inode and change time so atomic replacements and same-size saves
+// invalidate a review without reading large files on every status poll.
+export async function fingerprint(root: string, file: string): Promise<string> {
+  const info = await lstat(path.join(root, file), { bigint: true }).catch(error => {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+  });
+  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("-") : "missing";
+}
+
 /** `git status` as the app lists it: one record per file, a staged and an
  * unstaged section where each has a patch. Limited to `pathspecs` when given. */
 async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ files: Json[]; totalFiles: number; truncated: boolean }> {
@@ -137,6 +179,8 @@ async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ fi
     const original = /[RC]/.test(code) ? status[++index] : undefined;
     totalFiles++;
     if (files.length >= 500) { truncated = true; continue; }
+    // Capture before Git reads the patch so a later save cannot authorize discarding it.
+    const stamp = code[1] !== " " && !file.endsWith("/") ? await fingerprint(root, file) : undefined;
     const sections: Json[] = [];
     for (const [kind, staged, column] of [["staged", true, 0], ["unstaged", false, 1]] as const) {
       if (code === "??" || code[column] === " ") continue;
@@ -152,7 +196,7 @@ async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ fi
         remaining -= Math.min(patch.length, limit); truncated ||= clipped;
       }
     }
-    files.push({ path: file, status: code, ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
+    files.push({ path: file, status: code, ...(stamp ? { fingerprint: stamp } : {}), ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
   }
   return { files, totalFiles, truncated };
 }
@@ -205,7 +249,7 @@ async function readRepositoryDiff(cwd: string, touched: unknown[], allowedPaths:
     requested.push(file);
   }
   const branch = (await git(root, "branch", "--show-current")).trim();
-  const listing = await statusFiles(root);
+  const { data: listing, indexTree } = await withReviewIndex(root, () => statusFiles(root));
   const byRoot = new Map<string, string[]>();
   for (const file of requested) {
     const owner = await gitRoot((await stat(file).catch(() => undefined))?.isDirectory() ? file : path.dirname(file)); if (!owner) continue;
@@ -234,7 +278,7 @@ async function readRepositoryDiff(cwd: string, touched: unknown[], allowedPaths:
     }
     if (owner !== root && listed.length) related.push({ root: owner, branch: (await git(owner, "branch", "--show-current")).trim(), ...ownerListing });
   }
-  return { branch, root, repository: root, observedAt: new Date().toISOString(), launchPath: cwd, ...listing, ...(related.length ? { related } : {}) };
+  return { branch, root, repository: root, observedAt: new Date().toISOString(), launchPath: cwd, indexTree, ...listing, ...(related.length ? { related } : {}) };
 }
 
 /** The HEAD file of the repository holding `cwd` (`.git/HEAD`, or a linked
