@@ -89,12 +89,12 @@
 .sch-segment.selected { background: var(--card); color: var(--accent); }
 .sch-days { display: flex; flex-wrap: wrap; gap: 4px; }
 .sch-day { min-width: 44px; height: 30px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text-2); font-size: 12px; cursor: pointer; }
-.sch-day.on { background: var(--accent-solid); border-color: transparent; color: #fff; }
+.sch-day.on { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
 
 .sch-btn { height: 32px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: background .18s ease, color .18s ease; }
 .sch-btn:hover { color: var(--accent-hover); }
-.sch-btn.primary { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.sch-btn.primary:hover { background: var(--accent); color: #fff; }
+.sch-btn.primary { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.sch-btn.primary:hover { background: var(--accent); color: var(--on-accent); }
 .sch-btn.danger { color: var(--danger); }
 .sch-btn[disabled] { opacity: 0.4; cursor: default; }
 

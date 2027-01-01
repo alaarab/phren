@@ -6,7 +6,7 @@
 .cm-count, .cm-age { white-space: nowrap; }
 .cm-btn { flex: none; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--raised); color: var(--text); font: 500 12px var(--prose); cursor: pointer; }
 .cm-btn:hover { background: var(--card); }
-.cm-btn.accent { background: var(--accent-solid); color: #fff; }
+.cm-btn.accent { background: var(--accent-solid); color: var(--on-accent); }
 .cm-btn:disabled { opacity: .5; cursor: default; }
 .cm-form { flex: none; padding: 12px 14px; border-top: 0; border-bottom: 1px solid var(--border); }
 .cm-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); }

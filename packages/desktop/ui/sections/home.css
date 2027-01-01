@@ -47,9 +47,9 @@ button.home-row:disabled { cursor: default; opacity: .6; }
 .home-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .home-field-label { color: var(--muted); font-size: 12px; }
 .home-select { height: 32px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--sunken); color: var(--text); font: 12.5px system-ui; }
-.home-btn { height: 32px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--accent-solid); color: #fff; font: 600 12.5px system-ui; cursor: pointer; transition: background .18s ease; }
-.home-btn:hover { background: var(--accent); color: var(--on-accent); }
-.home-btn:disabled { background: color-mix(in srgb, var(--accent-solid) 35%, transparent); color: var(--muted); cursor: default; }
+.home-btn { height: 32px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--accent-solid); color: var(--on-accent); font: 600 12.5px system-ui; cursor: pointer; transition: background .18s ease; }
+.home-btn:hover { background: var(--accent); color: var(--on-highlight); }
+.home-btn:disabled { background: color-mix(in srgb, var(--disabled-fill) 35%, transparent); color: var(--muted); cursor: default; }
 .home-btn.ghost { background: var(--raised); color: var(--text-2); }
 .home-keys { margin: 0 0 8px; color: var(--dim); font-size: 11.5px; }
 .home-keys kbd { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: var(--text-2); font: 11px "JetBrains Mono", ui-monospace, monospace; }
@@ -292,7 +292,7 @@ button.home-quota-row:hover .handoff-link { color: var(--accent); }
 .home-act:hover { filter: brightness(1.15); }
 .home-act:disabled { opacity: .55; cursor: default; }
 .home-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.home-act.approve { background: var(--accent-solid); color: #fff; }
+.home-act.approve { background: var(--accent-solid); color: var(--on-accent); }
 .home-act.good { background: var(--good); color: var(--good-text); }
 .home-add { color: var(--done); font-family: var(--mono); font-size: 12px; }
 .home-del { margin-right: 5px; color: var(--danger); font-family: var(--mono); font-size: 12px; }

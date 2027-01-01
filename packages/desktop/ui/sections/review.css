@@ -146,7 +146,7 @@
 .review-viewed-box { position: relative; width: 14px; height: 14px; border: 1px solid var(--border-strong); border-radius: 4px; box-sizing: border-box; }
 .review-viewed.on { color: var(--text); }
 .review-viewed.on .review-viewed-box { border-color: transparent; background: var(--accent-solid); }
-.review-viewed.on .review-viewed-box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--text); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.review-viewed.on .review-viewed-box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 
 .review-hunk { padding: 3px 10px; color: var(--accent); font: 11.5px var(--mono); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--tint-accent) 6%, transparent); }
 .review-line { position: relative; display: flex; align-items: baseline; min-width: max-content; padding: 0 10px; font: 12.5px var(--mono); line-height: 1.5; cursor: pointer; }
@@ -173,7 +173,7 @@
   border: 0;
   border-radius: 5px;
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
   font: 700 13px system-ui;
   line-height: 1;
   cursor: pointer;
@@ -210,8 +210,8 @@
 /* ---- buttons and notes ---- */
 .review-btn { height: 30px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: color .18s ease, background .18s ease; }
 .review-btn:hover { color: var(--accent-hover); }
-.review-btn.accent { background: var(--accent-solid); color: #fff; border-color: transparent; }
-.review-btn.accent:hover { background: var(--accent); color: var(--on-accent); }
+.review-btn.accent { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.review-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .review-btn.ghost { background: transparent; }
 .review-btn.small { height: 26px; padding: 0 12px; font-size: 12px; }
 .review-btn:disabled { opacity: .5; cursor: default; }

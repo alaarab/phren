@@ -162,8 +162,8 @@
   transition: color .18s ease, background .18s ease, border-color .18s ease;
 }
 .cd-btn:hover { color: var(--accent-hover); }
-.cd-btn.accent { background: var(--accent-solid); color: #fff; border-color: transparent; }
-.cd-btn.accent:hover { color: #fff; background: var(--solid-hover); }
+.cd-btn.accent { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.cd-btn.accent:hover { color: var(--on-accent); background: var(--solid-hover); }
 .cd-btn:disabled { opacity: .5; cursor: default; }
 
 .cd-select {

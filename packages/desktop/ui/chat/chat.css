@@ -279,7 +279,7 @@
 .chat-work-send-btn {
   flex: 0 0 auto;
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
   border: none;
   border-radius: 6px;
   font-size: 12px;
@@ -383,7 +383,7 @@
 .chat-find-hint { font-size: 11px; color: var(--dim); padding: 0 2px; }
 .chat-find-hint[hidden] { display: none; }
 .chat-pane mark.ct-find-hit { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 2px; }
-.chat-pane mark.ct-find-hit.ct-find-current { background: var(--accent); color: var(--on-accent); outline: 2px solid var(--accent); }
+.chat-pane mark.ct-find-hit.ct-find-current { background: var(--accent); color: var(--find-current); outline: 2px solid var(--accent); }
 
 /* Reconnecting strip ---------------------------------------------------------- */
 

@@ -176,8 +176,8 @@
   transition: color .18s ease, background .18s ease;
 }
 .launch-btn:hover { color: var(--accent-hover); }
-.launch-btn.accent { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.launch-btn.accent:hover { background: var(--solid-hover); color: #fff; }
+.launch-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.launch-btn.accent:hover { background: var(--solid-hover); color: var(--on-accent); }
 .launch-btn:disabled { opacity: .5; cursor: default; }
 
 @media (prefers-reduced-motion: reduce) {

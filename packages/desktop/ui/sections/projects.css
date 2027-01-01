@@ -69,8 +69,8 @@
   transition: color .18s ease, background .18s ease, border-color .18s ease;
 }
 .pj-btn:hover { color: var(--accent-hover); }
-.pj-btn.accent { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.pj-btn.accent:hover { color: #fff; background: var(--solid-hover); }
+.pj-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.pj-btn.accent:hover { color: var(--on-accent); background: var(--solid-hover); }
 .pj-btn.small { height: 24px; padding: 0 10px; font-size: 11.5px; }
 .pj-btn:disabled { opacity: .5; cursor: default; }
 

@@ -133,7 +133,7 @@
 .mem-tag.life { background: var(--raised); color: var(--muted); }
 .mem-tag.danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
 .mem-tag.commit { background: var(--raised); color: var(--dim); font: 10.5px var(--mono); letter-spacing: .02em; }
-.mem-tag.on { background: var(--accent-solid); color: #fff; }
+.mem-tag.on { background: var(--accent-solid); color: var(--on-accent); }
 .mem-tag.conf { background: color-mix(in srgb, var(--done) 16%, transparent); color: var(--done); }
 .mem-tag.conf.low { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }
 .mem-meta-dim { color: var(--muted); font-size: 11.5px; }
@@ -166,8 +166,8 @@
   font: 600 11.5px system-ui; cursor: pointer; transition: color .18s ease, background .18s ease;
 }
 .mem-btn:hover { color: var(--accent-hover); }
-.mem-btn.approve { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.mem-btn.approve:hover { background: var(--accent); color: var(--on-accent); }
+.mem-btn.approve { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.mem-btn.approve:hover { background: var(--accent); color: var(--on-highlight); }
 .mem-btn.reject:hover { color: var(--danger); }
 .mem-edit {
   width: 100%; min-height: 72px; box-sizing: border-box; resize: vertical;

@@ -16,7 +16,7 @@ function injectStyle() {
 .search-head { display:flex; flex-direction:column; gap:10px; padding:12px; border-bottom:1px solid var(--border); }
 .search-titlerow { display:flex; align-items:center; gap:8px; min-height:18px; }
 .search-title { font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
-.search-replace-all { margin-left:auto; background:var(--accent-solid); color: #fff; border:none; border-radius:8px; padding:4px 10px; font-size:12px; cursor:pointer; }
+.search-replace-all { margin-left:auto; background:var(--accent-solid); color: var(--on-accent); border:none; border-radius:8px; padding:4px 10px; font-size:12px; cursor:pointer; }
 .search-confirm { display:flex; align-items:center; gap:8px; margin-left:auto; font-size:12px; color:var(--text-2); }
 .search-confirm button { background:var(--raised); color:var(--text); border:1px solid var(--border-strong); border-radius:8px; padding:3px 10px; font-size:12px; cursor:pointer; }
 .search-fields { display:flex; align-items:flex-start; gap:6px; }

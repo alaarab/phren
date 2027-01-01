@@ -17,8 +17,8 @@
 .conductor-btn:hover { color: var(--accent-hover); }
 .conductor-btn.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
 .conductor-btn.ghost:hover { color: var(--text); background: var(--raised); }
-.conductor-btn.accent { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.conductor-btn.accent:hover { background: var(--accent); color: var(--on-accent); }
+.conductor-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.conductor-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .conductor-btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
 .conductor-btn.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 .conductor-btn:disabled { opacity: .5; cursor: default; }

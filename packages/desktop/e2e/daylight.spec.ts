@@ -61,7 +61,9 @@ test("rendered accent controls, focus, scrollbars and dark colours", async ({ pa
   }
   await page.evaluate(async () => {
     const style = document.createElement("style");
-    style.textContent = (await import("/changes/styles.js" as string)).CHANGES_CSS;
+    // Sample the palette, not an intermediate frame of a button transition.
+    style.textContent = (await import("/changes/styles.js" as string)).CHANGES_CSS
+      + "\n#control-samples * { transition: none !important; }";
     document.head.append(style);
     const probe = document.createElement("div");
     probe.style.cssText = "position:fixed;bottom:0;z-index:1000";

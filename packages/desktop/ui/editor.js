@@ -78,7 +78,7 @@ dialog.ed-close-ask::backdrop{background:transparent;}
 .ed-close-card{background:var(--raised);border:1px solid var(--border-strong);border-radius:12px;padding:16px 18px;min-width:280px;max-width:380px;box-shadow:0 16px 40px var(--shade-50);}
 .ed-close-msg{color:var(--text);font-size:13px;margin-bottom:14px;}
 .ed-close-actions{display:flex;gap:8px;justify-content:flex-end;}
-.ed-close-actions .ed-save{border-color:var(--accent-solid);background:var(--accent-solid);color: #fff;}
+.ed-close-actions .ed-save{border-color:var(--accent-solid);background:var(--accent-solid);color: var(--on-accent);}
 `;
   document.head.appendChild(style);
 }

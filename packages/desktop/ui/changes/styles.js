@@ -79,7 +79,7 @@ export const CHANGES_CSS = `
 .chg-msg:focus{border-color:var(--border-strong)}
 .chg-btn{border:none;border-radius:10px;padding:9px 14px;font:600 13px system-ui,sans-serif;cursor:pointer;white-space:nowrap}
 .chg-btn:disabled{cursor:default;opacity:var(--button-off,.35)}
-.chg-btn.commit{background:var(--accent-solid);color: #fff}
+.chg-btn.commit{background:var(--accent-solid);color: var(--on-accent)}
 .chg-btn.stage,.chg-btn.push{box-shadow:inset 0 0 0 1px var(--button-edge,transparent)}
 .chg-btn.stage{background:var(--raised);color:var(--text)}
 .chg-btn.danger{background:var(--danger);color:var(--bg)}
@@ -265,7 +265,7 @@ export const CHANGES_CSS = `
 .chg-knows-meta{display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap}
 .chg-knows-cite{border:none;background:var(--raised);color:var(--link);font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:11px;border-radius:999px;padding:1px 7px;cursor:pointer}
 .chg-knows-cite:hover{color:var(--accent)}
-.chg-knows-badge{flex:none;border:none;background:color-mix(in srgb, var(--path) 14%, transparent);color:var(--accent);font:600 11px system-ui,sans-serif;border-radius:999px;padding:2px 7px;cursor:pointer}
+.chg-knows-badge{flex:none;border:none;background:var(--knowledge-fill);color:var(--accent);font:600 11px system-ui,sans-serif;border-radius:999px;padding:2px 7px;cursor:pointer}
 .chg-knows-badge:hover{background:var(--raised)}
 @media (prefers-reduced-motion:reduce){.chg-knows-chev{transition:none}}
 .chg-fixit{display:flex;align-items:center;gap:10px;margin:8px 0 0}

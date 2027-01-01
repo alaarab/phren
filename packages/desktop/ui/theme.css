@@ -26,6 +26,11 @@
   --tint-accent: #B994F4;
   --tint-neutral: #FFFFFF;
   --on-badge: #141618;
+  --knowledge-fill: rgba(138,170,220,.14);
+  --find-current: #1B1B1D;
+  --disabled-fill: #7450A7;
+  --scroll-thumb: var(--raised);
+  --spinner-ink: #fff;
   --shade-35: rgb(0 0 0 / 35%);
   --shade-40: rgb(0 0 0 / 40%);
   --shade-45: rgb(0 0 0 / 45%);
@@ -35,7 +40,8 @@
   --solid-hover: #8459BD;
   --gitlab: #FC6D26;
   --graph-panel: rgba(40,42,44,.92);
-  --on-accent: #1E1E1E;      /* text on accent, done, waiting and danger */
+  --on-accent: var(--text);
+  --on-highlight: #1E1E1E;      /* text on accent, done, waiting and danger */
   --needs-text: #F6DDB0;
   --good: #2C5344;
   --good-text: #D3F2E3;
@@ -71,7 +77,12 @@
   --project-label: var(--link);
   --tint-accent: var(--accent);
   --tint-neutral: var(--text);
-  --on-badge: var(--on-accent);
+  --on-badge: var(--on-highlight);
+  --knowledge-fill: color-mix(in srgb, var(--path) 14%, transparent);
+  --find-current: var(--on-highlight);
+  --disabled-fill: var(--accent-solid);
+  --scroll-thumb: var(--dim);
+  --spinner-ink: currentColor;
   --shade-35: rgb(30 22 46 / 16%);
   --shade-40: rgb(30 22 46 / 18%);
   --shade-45: rgb(30 22 46 / 20%);
@@ -82,6 +93,7 @@
   --gitlab: var(--branch);
   --graph-panel: color-mix(in srgb, var(--surface) 96%, transparent);
   --on-accent: #FFFFFF;
+  --on-highlight: var(--on-accent);
   --needs-text: #7A4D00;
   --good: #1E7A55;
   --good-text: #FFFFFF;
@@ -125,10 +137,19 @@ button, input, select, textarea { font-family: inherit; }
 :where(.palette, .launch-sheet) { animation: surface-in .16s cubic-bezier(.2, .8, .2, 1); }
 :where(.sb-menu, .chat-menu) { animation: menu-in .1s ease-out; }
 
-/* thin dark scrollbars */
-* { scrollbar-width: thin; scrollbar-color: var(--raised) transparent; }
+/* Filled controls have contrast with their text, even when their fill matches the usual focus ring. */
+:is(.accent, .primary, .list-new, .update-go, .sb-act.approve, .home-btn, .home-act.approve,
+    .ed-save, .search-replace-all, .chg-btn.commit, .sch-day.on, .mem-tag.on,
+    .pc-primary, .pc-talk, .mem-btn.approve):focus-visible { outline-color: currentColor; outline-offset: -2px; }
+
+/* These controls have always used white lettering, including on dark themes with tinted text. */
+:where(.list-new, .sb-act.approve, .card-btn.primary, .home-act.approve, .mem-tag.on,
+       .mem-btn.approve, .sch-day.on, .sch-btn.primary, .pc-primary:disabled) { --on-accent: #fff; }
+
+/* Thin scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
 *::-webkit-scrollbar { width: 8px; height: 8px; }
-*::-webkit-scrollbar-thumb { background: var(--raised); border-radius: 999px; }
+*::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
 *::-webkit-scrollbar-track { background: transparent; }
 
 .wordmark { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
@@ -272,7 +293,7 @@ body.bench-max .main { display: none; }
 .update-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .update-actions button { border: 0; border-radius: 8px; padding: 6px 12px; font: 600 12px system-ui; cursor: pointer; }
 .update-later { background: var(--raised); color: var(--text-2); }
-.update-go { background: var(--accent-solid); color: #fff; }
+.update-go { background: var(--accent-solid); color: var(--on-accent); }
 .section { position: absolute; inset: 0; min-height: 0; }
 
 .doc-bar { display: flex; flex: none; gap: 2px; padding: 6px 8px 0; overflow-x: auto; background: var(--sunken); border-bottom: 1px solid var(--border); scrollbar-width: none; }
@@ -401,8 +422,8 @@ body.bench-max .main { display: none; }
 
 .settings-btn { height: 28px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; transition: color .18s ease, background .18s ease; }
 .settings-btn:hover { color: var(--accent-hover); }
-.settings-btn.accent { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.settings-btn.accent:hover { background: var(--accent); color: var(--on-accent); }
+.settings-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.settings-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .settings-btn.danger { color: var(--danger); }
 .settings-btn:disabled { opacity: .5; cursor: default; }
 .settings-btn:disabled:hover { color: var(--text); }
@@ -589,7 +610,7 @@ button.settings-summon-key.recording { color: var(--text); border-color: var(--a
 .sb-actions { flex: none; display: none; align-items: center; gap: 4px; }
 .sb-row:hover .sb-actions, .sb-row:focus-within .sb-actions { display: flex; }
 .sb-act { height: 22px; padding: 0 8px; border: 0; border-radius: 999px; background: var(--raised); color: var(--text-2); font: 600 11px system-ui; cursor: pointer; }
-.sb-act.approve { background: var(--accent-solid); color: #fff; }
+.sb-act.approve { background: var(--accent-solid); color: var(--on-accent); }
 .sb-act.approve:hover { background: var(--accent); }
 .sb-act.deny:hover { color: var(--danger); }
 .sb-more { width: 22px; padding: 0; color: var(--muted); font-size: 15px; line-height: 1; }
@@ -768,8 +789,8 @@ button.sb-computer-row:focus-visible { outline: 2px solid var(--accent); outline
 .pause-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .pause-btn { height: 30px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: color .18s ease, background .18s ease; }
 .pause-btn:hover { color: var(--accent-hover); }
-.pause-btn.accent { background: var(--accent-solid); color: #fff; border-color: transparent; }
-.pause-btn.accent:hover { background: var(--accent); color: var(--on-accent); }
+.pause-btn.accent { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.pause-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .pause-btn.danger { color: var(--danger); }
 .pause-btn:disabled { opacity: .5; cursor: default; }
 
@@ -852,10 +873,10 @@ button.sb-computer-row:focus-visible { outline: 2px solid var(--accent); outline
 .tile-empty-hint { font-size: 13px; color: var(--muted); max-width: 360px; }
 .tile-empty-btn {
   margin-top: 6px; height: 32px; padding: 0 18px; border: none; border-radius: 999px;
-  background: var(--accent-solid); color: #fff; font: 600 12.5px var(--prose); cursor: pointer;
+  background: var(--accent-solid); color: var(--on-accent); font: 600 12.5px var(--prose); cursor: pointer;
   transition: background 0.18s ease;
 }
-.tile-empty-btn:hover { background: var(--accent-hover); color: var(--on-accent); }
+.tile-empty-btn:hover { background: var(--accent-hover); color: var(--on-highlight); }
 .tile-empty-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Settings › Computers: the phone's shared files on a computer. */
@@ -941,8 +962,8 @@ button.handoff-link:hover { color: var(--accent); }
 .electron.platform-darwin .list-head .doc-sidebar-toggle { margin-right: auto; }
 .list-icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; }
 .list-icon:hover, .list-icon[aria-expanded="true"] { background: var(--raised); color: var(--text); }
-.list-new { flex: none; height: 25px; margin-left: 2px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--accent-solid); color: #fff; font: 600 12.5px var(--prose); cursor: pointer; }
-.list-new:hover { background: var(--accent); color: var(--on-accent); }
+.list-new { flex: none; height: 25px; margin-left: 2px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--accent-solid); color: var(--on-accent); font: 600 12.5px var(--prose); cursor: pointer; }
+.list-new:hover { background: var(--accent); color: var(--on-highlight); }
 .list :is(button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .section-pills { display: grid; padding: 0 6px; }
 .section-pill { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; height: 27px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: 13px var(--prose); text-align: left; white-space: nowrap; cursor: pointer; }
@@ -952,7 +973,7 @@ button.handoff-link:hover { color: var(--accent); }
 .section-pill.selected .section-symbol { color: var(--text-2); }
 .section-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .section-note { flex: none; color: var(--muted); font-size: 11.5px; }
-.section-badge { flex: none; min-width: 18px; box-sizing: border-box; padding: 0 6px; border-radius: 999px; background: var(--waiting); color: var(--on-accent); font-size: 11.5px; font-weight: 700; line-height: 17px; text-align: center; }
+.section-badge { flex: none; min-width: 18px; box-sizing: border-box; padding: 0 6px; border-radius: 999px; background: var(--waiting); color: var(--on-highlight); font-size: 11.5px; font-weight: 700; line-height: 17px; text-align: center; }
 .list-agents { flex: none; display: flex; align-items: center; margin-top: 6px; padding: 5px 6px 0; border-top: 1px solid var(--border); }
 .list-agents nav { flex: 1; min-width: 0; }
 .list-agents .section-pill { height: 24px; color: var(--muted); font-size: 12px; }
@@ -972,7 +993,8 @@ button.handoff-link:hover { color: var(--accent); }
 .list.strip .list-agents { padding: 5px 0 0; }
 .list.strip .list-head { flex-direction: column; gap: 6px; padding: 8px 0 6px; }
 .list.strip .list-new { width: 30px; margin: 0; padding: 0; overflow: hidden; color: transparent; position: relative; }
-.list.strip .list-new::after { content: "+"; position: absolute; inset: 0; color: #fff; font: 600 16px/25px var(--prose); }
+.list.strip .list-new:focus-visible { outline-color: var(--on-accent); }
+.list.strip .list-new::after { content: "+"; position: absolute; inset: 0; color: var(--on-accent); font: 600 16px/25px var(--prose); }
 .list.strip .section-pill { position: relative; justify-content: center; padding: 0; }
 .list.strip .update-chip { position: relative; width: 30px; height: 24px; padding: 0; overflow: hidden; color: transparent; }
 .list.strip .update-chip::after { content: "\2191"; position: absolute; inset: 0; color: var(--accent); font: 600 14px/22px var(--prose); }

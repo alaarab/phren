@@ -134,7 +134,7 @@
   cursor: pointer;
 }
 .knows-btn:hover { background: var(--raised); }
-.knows-btn.primary { background: var(--accent-solid); border-color: transparent; color: #fff; }
+.knows-btn.primary { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
 .knows-btn.primary:disabled { opacity: .4; cursor: default; }
 
 /* Toast ------------------------------------------------------------------- */

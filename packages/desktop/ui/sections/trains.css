@@ -122,8 +122,8 @@ a.trains-pr-title:hover { color: var(--accent-hover); }
 
 .trains-btn { height: 28px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: color .18s ease, background .18s ease; }
 .trains-btn:hover { color: var(--accent-hover); }
-.trains-btn.accent { background: var(--accent-solid); color: #fff; border-color: transparent; }
-.trains-btn.accent:hover { background: var(--accent); color: var(--on-accent); }
+.trains-btn.accent { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.trains-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .trains-btn.ghost { background: transparent; }
 .trains-btn:disabled { opacity: .5; cursor: default; }
 .trains-btn:disabled:hover { color: var(--text); }
