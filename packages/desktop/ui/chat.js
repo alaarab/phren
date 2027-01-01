@@ -1,3 +1,4 @@
+import { folderName } from "./shell/folders.js";
 import { el as node } from "./dom.js";
 import { agentLabel } from "./harness.js";
 import { openSwitchAccountSheet } from "./shell/switch-account.js";
@@ -33,10 +34,6 @@ import { countOf } from "./text.js";
 
 function providerLetter(source) {
   return agentLabel(source).charAt(0).toUpperCase();
-}
-function basename(p) {
-  const parts = String(p || "").split(/[\\/]/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : "";
 }
 // Status ring colour: working lavender, blocked/waiting amber, else muted.
 function statusColor(status) {
@@ -89,13 +86,13 @@ export function openChat(el, computerName, child, opts = {}) {
   const ring = node("div", "chat-ring"); // hidden; keeps the status colour wiring
   const dot = node("div", "chat-status-dot");
   const title = node("div", "chat-title", (child && (child.title || child.label)) || provider);
-  const where = [basename(child && child.cwd), child && child.branch, computerName].filter(Boolean).join(" \u00b7 ");
+  const where = [folderName(child && child.cwd), child && child.branch, computerName].filter(Boolean).join(" \u00b7 ");
   title.title = `${where ? `${where}\n` : ""}Double-click to rename`;
   title.addEventListener("dblclick", startRename);
   const muteKey = `${computerName}/${child && child.id}`;
   const mutedBell = mutedMark("chat-muted");
   const sub = node("div", "chat-sub");
-  sub.append(node("span", "chat-project", basename(child && child.cwd)));
+  sub.append(node("span", "chat-project", folderName(child && child.cwd)));
   sub.append(node("span", "chat-branch", (child && child.branch) || ""));
   sub.append(node("span", "chat-computer", computerName));
   const more = node("button", "chat-more", "⋯");
@@ -591,7 +588,7 @@ export function openChat(el, computerName, child, opts = {}) {
   function workTitle(agent) {
     const raw = agent.worktreeName || agent.path || agent.model || "Agent";
     // A Codex agent is named by a path, a Claude one by a sentence that may hold a slash.
-    return /^\S*\/\S*$/.test(String(raw)) ? basename(raw) : String(raw);
+    return /^\S*[\\/]\S*$/.test(String(raw)) ? folderName(raw) : String(raw);
   }
   function workStateClass(agent) {
     if (agent.failed) return "failed";
@@ -1066,7 +1063,7 @@ export function openChat(el, computerName, child, opts = {}) {
       if (run.signal.aborted || closed) return null;
       const earlierMissing = failed;
       const out = chatToMarkdown(rows, {
-        title: title.textContent, project: projectOf(child) || basename(child && child.cwd),
+        title: title.textContent, project: projectOf(child) || folderName(child && child.cwd),
         computer: computerName, harness: provider, agent: provider, earlierMissing,
       });
       return { ...out, name: exportFilename(out.title), failed, earlierMissing };

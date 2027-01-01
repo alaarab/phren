@@ -19,6 +19,8 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+const noStore = { phrenPath: "/no-such-store" } as McpContext;
+
 async function connect(profile: McpProfile, ctx: McpContext, reverse = false) {
   const mcp = new McpServer({ name: "phren", version: "1" });
   const called: string[] = [];
@@ -57,17 +59,17 @@ describe("lean MCP profiles", () => {
     { profile: "lean", names: ["search_knowledge", "get_memory_detail", "add_finding", "phren_admin"] },
     { profile: "small", names: ["search_knowledge", "phren_admin"] },
   ] as const)("keeps the $profile tool prefix small and independent of registration order", async ({ profile, names }) => {
-    const { tools } = await connect(profile, {} as McpContext);
+    const { tools } = await connect(profile, noStore);
     expect(tools.map(t => t.name)).toEqual(names);
     const declared = BUILTIN_MODULES.flatMap(m => m.tools).filter(t => t.profiles.includes(profile));
     expect(declared.map(t => t.name)).toEqual(names);
-    expect(JSON.stringify(tools)).toBe(JSON.stringify((await connect(profile, {} as McpContext, true)).tools));
+    expect(JSON.stringify(tools)).toBe(JSON.stringify((await connect(profile, noStore, true)).tools));
     expect(JSON.stringify(tools)).not.toMatch(/alwaysLoad|manage_project|push_changes/);
     expect(JSON.stringify(tools).length).toBeLessThan(profile === "small" ? 1200 : 2400);
   });
 
   it("discovers enabled tools on demand and still checks the selected tool's own schema and guards", async () => {
-    const { admin, called } = await connect("small", {} as McpContext);
+    const { admin, called } = await connect("small", noStore);
     const list = await admin("list_actions");
     expect(list.actions).toContain("get_memory_detail");
     expect(list.actions).toContain("add_finding");

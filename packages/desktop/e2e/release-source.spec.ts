@@ -211,20 +211,73 @@ test("unvisited tabs have panels and loading selects the visible Overview", asyn
   expect(await missing(".cm-pages .pages-switch")).toEqual([]);
 });
 
-test("a new head on the same branch closes the confirmation", async ({ page }) => {
-  let headSha = "a".repeat(40);
+// Exercise the provider that builds non-current rows. The fake gh only emits fields selected by --json.
+async function githubList(dir: string, oid: string) {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { PROVIDERS, hostInfo } = await import("../../cli/src/bridge/git-hosts.js");
+  await mkdir(dir, { recursive: true });
+  const row = { number: 7, title: "Payment", headRefName: "pay", headRefOid: oid, baseRefName: "main",
+    url: "https://github.com/you/shop/pull/7", state: "OPEN", isDraft: false, author: { login: "team" }, updatedAt: at };
+  await writeFile(dir + "/gh", [
+    "#!/usr/bin/env node",
+    "const fields = process.argv[process.argv.indexOf('--json') + 1].split(',');",
+    `const row = ${JSON.stringify(row)};`,
+    "console.log(JSON.stringify([Object.fromEntries(fields.map(key => [key, row[key]]))]));",
+  ].join("\n"), { mode: 0o755 });
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = dir + ":" + previous;
+    const host = hostInfo("github", { domain: "github.com", webUrl: "https://github.com/you/shop", remote: "origin", source: "url" });
+    const result = await PROVIDERS.github.list(dir, "", host);
+    expect(result.available).toBe(true);
+    return result.pulls;
+  } finally { process.env.PATH = previous; }
+}
+
+for (const older of [false, true]) test(older ? "a refresh without a head asks again" : "a new GitHub list head on the same branch closes the confirmation", async ({ page }, info) => {
+  test.skip(!older && process.platform === "win32", "The executable gh fixture uses a POSIX shebang");
+  const list = (digit: string) => older ? [pull("you", 7, "Payment")] : githubList(info.outputPath("bin"), digit.repeat(40));
+  let rows = await list("a");
   h = await startHarness("source-head", { overviewFrames: [frame()], routes: { ...base(),
-    "GET /v1/projects/shop/git": () => ({ json: git([{ ...pull("you", 7, "Payment"), headSha }]) }) } });
+    "GET /v1/projects/shop/git": () => ({ json: git(rows) }) } });
   await openShop(page);
   await tab(page, "Pull requests").click();
   await page.locator(".trains-pr").getByRole("button", { name: "Merge" }).click();
   await expect(page.locator(".trains-inline")).toBeVisible();
   await tab(page, "Overview").click();
-  headSha = "b".repeat(40);
+  rows = await list("b");
   const refresh = page.locator(".pj-forge").getByRole("button", { name: "Refresh" });
   await refresh.click();
   await expect(refresh).toBeEnabled();
   await tab(page, "Pull requests").click();
   await expect(page.locator(".trains-pr")).toContainText("Payment");
   await expect(page.locator(".trains-inline")).toHaveCount(0);
+  if (!older) expect(rows[0]).toMatchObject({ headSha: "b".repeat(40) });
+});
+
+for (const scoped of [false, true]) test(`Windows checkout keeps ask-first policy in ${scoped ? "Projects" : "Trains"}`, async ({ page }) => {
+  const cwd = "C:\\Projects\\shop\\";
+  h = await startHarness("source-win", { overviewFrames: [frame([chatRow("a", "Checkout", "working", { cwd, label: "shell" })])],
+    routes: { ...base(), "GET /v1/projects/repos": () => ({ json: { repos: [{ ...repo("shop"), directory: "C:/Projects/shop" }] } }),
+      "POST /v1/git/pulls": () => ({ json: git([pull("you", 7, "Payment")]) }) } });
+  if (scoped) { await openShop(page); await tab(page, "Pull requests").click(); }
+  else await page.goto(`${h.url}#/trains`);
+  const row = page.locator(".trains-pr");
+  await expect(row.getByRole("button")).toHaveText(["Merge"]);
+  await row.getByRole("button", { name: "Merge" }).click();
+  await expect(row.locator(".trains-inline")).toContainText("in shop on This computer");
+});
+
+test("an unknown project asks while a registered unlisted project keeps the default", async ({ page }) => {
+  const rows = [agent("a", "Known", "shop"), agent("b", "Unknown", "scratch")];
+  h = await startHarness("source-unknown", { overviewFrames: [frame(rows)], routes: { ...base(),
+    "GET /v1/authority": () => ({ json: { projects: [] } }),
+    "POST /v1/git/pulls": () => ({ json: git([pull("you", 7, "Payment")]) }) } });
+  await page.goto(`${h.url}#/trains`);
+  const list = page.locator(".trains-row");
+  await expect(list).toHaveCount(2);
+  await list.filter({ hasText: "scratch" }).click();
+  await expect(page.locator(".trains-pr").getByRole("button")).toHaveText(["Merge", "Publish"]);
+  await list.filter({ hasText: "shop" }).last().click();
+  await expect(page.locator(".trains-pr")).toContainText("The integrator merges this");
 });

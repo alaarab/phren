@@ -596,7 +596,7 @@ For a project agent, `store?: string` selects the portable ID from
 `/v1/store/directory`. Require `capabilities.launchStore === true` before
 sending it. The Hook resolves `project` in that store. If the registered
 folder is unavailable, only a unique name can use the usual checkout.
-A duplicate name pins memory to that store while session files stay at
+The Hook pins memory to the project it opens while session files stay at
 the main root. Omit the field for default lookup. On older Hooks omit it
 for unique names and block secondary copies of duplicate names.
 The same selection applies to `GET /v1/projects/locate?project=<name>&store=<id>`.

@@ -578,8 +578,24 @@ With capability `launchStore: true`, a project launch can send `store` alongside
 The Hook resolves that ID locally. Unknown, unavailable or ambiguous stores
 and missing projects stop the launch. The Hook uses the registered folder on
 this computer. Only a unique project name can fall back to a usual checkout
-such as `~/Projects/<name>`. For duplicate names, the Hook sets
-`PHREN_LAUNCH_PROJECT` to the local `store/project` for project memory.
+such as `~/Projects/<name>`. Desktop sends the ID for every registered copy,
+including the main store and projects with unique names.
+
+The Hook sets `PHREN_LAUNCH_PROJECT` to the local `store/project` for the
+folder it opened, even when the caller omitted `store`. A unique project
+can still start without a pin if its store has no usable local name.
+Inside a worktree, Phren keeps the path relative to the checkout. For example,
+`packages/shop` still belongs to the package registered there. The closest
+registered folder wins. A nested repository or submodule starts a new
+boundary, so an unregistered one gets no parent project.
+
+A pin breaks a tie between copies in the same folder. A bare project name
+uses the session's copy. An explicit `store/project` selects that copy.
+Without a matching folder, a single team store that claims the project in
+`projects` can receive its findings. If the choice is still unclear, Phren
+lists the copies and refuses the write. Automatic capture skips it and
+warns once. Unfiltered memory searches still include
+other projects and exclude the other copies of the pinned project.
 `PHREN_PATH` stays unchanged so the Hook can still read session logs and
 approval requests. A `launchId` reused across stores starts separate sessions.
 

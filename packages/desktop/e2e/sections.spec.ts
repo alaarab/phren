@@ -135,7 +135,10 @@ test("a computer that does not answer holds up neither Conductor nor Review nor 
 });
 
 test("Trains keeps its rows and an open confirmation through identical polls", async ({ page }) => {
-  h = await startHarness("sec-trains", { routes: {
+  h = await startHarness("sec-trains", { overviewFrames: [overview([chatRow("worker", "Fix login", "working")])], routes: {
+    "POST /v1/git/pulls": () => ({ json: { available: true, pulls: [
+      { number: 7, head: "fix", headSha: "a".repeat(40), url: "https://git.example.com/you/phren/pull/7" },
+    ] } }),
     "GET /v1/dispatch": () => ({ json: { dispatches: [receipt("r1", "Fix the login guard", 70, {
       returned: { state: "done", at: iso(70), prs: [{ repo: "you/phren", branch: "fix", url: "https://git.example.com/you/phren/pull/7" }] } })] } }),
     "GET /v1/authority": () => ({ json: { source: "store", projects: [{ project: "phren", go: [], ask: ["merge"] }] } }),

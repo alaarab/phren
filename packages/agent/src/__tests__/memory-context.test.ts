@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { addStoreToRegistry } from "@phren/cli/client/store-registry";
+import { analyzeAndCapture, createCaptureState } from "../memory/auto-capture.js";
 import { fileSink } from "../session/persist.js";
 import { buildChatMemory } from "../memory/chat.js";
 import { createPhrenFindingTool } from "../tools/phren-finding.js";
@@ -87,6 +88,43 @@ describe("buildPhrenContext project detection", () => {
       .filter(entry => entry.isFile()).map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8")).join("\n");
     expect(contents(path.join(storeDir, ".team/shop"))).toContain(finding);
     expect(contents(path.join(storeDir, "shop"))).not.toContain(finding);
+  });
+
+  it.each([true, false])("captures inside a worktree package (registered parent: %s)", async parent => {
+    const repo = path.join(sourceDir, "repo");
+    const shop = path.join(repo, "packages/shop");
+    fs.mkdirSync(shop, { recursive: true });
+    if (parent) fs.writeFileSync(path.join(storeDir, "myproj/phren.project.yaml"), JSON.stringify({ sourcePath: repo }));
+    else fs.writeFileSync(path.join(storeDir, "myproj/phren.project.yaml"), "{}");
+    fs.mkdirSync(path.join(storeDir, "shop"));
+    fs.writeFileSync(path.join(storeDir, "shop/phren.project.yaml"), JSON.stringify({ sourcePath: shop }));
+    const linked = path.join(sourceDir, "linked");
+    const sub = path.join(linked, "packages/shop/src");
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${repo}/.git/worktrees/linked\n`);
+    mockCwd(sub);
+    const ctx = (await buildPhrenContext())!;
+    await analyzeAndCapture(ctx, "Cannot find module for warehouse inventory validation", createCaptureState());
+    expect(ctx.project).toBe("shop");
+    expect(fs.readFileSync(path.join(storeDir, "shop/FINDINGS.md"), "utf8")).toContain("warehouse inventory");
+    expect(fs.readFileSync(path.join(storeDir, "myproj/FINDINGS.md"), "utf8")).not.toContain("warehouse inventory");
+  });
+
+  it("skips ambiguous automatic capture and warns once", async () => {
+    await launchedContext();
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", "");
+    fs.writeFileSync(path.join(storeDir, "myproj/phren.project.yaml"), "{}");
+    const ctx = (await buildPhrenContext())!;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const state = createCaptureState();
+      for (const name of ["inventory", "checkout"]) {
+        expect(await analyzeAndCapture(ctx, `Cannot find module for warehouse ${name} validation`, state)).toBe(0);
+      }
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0].join(" ")).toMatch(/personal\/shop.*team\/shop/);
+      for (const dir of ["shop", ".team/shop"]) expect(fs.readFileSync(path.join(storeDir, dir, "FINDINGS.md"), "utf8")).not.toContain("warehouse");
+    } finally { warn.mockRestore(); }
   });
 
   it("detects the project when cwd is the registered sourcePath", async () => {

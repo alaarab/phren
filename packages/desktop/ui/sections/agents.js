@@ -1,3 +1,4 @@
+import { folderName } from "../shell/folders.js";
 import { watchQuotaWarnings } from "../shell/quota-warn-sheet.js";
 // The Agents section: sessions on the left, open documents (chats now; files
 // and diffs next) as centre tabs, the session's tools on the right
@@ -772,7 +773,7 @@ export function mountAgents(root) {
   function requestCloseDoc(id, opts) { const handle = tabs.handle(id); if (handle?.tryClose) handle.tryClose(opts); else tabs.close(id); }
 
   function terminalDoc(computer, { server, folder }) {
-    const name = folder ? (/^\/(?:Users|home)\/[^/]+$|^\/root$/.test(folder) ? "~" : folder.split("/").filter(Boolean).pop() || folder) : server;
+    const name = folder ? (/^\/(?:Users|home)\/[^/]+$|^\/root$/.test(folder) ? "~" : folderName(folder) || folder) : server;
     const id = `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`;
     return {
       id,
@@ -856,7 +857,7 @@ export function mountAgents(root) {
       title: doc.title,
       computer: doc.computer ?? doc.subtitle,
       // A shell of the computer itself belongs to no project.
-      project: doc.title === "Shell \u00b7 ~" ? "" : doc.persist?.folder?.split("/").filter(Boolean).pop() ?? "",
+      project: doc.title === "Shell \u00b7 ~" ? "" : folderName(doc.persist?.folder),
       open() { showSection("agents"); tabs.activate(doc.id); },
       close() { showSection("agents"); tabs.activate(doc.id); requestCloseDoc(doc.id); },
     })),

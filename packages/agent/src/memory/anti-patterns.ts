@@ -76,11 +76,11 @@ export class AntiPatternTracker {
     try {
       for (const p of patterns) {
         const finding = `[anti-pattern] ${p.tool}: failed with ${p.failedInput.slice(0, 100)} (${p.failedOutput.slice(0, 80)}), succeeded with ${p.succeededInput.slice(0, 100)}`;
-        addFindingToFile(ctx.phrenPath, ctx.project, finding, undefined, {
+        const result = addFindingToFile(ctx.phrenPath, ctx.project, finding, undefined, {
           provenance: agentProvenance(sessionId),
           ...(sessionId ? { sessionId } : {}),
         });
-        saved++;
+        if (result.ok) saved++;
       }
     } catch {
       // best effort

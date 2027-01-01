@@ -70,7 +70,7 @@ describe("GitLab and gitboy providers", () => {
   }
 
   describe("GitLab", () => {
-    const mr = { iid: 12, title: "Cache the stats run", source_branch: "feature", target_branch: "main", author: { username: "sam" },
+    const mr = { iid: 12, sha: "a".repeat(40), title: "Cache the stats run", source_branch: "feature", target_branch: "main", author: { username: "sam" },
       web_url: "https://gitlab.example.com/team/app/-/merge_requests/12", draft: false, state: "opened", updated_at: "2026-10-10T01:00:00Z" };
 
     it("lists merge requests and reads the branch's pipeline jobs, approvals and merge state", async () => {
@@ -95,10 +95,10 @@ describe("GitLab and gitboy providers", () => {
       expect(list).toMatchObject({ available: true, branch: "feature", account: { source: "environment" }, host: { kind: "gitlab", terms: { short: "MR", ref: "!" } },
         repository: repo, remote: "gitlab.example.com/team/app" });
       expect(list.pulls).toEqual([
-        { number: 12, title: "Cache the stats run", head: "feature", base: "main", author: "sam", url: mr.web_url, draft: false, state: "OPEN", updated: mr.updated_at },
+        { number: 12, title: "Cache the stats run", head: "feature", base: "main", author: "sam", url: mr.web_url, draft: false, state: "OPEN", updated: mr.updated_at, headSha: mr.sha },
         expect.objectContaining({ number: 9, head: "other", draft: true }),
       ]);
-      expect(list.current).toMatchObject({ number: 12, checks: "failing", reviewDecision: "REVIEW_REQUIRED", mergeState: "BLOCKED",
+      expect(list.current).toMatchObject({ number: 12, headSha: mr.sha, checks: "failing", reviewDecision: "REVIEW_REQUIRED", mergeState: "BLOCKED",
         mergeDetail: "Waiting for the pipeline to pass", comments: 3, approvals: { given: 0, required: 1 },
         pipeline: { id: 77, state: "failing", url: "https://gitlab.example.com/team/app/-/pipelines/77" } });
       // Failing first; an allowed failure and a manual job never fail the request.
@@ -196,7 +196,7 @@ describe("GitLab and gitboy providers", () => {
       const list = await gitPulls(repo);
       expect(list).toMatchObject({ available: true, host: { kind: "gitboy", terms: { short: "PR", ref: "#" } } });
       expect(list.pulls).toEqual([{ number: 7, title: "Cache the stats run", head: "feature", base: "main", author: "sam",
-        url: `${host.origin}/sam/app/pulls/7`, draft: false, state: "OPEN", updated: pull.updated_at }]);
+        url: `${host.origin}/sam/app/pulls/7`, draft: false, state: "OPEN", updated: pull.updated_at, headSha: head }]);
       // Only lin's approval counts: ada's is on an older commit and sam wrote the PR.
       expect(list.current).toMatchObject({ number: 7, checks: "pending", reviewDecision: "APPROVED", approvals: { given: 1 },
         mergeState: "BLOCKED", mergeDetail: "A successful pipeline is required", blockers: ["A successful pipeline is required"],

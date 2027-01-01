@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 // @ts-expect-error plain ESM
-import { todayGroups, sessionsForProject } from "../ui/shell/project-today.js";
+import { todayGroups, sessionsForProject, insideCheckout } from "../ui/shell/project-today.js";
 
 const ORIGINAL_TZ = process.env.TZ;
 afterEach(() => { if (ORIGINAL_TZ === undefined) delete process.env.TZ; else process.env.TZ = ORIGINAL_TZ; });
@@ -65,4 +65,12 @@ it("matches sessions by checkout path: worktrees and subfolders in, a same-named
     "/Users/you/phren", "/Users/you/phren/packages/cli", "/Users/you/phren/.claude/worktrees/agent-1", "/Users/you/phren-feat-x",
     "/home/you/code/phren", "/srv/work/phren",
   ]);
+});
+
+it("matches Windows checkouts by path components across separators and drive spelling", () => {
+  expect(insideCheckout("c:\\Projects\\shop\\src\\", "C:/Projects/shop/")).toBe(true);
+  expect(insideCheckout("D:/Projects/shop", "C:\\Projects\\shop")).toBe(false);
+  expect(insideCheckout("C:\\Projects\\shopping", "C:/Projects/shop")).toBe(false);
+  const rows = [{ computer: "A", child: { cwd: "C:\\Projects\\shop\\" } }];
+  expect(sessionsForProject(rows, { name: "shop", checkouts: new Map([["A", []]]) })).toEqual(rows);
 });

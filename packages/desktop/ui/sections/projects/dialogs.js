@@ -1,3 +1,4 @@
+import { folderName } from "../../shell/folders.js";
 // The Projects section's sheets: connect a git host, add a project, edit knobs.
 import { repositories } from "../../shell/resources.js";
 import { el } from "../../dom.js";
@@ -113,7 +114,7 @@ export function createDialogs(ctx) {
     const locate = footer.appendChild(el("button", "pj-btn", "Locate"));
     locate.addEventListener("click", async () => {
       const raw = pathInput.value.trim().replace(/\/+$/, "");
-      const name = raw.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      const name = folderName(raw);
       if (!name) { setNotice(notice, "Enter a folder or project name to locate.", true); return; }
       locate.disabled = true;
       clear(candidates);

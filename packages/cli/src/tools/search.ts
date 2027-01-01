@@ -5,7 +5,7 @@ import { projectMemoryCounts } from "../content/summarize.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type McpContext, mcpResponse, resolveStoreForProject } from "./types.js";
 import { compactTool } from "../mcp/answers.js";
-import { isProjectReference, launchedProject, parseStoreQualified, storeAwareProjectPath } from "../store-routing.js";
+import { isProjectReference, launchedProject, parseStoreQualified, projectPlace, storeAwareProjectPath } from "../store-routing.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -45,7 +45,7 @@ import { runCustomHooks } from "../hooks.js";
 import { entryScoreKey, getQualityMultiplier, getRetentionPolicy, recordLookupEvents } from "../shared/governance.js";
 import { bestFindingNodeId } from "../finding-graph-id.js";
 import { callLlm } from "../content/dedup.js";
-import { markStaleCitations, rankResults, searchKnowledgeRows, applyTrustFilter, filterFindings, findingVisibleInScope, holdsFindings, readSourceBullets, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
+import { markStaleCitations, projectRows, rankResults, searchKnowledgeRows, applyTrustFilter, filterFindings, findingVisibleInScope, holdsFindings, readSourceBullets, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
 import { parseCitationComment, formatActorAttribution, collectSymbolCitations } from "../content/citation.js";
 import { resolveActiveSessionScope } from "./session.js";
 import { logger } from "../logger.js";
@@ -126,7 +126,7 @@ function retiredFindingRows(db: SqlJsDatabase, query: string, project: string | 
 // Keep the relative file path in a qualified memory ID, even when the
 // selected store lives outside the main root.
 function memoryKey(doc: Pick<DocRow, "project" | "filename" | "path">, root: string): string {
-  const dir = doc.project === launchedProject() && storeAwareProjectPath(root, doc.project);
+  const dir = doc.project.includes("/") && storeAwareProjectPath(root, doc.project);
   if (dir && doc.path.startsWith(dir + path.sep)) {
     return doc.project + "/" + path.relative(dir, doc.path).split(path.sep).join("/");
   }
@@ -156,7 +156,7 @@ async function handleGetMemoryDetail(ctx: McpContext, { id: rawId, offset }: { i
   }
 
   const db = ctx.db();
-  const pinned = launchedProject();
+  const pinned = launchedProject(phrenPath);
   const key = id.slice(4);
   let found: DocRow | null;
   if (pinned && (key.startsWith(pinned + "/") || project === parseStoreQualified(pinned).projectName)) {
@@ -290,7 +290,8 @@ async function handleSearchKnowledge(
     const filterTag = tag?.toLowerCase();
     const filterStatus = status;
     const includeHistory = include_history ?? false;
-    const filterProject = project?.trim() || launchedProject();
+    const filterProject = project?.trim() ? projectPlace(phrenPath, { requested: project.trim() }).project : undefined;
+    const pinnedProject = filterProject ? undefined : launchedProject(phrenPath);
     if (filterProject && !isProjectReference(phrenPath, filterProject)) {
       return mcpResponse({ ok: false, error: `Invalid project name: "${filterProject}"` });
     }
@@ -300,6 +301,7 @@ async function handleSearchKnowledge(
       query,
       maxResults,
       fetchLimit,
+      pinnedProject,
       filterProject,
       filterType,
       phrenPath,
@@ -348,6 +350,9 @@ async function handleSearchKnowledge(
       });
       rows.push(...byPath.values());
     }
+
+    // Also cover fallback, federated and historical rows outside the FTS query.
+    if (pinnedProject) rows = projectRows(rows, pinnedProject, phrenPath) ?? [];
 
     if (rows.length === 0) {
       logSearchMiss(phrenPath, query, filterProject);
@@ -655,7 +660,7 @@ async function handleSearchKnowledge(
 }
 
 async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string }) {
-  // Support store-qualified names (e.g., "team/forge")
+  name = projectPlace(ctx.phrenPath, { requested: name }).project ?? name;
   const { storeName, projectName } = parseStoreQualified(name);
   const lookupName = projectName;
   const stores = resolveAllStores(ctx.phrenPath);
@@ -1012,7 +1017,7 @@ async function handleStoreList(ctx: McpContext) {
 export const readsIndex = true;
 
 export function register(server: McpServer, ctx: McpContext): void {
-  const pinned = launchedProject();
+  const pinned = launchedProject(ctx.phrenPath);
   const projectName = pinned ? z.string().default(pinned) : z.string();
   server.registerTool(
     "get_memory_detail",

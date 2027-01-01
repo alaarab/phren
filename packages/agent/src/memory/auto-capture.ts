@@ -32,6 +32,7 @@ export interface CaptureState {
   captured: number;
   hashes: Set<string>;
   lastCaptureTime: number;
+  warned?: boolean;
 }
 
 export function createCaptureState(): CaptureState {
@@ -75,10 +76,17 @@ export async function analyzeAndCapture(
     if (state.hashes.has(hash)) continue;
 
     try {
-      addFindingToFile(ctx.phrenPath, ctx.project, finding, undefined, {
+      const result = addFindingToFile(ctx.phrenPath, ctx.project, finding, undefined, {
         provenance: agentProvenance(sessionId),
         ...(sessionId ? { sessionId } : {}),
       });
+      if (!result.ok) {
+        if (!state.warned && result.code === "AMBIGUOUS_MATCH") {
+          console.warn("Skipping automatic capture:", result.error);
+          state.warned = true;
+        }
+        continue;
+      }
       state.hashes.add(hash);
       captured++;
     } catch {
