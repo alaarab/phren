@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** an agent's row says when its last turn broke off and why: a usage limit, with the time it ends where known, a server fault, a lost sign-in or another error (`stopped`, capability `agentErrors`). A Claude agent that stopped this way no longer reads as working.
 - **Hook:** `POST /v1/prompt/when-back` lets an agent that ran into its usage limit continue by itself when the limit ends, once.
 - **Hook:** `/v1/git/accounts/*` lists, adds, checks and removes accounts on GitHub, GitLab and gitboy, also on servers of your own. The paired phone says yes to each one added or removed, also from `phren bridge git-host`. The capability is `gitAccounts`.
+- **Hook:** a phone you pair while another is paired confirms things for you once you say yes to it on the earlier phone. Phones paired so far stay as they are.
 
 ## [0.4.20] - 2027-01-01
 
