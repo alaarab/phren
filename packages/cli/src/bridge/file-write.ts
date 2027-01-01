@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { copyFile, link, lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileVersion, MAX_FILE_RANGE } from "./file-range.js";
 import { isGitDirName } from "./git-dir-name.js";
@@ -107,7 +107,7 @@ async function writeRepoFileNow(base: string, requested: string, content: string
     await handle.sync();
     if (!existing) {
       // Prefer atomic publication. FAT and exFAT lack links, so use an
-      // exclusive copy there. Readers may see bytes arrive during the copy.
+      // direct exclusive create there. Keep its handle through validation.
       const noClobber = (error: NodeJS.ErrnoException): never => {
         if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
         throw error;
@@ -116,9 +116,12 @@ async function writeRepoFileNow(base: string, requested: string, content: string
       catch (error) {
         const failure = error as NodeJS.ErrnoException;
         if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL"].includes(failure.code ?? "")) noClobber(failure);
-        await copyFile(temporary, file, constants.COPYFILE_EXCL).catch(noClobber);
-        const created = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-        try { return await savedFile(created); } finally { await created.close(); }
+        const created = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644).catch(noClobber);
+        try {
+          await created.writeFile(bytes);
+          await created.sync();
+          return await savedFile(created);
+        } finally { await created.close(); }
       }
       await rm(temporary);
       cleanup = false;

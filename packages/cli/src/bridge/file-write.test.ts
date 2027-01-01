@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { copyFile, readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,15 +19,21 @@ vi.mock("node:fs/promises", async original => {
       if (slowRename.noLinks) throw Object.assign(new Error("unsupported"), { code: "EPERM" });
       return actual.link(from, to);
     },
-    copyFile: vi.fn(actual.copyFile),
-    open: async (...args: Parameters<typeof actual.open>) => {
+    open: vi.fn(async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
+      if (slowRename.noLinks && slowRename.replacement && path.basename(String(args[0])) === "dest") {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, "sync").mockImplementationOnce(async () => {
+          await sync();
+          await actual.rename(slowRename.replacement, args[0]);
+        });
+      }
       if (slowRename.full) vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
         await handle.write("par");
         throw Object.assign(new Error("full"), { code: "ENOSPC" });
       });
       return handle;
-    },
+    }),
     realpath: (file: string) => slowRename.preserveSpelling && path.basename(file) === "app.ts"
       ? Promise.resolve(file) : actual.realpath(resolve(file)),
     lstat: async (file: string) => {
@@ -59,10 +65,20 @@ describe("writeRepoFile", () => {
     slowRename.noLinks = noLinks;
     try {
       const result = await writeRepoFile(root, name, "complete");
-      if (noLinks) expect(copyFile).toHaveBeenCalledWith(expect.any(String), path.join(root, name), constants.COPYFILE_EXCL);
+      if (noLinks) expect(open).toHaveBeenCalledWith(path.join(root, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
       expect(result.version).toBe(await versionOf(name));
       expect(await readFile(path.join(root, name), "utf8")).toBe("complete");
     } finally { slowRename.noLinks = false; }
+  });
+
+  it("rejects a same-size replacement during exclusive creation without links", async () => {
+    slowRename.noLinks = true;
+    slowRename.replacement = path.join(root, "other");
+    try {
+      await writeFile(slowRename.replacement, "other");
+      expect(await code(writeRepoFile(root, "dest", "first"))).toBe("409:file-changed");
+      expect(await readFile(path.join(root, "dest"), "utf8")).toBe("other");
+    } finally { slowRename.noLinks = false; slowRename.replacement = ""; }
   });
 
   it("leaves no partial file after a full disk and permits an identical retry", async () => {

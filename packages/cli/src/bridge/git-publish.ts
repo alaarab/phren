@@ -1,10 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { spawn } from "node:child_process";
 import { BridgeError, type Json } from "./protocol.js";
-import { checkoutGitEnv, git, gitRoot } from "./projects.js";
+import { checkoutGitEnv, git, gitRoot, stagedFingerprint } from "./projects.js";
 import { countGit } from "./metrics.js";
 import { defaultBranch, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
@@ -121,32 +118,19 @@ export async function gitCommit(cwd: string, message: unknown, indexTree?: unkno
   // `diff --cached --quiet` exits 1 when something is staged.
   const staged = await git(root, "diff", "--cached", "--quiet").then(() => false, () => true);
   if (!staged) throw new BridgeError(409, "Nothing is staged. Stage the files to commit first.");
-  if (indexTree !== undefined && indexTree !== (await git(root, "write-tree")).trim()) {
-    throw new BridgeError(409, "The staged files changed. Review them again before committing.");
+  if (indexTree !== undefined && indexTree !== await stagedFingerprint(root).catch(() => undefined)) {
+    throw new BridgeError(409, "The branch, HEAD or staged files changed or could not be verified. Review them again before committing.");
   }
-  // Commit the reviewed tree with normal hooks, leaving later staging in the live index.
-  const dir = indexTree === undefined ? undefined : await mkdtemp(path.join(tmpdir(), "phren-commit-"));
-  const env = dir ? { GIT_INDEX_FILE: path.join(dir, "index") } : {};
   invalidateTree(root);
   try {
-    if (dir) {
-      const loaded = await runCombined("git", ["-C", root, "read-tree", String(indexTree)], root, COMMIT_TIMEOUT_MS, env);
-      if (loaded.code !== 0) throw new BridgeError(409, "Could not load the reviewed changes.");
-    }
     countGit("projects");
-    const run = await runCombined("git", ["-C", root, "--no-pager", "commit", "--quiet", "--cleanup=strip", "-m", message], root, COMMIT_TIMEOUT_MS, env);
+    const run = await runCombined("git", ["-C", root, "--no-pager", "commit", "--quiet", "--cleanup=strip", "-m", message], root, COMMIT_TIMEOUT_MS);
     if (run.code !== 0) {
       return { ok: false, output: run.timedOut ? `${run.output}\n[git commit did not finish within ${COMMIT_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git commit failed." };
     }
-    const [sha, short, tree, subject] = (await git(root, "log", "-1", "--format=%H%x00%h%x00%T%x00%s")).trim().split("\0");
-    // A hook may have staged fixes. Carry only its delta into the live index.
-    // Two-tree merge keeps unrelated staging and refuses overlapping edits.
-    if (dir && tree !== indexTree) {
-      try { await git(root, "read-tree", "-m", "-i", String(indexTree), tree); }
-      catch { run.output += "\nCommitted, but could not merge hook changes into the index. Review staged files."; }
-    }
+    const [sha, short, subject] = (await git(root, "log", "-1", "--format=%H%x00%h%x00%s")).trim().split("\0");
     return { ok: true, sha, short, subject, branch: (await git(root, "branch", "--show-current")).trim(), ...(run.output ? { output: run.output } : {}) };
-  } finally { invalidateTree(root); if (dir) await rm(dir, { recursive: true, force: true }); }
+  } finally { invalidateTree(root); }
 }
 
 /** The current branch to its upstream, or to `origin` with the upstream set.
@@ -186,7 +170,12 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
     return { ok: false, output: run.timedOut ? `${run.output}\n[git push did not finish within ${PUSH_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git push failed." };
   }
   // Git cannot infer the local branch from a pinned commit.
-  if (!tracked && pinned) await git(root, "branch", "--set-upstream-to", `${remote}/${destination}`, branch);
+  if (!tracked && pinned) {
+    try { await git(root, "branch", "--set-upstream-to", `${remote}/${destination}`, branch); }
+    catch {
+      return { ok: true, branch, remote, setUpstream: false, output: `${run.output}\nPushed successfully, but could not set the upstream branch.`.trim() };
+    }
+  }
   return { ok: true, branch, remote, upstream: `${remote}/${destination}`, setUpstream: !tracked, output: run.output };
 }
 

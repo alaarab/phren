@@ -93,3 +93,21 @@ it.each(["", "error: could not read plain.txt"])("accepts no-index exit 1 only w
     else expect((await gitStatus(root)).files).toEqual([expect.objectContaining({ path: "plain.txt", additions: 1, countsComplete: true })]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it("still serves status and staged patches when the review fingerprint fails", async () => {
+  const root = await realpath(process.cwd());
+  state.exec.mockImplementation(async (_file, args: string[]) => {
+    if (args.includes("--raw") || args.includes("write-tree")) throw Object.assign(new Error("failed"), { code: 128 });
+    const command = args[3];
+    const stdout = args.includes("--git-path") ? ".mock-index\n" : command === "rev-parse" ? root + "\n"
+      : command === "branch" ? "main\n" : command === "status" ? "M  file.txt\0"
+      : command === "diff" && args.includes("--cached") ? args.includes("--numstat") ? "1\t0\tfile.txt\0" : "+changed\n" : "";
+    return { stdout, stderr: "" };
+  });
+  const status = await gitStatus(root);
+  expect(status.indexTree).toBeUndefined();
+  expect(status.files).toMatchObject([{ path: "file.txt", staged: true, additions: 1 }]);
+  const diff = await repositoryDiff(root);
+  expect(diff.indexTree).toBeUndefined();
+  expect(diff.files).toMatchObject([{ path: "file.txt", sections: [{ kind: "staged", patch: "+changed\n" }] }]);
+});

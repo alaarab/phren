@@ -122,7 +122,8 @@ describe("git publish routes", () => {
   it("keeps hook fixes in sync with the live index", async () => {
     const { root, git } = await clone();
     const hook = path.join(root, ".git/hooks/pre-commit");
-    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\necho later > b\nGIT_INDEX_FILE=.git/index git add b\n", { mode: 0o755 });
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\n", { mode: 0o755 });
+    await writeFile(path.join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho later > b\ngit add b\n", { mode: 0o755 });
     await writeFile(path.join(root, "a"), "before");
     await git("add", "a");
     expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
@@ -131,17 +132,69 @@ describe("git publish routes", () => {
     expect(await git("ls-tree", "HEAD", "b")).toBe("");
   });
 
-  it("reports a hook conflict and keeps the concurrent staged edit", async () => {
+  it("reports hook output and keeps a subsequent staged edit", async () => {
     const { root, git } = await clone();
     const hook = path.join(root, ".git/hooks/pre-commit");
-    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\necho later > a\nGIT_INDEX_FILE=.git/index git add a\n", { mode: 0o755 });
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\n", { mode: 0o755 });
+    await writeFile(path.join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho later > a\ngit add a\ngit diff --cached --name-status\n", { mode: 0o755 });
     await writeFile(path.join(root, "a"), "before");
     await git("add", "a");
     expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({
-      ok: true, output: expect.stringContaining("Review staged files."),
+      ok: true, output: expect.stringContaining("M\ta"),
     });
     expect((await git("show", "HEAD:a")).trim()).toBe("fixed");
     expect((await git("show", ":a")).trim()).toBe("later");
+  });
+
+  it.each(["branch", "HEAD"])("refuses a changed %s despite identical index contents", async change => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, "a"), "staged");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    if (change === "branch") await git("checkout", "-qb", "other");
+    else await git("commit", "--allow-empty", "--only", "-qm", "new base");
+    const head = await git("rev-parse", "HEAD");
+    await rejects(gitCommit(root, "stale", indexTree), 409, /review/i);
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+    expect(await git("show", ":a")).toBe("staged");
+  });
+
+  it.each(["a", "b"])("commits pre-commit edits to %s through the same live index", async file => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, `#!/bin/sh
+echo fixed > a
+git add a
+echo later > ${file}
+GIT_INDEX_FILE=.git/index git add ${file}
+`, { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+    expect((await git("show", "HEAD:a")).trim()).toBe(file === "a" ? "later" : "fixed");
+    expect((await git("show", `HEAD:${file}`)).trim()).toBe("later");
+    expect((await git("show", `:${file}`)).trim()).toBe("later");
+    expect(await git("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it("uses the checkout index for a reviewed commit", async () => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, ".git/hooks/pre-commit"), '#!/bin/sh\ntest "$GIT_INDEX_FILE" -ef .git/index\n', { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "staged");
+    await git("add", "a");
+    expect(await gitCommit(root, "live", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+  });
+
+  it("reports a successful push even when the fetch refspec excludes its upstream", async () => {
+    const { root, git, remoteGit } = await clone();
+    await git("branch", "--unset-upstream");
+    await git("update-ref", "-d", "refs/remotes/origin/main");
+    await git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
+    await git("commit", "--allow-empty", "-qm", "pushed");
+    expect(await gitPush(root, true, await pushReview(root))).toMatchObject({
+      ok: true, setUpstream: false, output: expect.stringMatching(/could not set.*upstream/i),
+    });
+    expect(await remoteGit("rev-parse", "main")).toBe(await git("rev-parse", "HEAD"));
   });
 
   it("rejects a changed staged snapshot without moving HEAD", async () => {

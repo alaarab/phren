@@ -265,6 +265,30 @@ describe("git routes", () => {
     expect(back.files.find(entry => entry.path === "root.txt" && !entry.staged)).toMatchObject({ status: "M" });
   });
 
+  it.each([true, false])("preserves staged descendants of a rename source (directory present: %s)", async present => {
+    const { root, git } = await repository();
+    await git("mv", "root.txt", "new.txt");
+    const dir = path.join(root, "root.txt");
+    await mkdir(dir);
+    await writeFile(path.join(dir, "child"), "index only");
+    await git("add", "root.txt/child");
+    if (!present) await rm(dir, { recursive: true });
+    expect(await git("status", "--porcelain")).toContain("root.txt -> new.txt");
+    await gitUnstage(root, ["new.txt"]);
+    expect(await git("show", ":root.txt/child")).toBe("index only");
+    expect(await git("ls-files", "new.txt")).toBe("");
+  });
+
+  it("reads staged status and patches without writing tree objects", async () => {
+    const { root, git } = await repository();
+    await writeFile(path.join(root, "root.txt"), "changed");
+    await git("add", "root.txt");
+    const before = await git("count-objects");
+    expect((await gitStatus(root)).staged).toBe(1);
+    expect(JSON.stringify(await repositoryDiff(root))).toContain("+changed");
+    expect(await git("count-objects")).toBe(before);
+  });
+
   it("unstages both sides of a displayed rename", async () => {
     const { root, git } = await repository();
     await git("mv", "root.txt", "new.txt");

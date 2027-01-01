@@ -627,7 +627,13 @@ export async function gitUnstage(cwd: string, paths: unknown): Promise<Json> {
       const { renames } = parseStatus(await git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no"));
       for (const file of [...selected]) {
         const original = renames.get(file);
-        if (original && !selected.includes(original)) selected.push(await repositoryPath(root, original));
+        if (!original || selected.includes(original) || await repositoryPath(root, original) !== original) continue;
+        // A literal directory pathspec still recursively restores its children.
+        const info = await lstat(path.join(root, original)).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (info?.isDirectory() || await git(root, "ls-files", "-z", "--", `:(literal)${original}/`)) continue;
+        selected.push(original);
       }
     }
     const files = selected.map(file => `:(literal)${file}`);

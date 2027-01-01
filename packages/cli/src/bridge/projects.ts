@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { execFile } from "node:child_process";
@@ -67,8 +68,18 @@ export function checkoutGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Bind the staged paths, modes and full blob IDs to their branch and base
+ * without writing tree objects into a possibly read-only repository. */
+export async function stagedFingerprint(root: string): Promise<string> {
+  const [head, branch, changes] = await Promise.all([
+    gitHead(root), git(root, "branch", "--show-current"),
+    git(root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z"),
+  ]);
+  return createHash("sha256").update(JSON.stringify([head, branch, changes])).digest("hex");
+}
+
 // Git replaces its index by rename. Read one copy for the listing, counts,
-// patches and tree id so later staging cannot change what the id covers.
+// patches and fingerprint so later staging cannot change what the id covers.
 const reviewIndex = new AsyncLocalStorage<string>();
 export async function withReviewIndex<T>(root: string, read: () => Promise<T>): Promise<{ data: T; indexTree?: string }> {
   const source = (await git(root, "rev-parse", "--git-path", "index")).replace(/\r?\n$/, "");
@@ -79,12 +90,8 @@ export async function withReviewIndex<T>(root: string, read: () => Promise<T>): 
       if (error.code !== "ENOENT") throw error; // An unborn branch may have no index.
     });
     return await reviewIndex.run(index, async () => {
+      const indexTree = await stagedFingerprint(root).catch(() => undefined);
       const data = await read();
-      // An unresolved merge has no tree yet, but its rows must still be visible.
-      const indexTree = (await git(root, "write-tree").catch(async error => {
-        if (await git(root, "ls-files", "--unmerged", "-z")) return "";
-        throw error;
-      })).trim() || undefined;
       return { data, indexTree };
     });
   } finally { await rm(dir, { recursive: true, force: true }); }

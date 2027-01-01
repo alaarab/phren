@@ -302,7 +302,9 @@ export class PromptDeliveries {
       if (reserving) await auxiliary();
       // A queued snapshot may outlive a cancelled reservation.
       const records = rows.filter((row, i) => row.state !== "typed" || this.records.includes(kept[i]));
-      await atomicInPrivateDir(file, { records, promptClaims, rowDigests, messageDigests });
+      this.writingPrimary = true;
+      try { await atomicInPrivateDir(file, { records, promptClaims, rowDigests, messageDigests }); }
+      finally { this.writingPrimary = false; }
       if (!reserving) await auxiliary();
       this.unsaved = false;
     }).catch(error => {
@@ -310,6 +312,7 @@ export class PromptDeliveries {
       this.unsaved = true;
     });
   }
+  private writingPrimary = false;
   private unsaved = false;
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
@@ -328,7 +331,10 @@ export class PromptDeliveries {
   async requireReservation(refused: AbortController): Promise<void> {
     const deadline = performance.now() + PROMPT_FLUSH_MS;
     if (await this.flushForPrompt(deadline)) return;
+    // The rename can still land before cancellation survives a restart.
+    const uncertain = this.writingPrimary;
     refused.abort();
+    if (uncertain) throw new BridgeError(503, "It is unknown whether the message was sent. Check the conversation before retrying.");
     // Abort queues removal. Give it only the time left in the same budget.
     await this.flushForPrompt(deadline);
     throw new BridgeError(503, "Could not save the message's delivery ID. Nothing was sent.", { promptNotSent: true });
