@@ -520,18 +520,20 @@ export function openChanges(el, ctx) {
     finally { if (state.busy === "commit") state.busy = null; render(); }
   }
 
-  /** The project's own yes to merging, as its release rights say; nothing recorded means no. */
+  /** The repository's own written yes to merging by itself, as the Hook reads it from the release rights. */
   async function mayMerge() {
-    const project = ctx.child ? projectOf(ctx.child) : "";
-    const body = await hookGet(computer, "/v1/authority").catch(() => null);
-    return !!project && !!body?.projects?.some?.(row => row.project === project && row.listed !== false && row.go?.includes?.("merge"));
+    const body = await hookPost(computer, "/v1/git/pulls", scopeBody({ mergeRule: true })).catch(() => null);
+    return body?.mergeAllowed === true;
   }
 
   /** Where a run's request goes, and whether the project lets it merge; the answer arrives while the list is being read. */
   function planRun(status) {
     const pull = branchPull(status, state.pulls);
-    const plan = { branch: status.branch, target: (pull?.state === "OPEN" && pull.base) || status.defaultBranch || status.base?.branch || "the default branch", may: undefined };
-    void mayMerge().then(may => { plan.may = may; if (state.sheet?.steps === plan) render(); });
+    const plan = { branch: status.branch, target: (pull?.state === "OPEN" && pull.base) || status.defaultBranch || status.base?.branch || "the default branch", may: undefined, head: "", error: "" };
+    const redraw = () => { if (state.sheet?.steps === plan) render(); };
+    void hookPost(computer, "/v1/git/log", scopeBody({ limit: 1, ref: `refs/heads/${status.branch}` }))
+      .then(log => { plan.head = log.commits?.[0]?.sha || ""; }, error => { plan.error = error.message || String(error); }).then(redraw);
+    void mayMerge().then(may => { plan.may = may; redraw(); });
     return plan;
   }
 
@@ -544,12 +546,12 @@ export function openChanges(el, ctx) {
     state.sheet = sheet; state.gitMenu = false; state.landed = ""; state.busy = "run";
     render();
     const stopped = () => !visible || state.worktree !== worktree;
-    await runAll(run, { repository, branch, target: steps.target, commit: made && (async () => made), stopped, changed: render,
+    await runAll(run, { repository, branch, target: steps.target, head: from?.head || steps.head, commit: made && (async () => made), stopped, changed: render,
       // The list that was agreed to said "stays with you": a later yes does not change that.
       mayMerge: async () => steps.may !== false && mayMerge(),
       post: (route, body) => hookPost(computer, route, { ...body, ...scope }),
       arm: ({ pull, pulls, method }) => armMerge({ computer, scope, number: pull.number, method, headSha: pull.headSha, repository, remote: pulls.remote,
-        ref: hostTerms(pulls.host).ref, title: pull.title || "", project: projectOf(ctx.child) }) });
+        ref: hostTerms(pulls.host).ref, title: pull.title || "", project: projectOf(ctx.child), automatic: true, base: steps.target }) });
     state.busy = null;
     pullsRequested = false;
     announce();
@@ -579,7 +581,7 @@ export function openChanges(el, ctx) {
     if (state.busy) return;
     state.busy = "push";
     try {
-      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), ...(confirmDefault ? { confirmDefault: true, pushReview: state.confirm.pushReview } : {}) }));
+      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), expectedBranch: state.status?.branch || undefined, ...(confirmDefault ? { confirmDefault: true, pushReview: state.confirm.pushReview } : {}) }));
       if (res && res.ok === false) { state.notice = { title: "The push was refused", message: res.output || "git push failed." }; }
       else { state.landed = `Pushed to ${res.upstream || "origin"}`; state.confirm = null; }
       state.error = "";
@@ -791,7 +793,7 @@ export function openChanges(el, ctx) {
       menu.appendChild(b);
     };
     const files = s.files || [], open = files.filter(f => !f.staged), staged = files.filter(f => f.staged);
-    if (s.branch && !isDefaultBranch(s) && !["done", "merge"].includes(nextStep(s, state.pulls)?.kind)) item("Do all steps in one go", "all", () => files.length ? openCommitSheet(true) : openPlan(s));
+    if (store.can(computer, "gitPinnedPublish") && s.branch && !isDefaultBranch(s) && !["done", "merge"].includes(nextStep(s, state.pulls)?.kind)) item("Do all steps in one go", "all", () => files.length ? openCommitSheet(true) : openPlan(s));
     const plan = planPublish(s, branchPull(s, state.pulls)), next = nextStep(s, state.pulls)?.kind;
     if (plan.push && next !== "push") item("Push", "push", () => doPush(false));
     if (plan.pull?.open && next !== "open") item(`Open ${terms().long}…`, "open", () => openPrSheet(s));
@@ -1962,6 +1964,8 @@ export function openChanges(el, ctx) {
     card.append(div("chg-sheet-h", "Do all steps in one go"), div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child)].filter(Boolean).join(" · ")), renderPlan(s.steps, false));
     const actions = div("chg-sheet-actions");
     actions.append(button("Cancel", "chg-btn stage", close), button("Do all steps", "chg-btn commit", () => startRun(s.steps, s.status)));
+    actions.lastChild.disabled = !s.steps.head;
+    if (s.steps.error) card.append(div("chg-error", s.steps.error));
     card.append(actions); sheet.append(card);
     return sheet;
   }

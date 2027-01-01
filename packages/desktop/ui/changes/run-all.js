@@ -3,6 +3,7 @@
 // keeps what is done. Merging needs the project's own yes and real checks.
 import { capitalize, hostTerms, mergeMethods } from "../git-review.js";
 import { branchPull } from "./git-card.js";
+import { noAnswer } from "../shell/merge-when-green.js";
 import { isDefaultBranch } from "./util.js";
 
 const CHECK_LOOKS = 10;
@@ -17,7 +18,7 @@ export function runPlan({ commit, branch, target, host, may }) {
 /** `done` holds the steps an earlier, stopped run has finished. */
 export function createRun({ commit, host, done = [] }) {
   const term = hostTerms(host);
-  const run = { stop: false, ended: "", note: "", at: null, url: "", more: false, steps: [
+  const run = { stop: false, ended: "", note: "", at: null, head: "", url: "", more: false, steps: [
     { key: "commit", label: "Commit", state: commit ? "" : "skipped", text: commit ? "" : "Nothing to commit" },
     { key: "push", label: "Push", state: "", text: "" }, { key: "open", label: `Open ${term.long}`, state: "", text: "" },
     { key: "merge", label: "Merge", state: "", text: "" } ] };
@@ -25,8 +26,9 @@ export function createRun({ commit, host, done = [] }) {
   return run;
 }
 
-/** `post(route, body)` is bound to one checkout for the whole run. */
-export async function runAll(run, { post, commit, repository, branch, target, mayMerge, arm, stopped, changed, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
+/** `post(route, body)` is bound to one checkout for the whole run, `head` to the
+ * commit the person saw; a commit made here takes its place. */
+export async function runAll(run, { post, commit, repository, branch, target, head, mayMerge, arm, stopped, changed, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
   const step = key => run.steps.find(row => row.key === key);
   const set = (key, state, text) => { Object.assign(step(key), { state, text }); run.at = state === "busy" ? key : null; changed(); };
   const end = (kind, note) => { run.ended = kind; run.note = note; run.at = null; changed(); return run; };
@@ -43,18 +45,22 @@ export async function runAll(run, { post, commit, repository, branch, target, ma
       begin("commit", "Committing…");
       const made = await commit();
       if (!made?.ok) return refuse(made?.message || "The commit was refused.");
+      head = made.sha;
       set("commit", "done", `Committed${made.short ? ` · ${made.short}` : ""}`);
       if (halted("The commit is on this computer; nothing was pushed.")) return run;
     }
     const status = await post("/v1/git/status", {});
     if (status.repository !== repository || status.branch !== branch) return end("failed", "The checkout moved to another branch. Nothing more was done.");
     current = "push";
-    // What is about to be pushed is the only commit this run may merge.
-    const head = (await post("/v1/git/log", { limit: 1 })).commits?.[0]?.sha;
+    // Only the commit the person saw is pushed, opened and merged by this run.
+    run.head = head || "";
+    const tip = (await post("/v1/git/log", { limit: 1, ref: `refs/heads/${branch}` })).commits?.[0]?.sha;
+    if (!head || tip !== head) return end("failed", "Another commit was added to this branch meanwhile. Look at it, then start again. Nothing more was done.");
+    const expected = { expectedRepository: repository, expectedBranch: branch, expectedHead: head };
     if (isDefaultBranch(status)) return end("stopped", `${branch} is the main branch. Push it yourself.`);
     if (!status.upstream || status.ahead > 0) {
       begin("push", "Pushing…");
-      const sent = await post("/v1/git/push", { expectedRepository: repository });
+      const sent = await post("/v1/git/push", expected);
       if (sent?.ok === false) return refuse(sent.output || "The push was refused.");
     }
     set("push", "done", "Pushed");
@@ -67,7 +73,7 @@ export async function runAll(run, { post, commit, repository, branch, target, ma
     const open = () => { const pull = branchPull(status, pulls); return pull && pull.state !== "MERGED" && pull.state !== "CLOSED" ? pull : null; };
     if (!open()) {
       set("open", "busy", "Opening…");
-      const made = await post("/v1/git/pr", { draft: false, expectedRepository: repository, head: branch });
+      const made = await post("/v1/git/pr", { draft: false, ...expected });
       if (!made?.ok) return refuse(made?.message || made?.output || `The ${term.long} was not opened.`);
       run.url = made.url || "";
     }
@@ -91,6 +97,7 @@ export async function runAll(run, { post, commit, repository, branch, target, ma
       }
       if (pull?.draft || pull?.conflicts || pull?.mergeState === "DIRTY") return refuse(pull.draft ? "It is still a draft." : "Resolve the conflicts first.");
       if (pull?.checks === "failing") return refuse("A check failed.");
+      // Green or not is decided by the watch, which looks more than once.
       if (pull?.headSha && (pull.checks === "passing" || pull.checks === "pending")) {
         arm({ pull, pulls, method: mergeMethods(pulls.host)[0][0] });
         set("merge", "waiting", "When checks pass");
@@ -103,7 +110,9 @@ export async function runAll(run, { post, commit, repository, branch, target, ma
       await wait(3000);
     }
   } catch (error) {
-    if (run.at) Object.assign(step(run.at), { state: "failed", text: "Not done" });
+    const asked = run.at && run.at !== "commit" && noAnswer(error);
+    if (run.at) Object.assign(step(run.at), { state: "failed", text: asked ? "No answer" : "Not done" });
+    if (asked) return end("failed", "No answer came back, so this step may have happened. Look again before repeating it.");
     return end("failed", error?.status === 409 && error.body?.defaultBranch ? `${error.body.defaultBranch} is the main branch. Push it yourself.` : error?.message || String(error));
   }
 }

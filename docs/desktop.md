@@ -178,8 +178,11 @@ Merge, or Merge when checks pass. **⋯** holds the rest. Commit opens a window
 with the files to tick; the checkout is read again before the commit, and a
 change since the list was shown comes back for another look. **Do all steps in
 one go** runs commit, push, open and merge in order, never on the default
-branch. It merges only when the project lists `merge` under `go` in its release
-rights, and then only after the checks pass. The steps and the target branch
+branch. It publishes only the commit you saw: another commit or branch there stops it.
+It merges only when the release rights of this repository's project say `go`
+for merging in writing, asked again right before the merge, and only after the
+same checks, at least one of them a real success, were green in two reads a
+minute apart. The steps and the target branch
 are listed first and asked about once. Stopping or a failure keeps the steps
 already done, and **Continue** goes on from there.
 

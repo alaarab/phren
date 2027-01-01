@@ -48,6 +48,21 @@ const mr = { iid: 12, title: "Cache the stats run", source_branch: "feature", ta
 const BASE = "https://gitlab.example.com/api/v4/projects/team%2Fsub%2Fapp";
 
 describe("GitLab requests", () => {
+  it.each([["the head itself", "new", [], undefined], ["a merged result of it", "merged", ["base", "new"], undefined], ["the commit before", "old", ["older"], false]])("says whether the pipeline belongs to the head: %s", async (_, sha, parents, current) => {
+    token();
+    fakeFetch(({ url }) => {
+      if (url.includes("state=opened")) return { json: [] };
+      if (url.includes("source_branch=feature")) return { json: [mr] };
+      if (url === `${BASE}/merge_requests/12`) return { json: { ...mr, sha: "new", head_pipeline: { id: 77, sha, status: "success" } } };
+      if (url.startsWith(`${BASE}/pipelines/77/jobs`)) return { json: [{ name: "lint", status: "success" }] };
+      if (url === `${BASE}/repository/commits/${sha}`) return { json: { id: sha, parent_ids: parents } };
+      return undefined;
+    });
+    const { current: found } = await gitlab.list(ROOT, "feature", host("https://gitlab.example.com/team/sub/app"));
+    expect(found).toMatchObject({ checks: "passing" });
+    expect((found as { checksCurrent?: boolean }).checksCurrent).toBe(current);
+  });
+
   it("lists an encoded nested project path, within the provider's own limits", async () => {
     token();
     const seen = fakeFetch(({ url }) => {

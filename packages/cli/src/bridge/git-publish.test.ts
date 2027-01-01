@@ -347,6 +347,31 @@ GIT_INDEX_FILE=.git/index git add ${file}
   });
 
   // The fake gh is a /bin/sh script, which Windows cannot execute.
+  it.skipIf(process.platform === "win32")("publishes only the branch and commit the client looked at", async () => {
+    const { root, git, remoteGit } = await clone();
+    await git("checkout", "-q", "-b", "feature/seen");
+    await git("commit", "-q", "--allow-empty", "-m", "Seen");
+    const head = (await git("rev-parse", "HEAD")).trim();
+    await git("commit", "-q", "--allow-empty", "-m", "Nobody saw this");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    await git("reset", "-q", "--hard", head);
+    await git("checkout", "-q", "-b", "feature/other");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    expect((await remoteGit("branch", "--list", "feature/*")).trim()).toBe("");
+
+    await git("checkout", "-q", "feature/seen");
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    expect(await gitPush(root, undefined, undefined, { branch: "feature/seen", head })).toMatchObject({ ok: true, setUpstream: true, upstream: "origin/feature/seen" });
+    expect((await remoteGit("rev-parse", "feature/seen")).trim()).toBe(head);
+    expect((await git("rev-parse", "--abbrev-ref", "feature/seen@{upstream}")).trim()).toBe("origin/feature/seen");
+    // Past both checks: gh is asked, and is not signed in.
+    expect(await gitPullRequest(root, false, { branch: "feature/seen", head })).toMatchObject({ ok: false, reason: "auth" });
+    await git("checkout", "-q", "main");
+    await git("commit", "-q", "--allow-empty", "-m", "On main");
+    await expect(gitPush(root, undefined, undefined, { branch: "main", head: (await git("rev-parse", "HEAD")).trim() })).rejects.toMatchObject({ status: 409, details: { defaultBranch: "main" } });
+  });
+
   it.skipIf(process.platform === "win32")("reports a missing or signed-out gh, and opens or finds the branch's pull request", async () => {
     const { root, git } = await clone();
     await git("checkout", "-q", "-b", "feature/pr");

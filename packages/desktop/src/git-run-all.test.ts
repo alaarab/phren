@@ -14,9 +14,9 @@ function setup({ status = {}, current = [null, pull()] as (object | null)[], may
     if (route.endsWith("/pulls")) return { available: true, repository: "/w", remote: "r", host: github, current: current[Math.min(looks++, current.length - 1)] };
     return { ok: true, url: "https://github.com/x/y/pull/7" };
   };
-  const arm = vi.fn(), commit = vi.fn(async () => ({ ok: true, short: "b4f28d1" }));
+  const arm = vi.fn(), commit = vi.fn(async () => ({ ok: true, short: "b4f28d1", sha: "abc" }));
   const run = createRun({ commit: true, host: github });
-  const go = ({ run: other, ...extra }: Record<string, unknown> = {}) => runAll((other ?? run) as typeof run, { post, commit, repository: "/w", branch: "topic", mayMerge: async () => may, arm, stopped: () => false, changed: () => {}, wait: async () => {}, ...extra });
+  const go = ({ run: other, ...extra }: Record<string, unknown> = {}) => runAll((other ?? run) as typeof run, { post, commit, repository: "/w", branch: "topic", head: "abc", mayMerge: async () => may, arm, stopped: () => false, changed: () => {}, wait: async () => {}, ...extra });
   const routes = () => calls.map(([route]) => route.replace("/v1/git/", "")).filter(route => route !== "log");
   const states = () => run.steps.map(s => s.state);
   return { run, go, routes, states, arm, commit, calls };
@@ -29,7 +29,7 @@ describe("all steps in one go", () => {
     expect(t.routes()).toEqual(["status", "push", "pulls", "pr", "pulls"]);
     expect(t.states()).toEqual(["done", "done", "done", "waiting"]);
     expect(t.arm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pull: expect.objectContaining({ headSha: "abc" }) }));
-    expect(t.calls.filter(([r]) => r.endsWith("/push") || r.endsWith("/pr")).every(([, b]) => b.expectedRepository === "/w")).toBe(true);
+    expect(t.calls.filter(([r]) => r.endsWith("/push") || r.endsWith("/pr")).every(([, b]) => b.expectedRepository === "/w" && b.expectedBranch === "topic" && b.expectedHead === "abc")).toBe(true);
   });
   it("never merges without the project's yes", async () => {
     const t = setup({ may: false, current: [pull({ checks: "passing", mergeState: "CLEAN" })] });
@@ -48,6 +48,21 @@ describe("all steps in one go", () => {
     expect(never.arm).not.toHaveBeenCalled();
     expect(never.run.note).toContain("does not show this commit yet");
   });
+  it("publishes nothing when the agent committed in between", async () => {
+    const t = setup({ head: "agents" });
+    await t.go();
+    expect(t.routes()).toEqual(["status"]);
+    expect(t.run).toMatchObject({ ended: "failed", note: expect.stringContaining("Another commit was added") });
+    const plain = setup({ head: "agents" });
+    await plain.go({ commit: null });
+    expect(plain.routes()).toEqual(["status"]);
+  });
+  it("does not call a step undone when its answer was lost", async () => {
+    const t = setup({ onPost: route => { if (route.endsWith("/push")) throw new TypeError("fetch failed"); } });
+    await t.go();
+    expect(t.run.steps[1]).toMatchObject({ state: "failed", text: "No answer" });
+    expect(t.run.note).toContain("may have happened");
+  });
   it("does not take missing checks for green", async () => {
     const t = setup({ current: [pull({ checks: "", mergeState: "CLEAN" })] });
     await t.go();
@@ -64,7 +79,7 @@ describe("all steps in one go", () => {
     let halt = () => {};
     const t = setup({ onPost: route => { if (route.endsWith("/" + at)) halt(); } });
     halt = () => { t.run.stop = true; };
-    if (at === "commit") t.commit.mockImplementation(async () => { halt(); return { ok: true, short: "b4f28d1" }; });
+    if (at === "commit") t.commit.mockImplementation(async () => { halt(); return { ok: true, short: "b4f28d1", sha: "abc" }; });
     await t.go();
     expect(t.routes()).toEqual(routes);
     expect(t.run.ended).toBe("stopped");
@@ -106,10 +121,10 @@ describe("all steps in one go", () => {
     expect(main.run.note).toContain("Push it yourself");
   });
   it("keeps what is done when a step fails", async () => {
-    const t = setup({ onPost: route => { if (route.endsWith("/push")) throw new Error("No network"); } });
+    const t = setup({ onPost: route => { if (route.endsWith("/push")) throw Object.assign(new Error("The remote refused it"), { status: 409 }); } });
     await t.go();
     expect(t.states()).toEqual(["done", "failed", "", ""]);
-    expect(t.run).toMatchObject({ ended: "failed", note: "No network" });
+    expect(t.run).toMatchObject({ ended: "failed", note: "The remote refused it" });
   });
   it("uses the request that is already open", async () => {
     const t = setup({ status: { upstream: "origin/topic", ahead: 0 }, current: [pull()] });

@@ -174,10 +174,10 @@ test("an answer for the main checkout never lands in a worker's worktree", async
   await page.evaluate(() => (window as any).pane.showGroup("history"));
   await page.locator('#pane [data-view="worktrees"]').click();
   await page.locator("#pane .chg-wt-row").click();
-  await expect(page.locator("#pane .chg-bb-pr")).toHaveText("#22");
+  await expect(page.locator("#pane .chg-bb-pr")).toContainText("#22");
   g.open();
   await page.waitForTimeout(300);
-  await expect(page.locator("#pane .chg-bb-pr")).toHaveText("#22");
+  await expect(page.locator("#pane .chg-bb-pr")).toContainText("#22");
 });
 
 test("the commit opened last is the one shown", async ({ page }) => {

@@ -22,7 +22,10 @@ async function open(page: Page, { go = [] as string[], branch = "" } = {}) {
   const at = new Date().toISOString();
   h = await startHarness("git-card", {
     overviewFrames: [overviewFrame([chatRow("tides", "Keep midnight tides", "done", { label: "tide-notes", project: "tide-notes", cwd: "/Users/you/phren", lastChangedAt: at, lastReply: "Midnight now stays in the list." })])],
-    routes: { ...git.routes, "GET /v1/authority": () => ({ json: { source: "phren", projects: [{ project: "phren", listed: go.length > 0, go, ask: [] }] } }) },
+    routes: { ...git.routes, "POST /v1/git/pulls": (req, body) => {
+      const answer = git.routes["POST /v1/git/pulls"]!(req, body) as { json: object };
+      return { ...answer, json: { ...answer.json, ...((body as { mergeRule?: boolean })?.mergeRule ? { mergeAllowed: go.includes("merge") } : {}) } };
+    } },
   });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();

@@ -441,7 +441,8 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
       // when the host's tool picked it, else the remote's. With no requests listed there is no card to bind.
       const { repository: listed, ...rest } = list;
       const remote = host.domain ? listed ?? host.webUrl : null;
-      return { ...rest, branch: branch || null, host, remote: remote ? normalizeRemote(remote) : null };
+      // `readAt`: a cached answer is not a second look.
+      return { ...rest, branch: branch || null, host, remote: remote ? normalizeRemote(remote) : null, readAt: Date.now() };
     })).then(list => ({
       // Outside the cache, which worktrees of one repository share: this checkout, what `expectedRepository` is checked against.
       ...list, repository: root,
