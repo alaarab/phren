@@ -61,6 +61,26 @@ async function untrackedCounts(root: string, rel: string): Promise<Partial<Count
   return [...parseNumstat(out).values()][0] ?? { additions: 0, deletions: 0, binary: false, countsComplete: true };
 }
 
+function parseStatus(raw: string) {
+  const staged = new Map<string, string>(), unstaged = new Map<string, string>(), untracked: string[] = [];
+  const renames = new Map<string, string>();
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const row = tokens[i]; if (!row) continue;
+    const xy = row.slice(0, 2), file = row.slice(3);
+    if (xy === "??") untracked.push(file);
+    else {
+      if (xy[0] !== " ") staged.set(file, xy[0]);
+      if (xy[1] !== " ") unstaged.set(file, xy[1]);
+      if (/[RC]/.test(xy)) {
+        const original = tokens[++i];
+        if (xy[0] === "R" && original) renames.set(file, original);
+      }
+    }
+  }
+  return { staged, unstaged, untracked, renames };
+}
+
 /** Status, rather than diff alone, owns membership (including conflicts and
  * intent-to-add). Normal mode collapses wholly untracked directories. */
 async function collect(root: string) {
@@ -76,20 +96,8 @@ async function collect(root: string) {
     git(root, ...NO_DIFF, "--cached", "--numstat", "-z"),
     git(root, ...NO_DIFF, "--numstat", "-z"),
   ]);
-  const staged = new Map<string, string>(), unstaged = new Map<string, string>(), untracked: string[] = [];
-  const tokens = raw.split("\0");
-  for (let i = 0; i < tokens.length; i++) {
-    const row = tokens[i]; if (!row) continue;
-    const xy = row.slice(0, 2), file = row.slice(3);
-    if (xy === "??") untracked.push(file);
-    else {
-      if (xy[0] !== " ") staged.set(file, xy[0]);
-      if (xy[1] !== " ") unstaged.set(file, xy[1]);
-      if (/[RC]/.test(xy)) i++;
-    }
-  }
-  return { branch, upstream, ahead, behind, staged, unstaged,
-    stagedStats: parseNumstat(stagedCounts), unstagedStats: parseNumstat(unstagedCounts), untracked };
+  return { branch, upstream, ahead, behind, ...parseStatus(raw),
+    stagedStats: parseNumstat(stagedCounts), unstagedStats: parseNumstat(unstagedCounts) };
 }
 
 /** The remote's default branch as its `HEAD` records it. With no recorded
@@ -624,8 +632,16 @@ export async function gitUnstage(cwd: string, paths: unknown): Promise<Json> {
   const root = await repository(cwd);
   treeCache.delete(root);
   try {
-    const files = (await repositoryPaths(root, paths)).map(file => `:(literal)${file}`);
+    const selected = await repositoryPaths(root, paths);
     const hasHead = await gitHead(root);
+    if (hasHead) {
+      const { renames } = parseStatus(await git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no"));
+      for (const file of [...selected]) {
+        const original = renames.get(file);
+        if (original && !selected.includes(original)) selected.push(await repositoryPath(root, original));
+      }
+    }
+    const files = selected.map(file => `:(literal)${file}`);
     if (hasHead) await git(root, "restore", "--staged", "--", ...files);
     else await git(root, "rm", "--force", "--cached", "--", ...files);
     return { ok: true };

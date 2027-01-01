@@ -247,6 +247,16 @@ describe("git routes", () => {
     expect(back.files.find(entry => entry.path === "root.txt" && !entry.staged)).toMatchObject({ status: "M" });
   });
 
+  it("unstages both sides of a displayed rename", async () => {
+    const { root, git } = await repository();
+    await git("mv", "root.txt", "new.txt");
+    const [row] = (await gitStatus(root)).files;
+    expect(row).toMatchObject({ path: "new.txt", status: "R", staged: true });
+    await gitUnstage(root, [row.path]);
+    expect(await git("diff", "--cached", "--name-status")).toBe("");
+    expect((await readFile(path.join(root, "new.txt"), "utf8")).trim()).toBe("one");
+  });
+
   it.each(["root.txt", "new.txt"])("refuses discard after another save to %s", async file => {
     const { root } = await repository();
     await writeFile(path.join(root, file), "reviewed");
