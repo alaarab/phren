@@ -11,6 +11,7 @@ import { runsButton } from "./sections/forge.js";
 import { isShown, watchShown } from "./shown.js";
 import { hookGet, hookPost, readRepoFile } from "./api.js";
 import { store, projectOf } from "./shell/store.js";
+import { hookDrift, updateCommand } from "./shell/hook-drift.js";
 import { noteOwnAction } from "./shell/ci-watch.js";
 import { ADDED_FILE_MAX_LINES, additionHunks, parsePatch, wordSegments } from "./patch.js";
 import { hostTokenError, tokenDestinationText } from "./project-host-token.js";
@@ -226,7 +227,19 @@ export function openChanges(el, ctx) {
   }
 
   // "Loading…" fades in late (styles.js), so a quick answer never flashes it.
-  const loadingNote = () => div("chg-empty" + (state.error ? "" : " chg-wait"), state.error || "Loading…");
+  // A view that could not load says why, with what helps: the update command, or another try.
+  function loadingNote() {
+    if (!state.error) return div("chg-empty chg-wait", "Loading…");
+    const note = div("chg-empty", state.error);
+    const { newest } = hookDrift(store.merged?.computers ?? []);
+    if (!state.outdated) note.appendChild(button("Try again", "chg-btn", () => void refresh()));
+    else if (newest) {
+      const copy = button("Copy the update command", "chg-btn", () => { void navigator.clipboard.writeText(updateCommand(newest)).then(() => toast("Copied. Run it on that computer.")); });
+      copy.title = updateCommand(newest);
+      note.appendChild(copy);
+    }
+    return note;
+  }
 
   function toast(text) {
     state.copyToast = text;
@@ -321,6 +334,7 @@ export function openChanges(el, ctx) {
       loadPullsQuiet();
     } catch (e) {
       if (e === SUPERSEDED || mine !== run) return;
+      state.outdated = e.code === "route-not-found";
       state.error = e.message || String(e);
     }
     render();
@@ -374,7 +388,7 @@ export function openChanges(el, ctx) {
     // Answers go to the commit they were asked for, which may no longer be the open one.
     const commit = state.commit = { sha, data: null, error: "" };
     try { commit.data = await hookPost(computer, "/v1/git/show", scopeBody({ sha })); }
-    catch (e) { commit.error = e.status === 404 && /Unknown Phren Hook route/.test(e.message) ? "Update Phren on this computer to open commits." : e.message || String(e); }
+    catch (e) { commit.error = e.code === "route-not-found" ? "Update Phren on this computer to open commits." : e.message || String(e); }
   }
 
   // The branch's pull request drives the footer's PR action; best effort.
@@ -524,7 +538,7 @@ export function openChanges(el, ctx) {
   }
 
   function newerHook(e, what) {
-    if (e && e.status === 404 && /Unknown Phren Hook route/.test(e.message || "")) {
+    if (e && e.code === "route-not-found") {
       return `Update Phren on ${computer} to ${what === "checkout" ? "switch branches" : what} from the desktop.`;
     }
     return (e && e.message) || String(e);
@@ -636,7 +650,7 @@ export function openChanges(el, ctx) {
     if (!staged.length && !changed.length) {
       const empty = div("chg-empty");
       empty.appendChild(div("chg-empty-check", "✓"));
-      empty.appendChild(div("", "Working tree clean"));
+      empty.appendChild(div("", "Nothing uncommitted"));
       body.appendChild(empty);
       return body;
     }
@@ -1094,7 +1108,7 @@ export function openChanges(el, ctx) {
   function renderSession() {
     const body = div("chg-body");
     const res = state.session;
-    if (!res) { body.appendChild(div("chg-empty" + (state.error ? "" : " chg-wait"), state.error ? newerHook({ status: /Unknown Phren Hook route/.test(state.error) ? 404 : 0, message: state.error }, "review this session's changes") : "Loading…")); return body; }
+    if (!res) { body.appendChild(loadingNote()); return body; }
     const files = res.files || [];
     if (!files.length) {
       const empty = div("chg-empty");
@@ -1598,7 +1612,7 @@ export function openChanges(el, ctx) {
     if (!rows.length) {
       const empty = div("chg-empty");
       empty.appendChild(div("chg-empty-icon", "⑂"));
-      empty.appendChild(div("", "No other worktrees"));
+      empty.appendChild(div("", "No workers of this agent"));
       body.appendChild(empty);
       return body;
     }

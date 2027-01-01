@@ -244,6 +244,7 @@ test("Mirror tab keeps every tab open while a file has unsaved changes", async (
   await page.keyboard.type("app");
   await page.locator(".ed-quick-item", { hasText: "src/app.ts" }).click();
   await dirtyFile(page);
+  await page.locator(".layout-more").click();
   await page.locator('.layout-btn[data-act="mirror"]').click();
   await expect(page.locator(".pt-toast")).toContainText("Save or close src/app.ts first");
   await expect(page.locator(".doc-tab-file .doc-tab-title")).toHaveText(/^\u25cf /);

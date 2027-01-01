@@ -378,6 +378,7 @@ test("tiles split, move and swap like Herdr panes; a session switches to its con
   await expect(page.locator(".tile")).toHaveCount(1);
 
   // Split side by side, then move the active session into the new tile.
+  await page.locator(".layout-more").click();
   await page.locator(".layout-btn", { hasText: "Split →" }).click();
   await expect(page.locator(".tile")).toHaveCount(2);
   await page.locator(".tile").first().locator(".doc-tab", { hasText: "Ship release" }).click();
@@ -1584,15 +1585,16 @@ for (const width of [320, 360, 390, 420]) {
   });
 }
 
-test("a wide window keeps the pane actions in the bar and the Changes panel open", async ({ page }) => {
+test("a wide window keeps the pane actions in one menu and the Changes panel open", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 844 });
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
   await expect(page.locator(".chat-title")).toHaveText("Fix login");
   await expect(page.locator("#side")).toBeVisible();
-  await expect(page.locator(".layout-more")).toBeHidden();
   await expect(page.locator(".layout-panel")).toBeHidden();
+  await expect(page.locator(".layout-actions")).toBeHidden();
+  await page.locator(".layout-more").click();
   for (const act of ["mirror", "terminal", "split-right", "split-down", "zoom"]) await expect(page.locator(`.layout-actions [data-act="${act}"]`)).toBeVisible();
 });
 
@@ -1604,7 +1606,7 @@ async function openNarrowChat(page: import("@playwright/test").Page, width: numb
   await expect(page.locator(".chat-title")).toHaveText(title);
 }
 
-test("the narrow pane actions are a keyboard menu", async ({ page }) => {
+test("the pane actions are a keyboard menu", async ({ page }) => {
   await openNarrowChat(page, 390);
   const more = page.locator(".layout-more");
   const menu = page.locator(".layout-actions");
@@ -1699,10 +1701,9 @@ test("crossing the narrow breakpoint restores the wide layout and closes the nar
   await page.locator(".layout-more").click();
   await expect(page.locator(".layout-actions")).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 844 });
-  await expect(page.locator(".layout-actions")).toBeVisible(); // the wide bar's own buttons
+  await expect(page.locator(".layout-actions")).toBeHidden();
   await expect(page.locator(".layout-bar")).not.toHaveClass(/more-open/);
   await expect(page.locator("#side")).toBeVisible();
-  await expect(page.locator(".layout-actions")).toHaveAttribute("role", "group");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#side")).toBeHidden();
   await expect(page.locator(".layout-panel")).toHaveAttribute("aria-expanded", "false");

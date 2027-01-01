@@ -136,6 +136,7 @@ test("screenshots", async ({ page }) => {
 
   // Tiles: two chats side by side.
   await openRow(page, "Ship release");
+  await page.locator(".layout-more").click();
   await page.locator(".layout-btn", { hasText: "Split →" }).click();
   await expect(page.locator(".tile")).toHaveCount(2);
   await openRow(page, "Compress the hero image");

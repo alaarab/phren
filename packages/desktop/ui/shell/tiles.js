@@ -133,7 +133,13 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     if (root.kind === "split") root.el.style.flex = "";
     for (const l of leaves()) l.el.classList.toggle("tile-focused", l === focused && leaves().length > 1);
     rootEl.classList.toggle("tiles-zoomed", zoomed);
-    for (const l of leaves()) l.el.classList.toggle("tile-zoom-target", zoomed && l === focused);
+    // The tile in the top right corner leaves room for the pane actions (agents.js).
+    let corner = zoomed ? focused : root;
+    while (corner.kind === "split") corner = corner.dir === "row" ? corner.b : corner.a;
+    for (const l of leaves()) {
+      l.el.classList.toggle("tile-zoom-target", zoomed && l === focused);
+      l.el.classList.toggle("tile-corner", l === corner);
+    }
   }
 
   function focus(leaf) {

@@ -166,13 +166,15 @@ async function fill(body, computer, project) {
 
   const findings = findingsR.status === "fulfilled" && Array.isArray(findingsR.value.items) ? findingsR.value.items.slice() : [];
   findings.sort((a, b) => (String(b.date ?? "") < String(a.date ?? "") ? -1 : String(b.date ?? "") > String(a.date ?? "") ? 1 : 0));
-  renderFindings(section(body, "Recent findings", findings.length || undefined), findings.slice(0, 8));
+  const findingBox = section(body, "Recent findings", findings.length || undefined);
+  if (findingsR.status === "rejected") findingBox.append(el("div", "knows-empty", "Phren's memory of this project could not be read."));
+  else renderFindings(findingBox, findings.slice(0, 8));
 
 
   const topics = topicsR.status === "fulfilled" && Array.isArray(topicsR.value.topics) ? topicsR.value.topics.slice() : [];
   topics.sort((a, b) => topicCount(b) - topicCount(a));
   const topicBox = section(body, "Topics", topics.length || undefined);
-  if (!topics.length) topicBox.append(el("div", "knows-empty", "No topics yet."));
+  if (!topics.length) topicBox.append(el("div", "knows-empty", topicsR.status === "rejected" ? "The topics could not be read." : "No topics yet."));
   else for (const topic of topics.slice(0, 14)) topicBox.append(topicRow(topic));
 }
 
