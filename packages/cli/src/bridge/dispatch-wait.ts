@@ -168,6 +168,8 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       displaced = { at: returned.at, turn: typeof turn === "string" ? turn : undefined,
         since: typeof observed.since === "string" ? observed.since : undefined };
     }
+    // A peek can beat the receipt. Fill in its missing key only for that timestamp.
+    if (displaced && displaced.at === returned?.at && typeof turn === "string") displaced.turn ??= turn;
     const reread = displaced?.turn && displaced.at === returned?.at && displaced.turn === turn
       && (local ? completedTurn(worker) === turn
         : observed.state === state && displaced.since && typeof observed.since === "string" && observed.since > displaced.since);

@@ -104,6 +104,21 @@ describe("dispatch wait", () => {
     expect(acked).toEqual([{ dispatch: id, at }]);
   });
 
+  it("matches a Stop whose key reaches the receipt after the peek", async () => {
+    const endedAt = "2026-11-08T09:59:59.000Z";
+    const result = { id, state: "done", at };
+    let probes = 0;
+    const { code } = await run(async route => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target,
+        returned: probes ? { ...result, turn: workerTurnKey({ endedAt, stopSeq: 2 }) } : undefined }] };
+      if (route.includes("peek")) return { returns: [result] };
+      if (route.endsWith("/ack")) return {};
+      return { workers: [++probes === 1 ? { state: "working" } : { state: "done", endedAt, stopSeq: 2 }] };
+    });
+    expect(code).toBe(0);
+    expect(probes).toBe(2);
+  });
+
   it("requires the same Stop sequence before settling a completed idle probe", async () => {
     const endedAt = "2026-11-08T09:59:59.000Z";
     const returned = { state: "done", at, turn: workerTurnKey({ endedAt, stopSeq: 2 }) };
