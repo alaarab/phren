@@ -987,6 +987,8 @@ alone.
 
 ## Pull and merge requests: GitHub, GitLab and gitboy
 
+See [Git accounts](git-accounts.md) for the per-computer account list, GitHub Enterprise tokens, GitLab device sign-in and how the Hook remembers a host and an account.
+
 The Changes screen shows the branch's pull or merge request with its checks or
 pipeline, review and merge state, and can open and merge it. The Hook reads the
 host from the remote's URL; name a self-hosted one with

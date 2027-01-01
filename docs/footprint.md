@@ -228,6 +228,8 @@ in parts held under `uploads/<conversation>/.parts/<upload>/` and removed after
 are removed on the next upload. Activity stores status and project metadata,
 not conversation text. See [Phren Hook](phren-hook.md).
 
+[Git accounts](git-accounts.md) use private `<bridge>/git-hosts.json` (mode 0600), `git-domains/` for host choices, `git-repositories/` for repository account IDs and `git-disconnected/` for external logins disconnected here. All four live under the local bridge directory.
+
 The optional `<bridge>/gitboy-webhooks.json` and its referenced secret files are
 private (0600), local configuration for loopback-only gitboy push sync. No file
 means no receiver. Push-sync delivery IDs and listener health outcomes are held
