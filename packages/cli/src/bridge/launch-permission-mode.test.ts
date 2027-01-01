@@ -106,6 +106,28 @@ describe("launching in a permission mode", () => {
     } finally { undo(); }
   });
 
+  it("discards a shell observation that overlaps a successful start", async () => {
+    let attempts = 0, running = false;
+    let finish!: () => void;
+    const started = new Promise<void>(resolve => { finish = resolve; });
+    const undo = setTerminalProvider({
+      kind: "fake",
+      startAgent: async () => { attempts++; await started; running = true; },
+      processes: async () => {
+        const foregroundPids = running ? [11] : [10];
+        finish();
+        return { shellPid: 10, foregroundPids };
+      },
+      snapshot: async () => ({ panes: [{ pane_id: "w1:p1", agent: running ? "codex" : undefined, agent_status: running ? "idle" : "unknown" }] }),
+      readScreen: async () => "$ ",
+    } as unknown as TerminalProvider);
+    try {
+      await expect(launchSession("default", { cwd, label: "Delayed", kind: "codex" },
+        { into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" } })).resolves.toMatchObject({ ok: true });
+      expect(attempts).toBe(1);
+    } finally { undo(); }
+  });
+
   it("waits for a delayed Codex start without retrying it", async () => {
     vi.useFakeTimers();
     let attempts = 0, running = false;
