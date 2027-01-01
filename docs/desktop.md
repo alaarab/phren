@@ -122,6 +122,14 @@ checks are tabs of its page; the same across all projects (Code, CI, Trains) and
 all computers (Previews, Browsers) opens from ⌘K. ⌘1 to ⌘8 open the pages of the list, ⌘9
 Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
+An agent that asks for you has two lines: its title, and under it the branch and
+why: its question, a result you have not looked at, or what stopped it, such as
+**Stopped: usage limit, back 5:10 PM**. On Home such an agent has the button that
+fits: **Continue at 5:10 PM**, **Try again** or **Sign in**. A working agent has one line. What is finished and looked at, or idle with nothing new, stands in
+one line at the foot of the agents, such as **12 done**. Press it to see them; a
+row comes back by itself when something happens. Pinned chats, chats with a draft
+and the open chat stay where they are.
+
 | Section | What it holds |
 |---|---|
 | Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open requests, outstanding checks, issues, the scheduled prompts due in the next 12 hours (Next) |

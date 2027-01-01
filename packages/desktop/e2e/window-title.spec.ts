@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -15,6 +15,7 @@ test("the window title follows the active chat, its rename, the section and the 
   h = await startHarness("window-title", { overviewFrames: [frame("Alpha chat")] });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(3);
   await expect(page).toHaveTitle("Agents — Phren");
 
@@ -40,6 +41,7 @@ test("the window title follows the active chat, its rename, the section and the 
   await page.locator(".section-pill", { hasText: "Projects" }).click();
   await expect(page).toHaveTitle("(1) Projects — Phren");
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page).toHaveTitle("(1) Alpha renamed — Phren");
 
   h.hook.pushOverview(frame("Alpha renamed"));
@@ -56,6 +58,7 @@ test("a focused Shell tab names the section, and focusing each tile switches the
   h = await startHarness("window-title-tiles", { overviewFrames: [frame("Alpha chat")] });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await row(page, "Alpha chat").click();
   await expect(page).toHaveTitle("Alpha chat — Phren");
 
@@ -94,6 +97,7 @@ test("Settings can keep the chat title out of the window title", async ({ page }
   h = await startHarness("window-title-privacy", { overviewFrames: [frame("Alpha chat")] });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await row(page, "Alpha chat").click();
   await expect(page).toHaveTitle("Alpha chat — Phren");
   await page.locator('.section-pill[data-section="settings"]').click();
@@ -103,6 +107,7 @@ test("Settings can keep the chat title out of the window title", async ({ page }
   await page.screenshot({ path: test.info().outputPath("settings-toggle.png") });
   await toggle.locator(".track").click();
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page).toHaveTitle("Agents — Phren");
   await page.evaluate(() => localStorage.removeItem("phren.desktop.title-chat"));
 });

@@ -1,6 +1,8 @@
+import { hookPost } from "../../api.js";
+import { againId, stopLine, stopStep } from "../../shell/stopped.js";
 import { waitBadge } from "../../chat/wait-clock.js";
 import { el } from "../../dom.js";
-import { needsYou, sessions, projectOf } from "../../shell/store.js";
+import { asksForYou, needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
 import { sessionBinding } from "../../shell/session-binding.js";
@@ -14,11 +16,14 @@ export function wakeLabel(until, now = Date.now()) {
   return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-export function createNeeds({ root, state, open, block, sessionRow, rowSig, cacheOf, fill, isVisible }) {
+const stopped = ({ child }) => child.agentStatus === "error" && !child.approvalPending;
+
+export function createNeeds({ root, state, open, block, sessionRow, rowSig, cacheOf, fill, isVisible, openTerminal }) {
   let selected = 0;
   function needsSub(row) {
     const info = approvals.approval(row.key);
     if (info?.summary) return el("span", "home-row-sub", info.summary);
+    if (stopped(row)) return el("span", "home-row-sub", stopLine(row.child)); // its last words can be the raw error
     return replySub(row.child);
   }
 
@@ -26,6 +31,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   // block does not redraw while one is focused (it redraws on blur).
   const drafts = new Map(); // conversation -> text
   const sendingReplies = new Map();
+  const stepsTaken = new Set(); // the stops already answered with their button
   const replyNotes = new Map(); // conversation -> { text, error } after a send
   let needsDirty = false;
   function typingReply() {
@@ -98,20 +104,51 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     return row.child.target ? JSON.stringify([row.key, sessionBinding(row.child)]) : row.key;
   }
 
+  /** Try again, Continue at 8:32 or Sign in. One press counts once for one stop, also after a redraw. */
+  function stepButton(row, { kind, label }, say) {
+    const key = JSON.stringify([replyKey(row), row.child.stopped.at, kind]), expected = sessionBinding(row.child);
+    const button = el("button", "home-act", label);
+    button.type = "button";
+    button.setAttribute("aria-label", `${label}: ${row.child.title || row.child.label || "the agent"}`);
+    button.disabled = stepsTaken.has(key);
+    button.addEventListener("click", async () => {
+      if (kind === "terminal") { openTerminal?.(row.computer, row.child.target.server); return; }
+      if (stepsTaken.has(key)) return;
+      stepsTaken.add(key);
+      button.disabled = true;
+      let error = "";
+      if (kind === "again") error = await sendReply(row.key, "continue", { expected, deliveryId: againId(row.child) });
+      else {
+        try {
+          const { continueAt } = await hookPost(row.computer, "/v1/prompt/when-back", { target: row.child.target, at: row.child.stopped.at, on: kind === "later" });
+          stepsTaken.delete(JSON.stringify([replyKey(row), row.child.stopped.at, kind === "later" ? "cancel" : "later"]));
+          // It goes on by itself, so it no longer asks for you. Back here if it did not.
+          if (continueAt) snoozes.snooze(row, Date.parse(continueAt) + 5 * 60_000);
+        } catch (err) { error = err?.message || "The Hook did not take it."; }
+      }
+      if (error) { stepsTaken.delete(key); button.disabled = false; }
+      say(error || (kind === "again" ? "Sent" : ""), !!error);
+    });
+    return button;
+  }
+
   function replyBox(row) {
     const expected = sessionBinding(row.child);
     const key = replyKey(row);
     const form = el("form", "home-reply");
     const input = el("input", "home-reply-input");
     input.type = "text";
-    input.placeholder = `Reply to ${row.child.title || row.child.label || "the agent"}…`;
-    input.setAttribute("aria-label", `Reply to ${row.child.title || row.child.label || "the agent"}`);
+    const label = `${stopped(row) ? "Send a message to" : "Reply to"} ${row.child.title || row.child.label || "the agent"}`;
+    input.placeholder = `${label}…`;
+    input.setAttribute("aria-label", label);
     input.value = drafts.get(key) ?? "";
     input.addEventListener("input", () => { drafts.set(key, input.value); replyNotes.delete(key); });
     input.addEventListener("blur", () => { if (needsDirty) setTimeout(() => { if (!typingReply()) renderNeeds(); }, 0); });
     const shown = replyNotes.get(key);
     const note = el("span", `home-reply-note${shown?.error ? " error" : ""}`, shown?.text ?? "");
     form.append(input, note);
+    const step = stopped(row) ? stopStep(row.child) : null;
+    if (step) form.append(stepButton(row, step, (...said) => say(...said)));
     if (snoozable(row.child)) form.append(snoozeMenu(row));
     const say = (text, error = false) => {
       replyNotes.set(key, { text, error });
@@ -147,15 +184,15 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   }
 
   function needsRow(row, index) {
-    const button = sessionRow(row, { tone: "waiting", selected: index === selected, sub: needsSub(row) });
-    const badge = waitBadge(el("span", "home-age"), row.child.statusSince);
+    const button = sessionRow(row, { tone: stopped(row) ? "failed" : "waiting", selected: index === selected, sub: needsSub(row) });
+    const badge = !stopped(row) && waitBadge(el("span", "home-age"), row.child.statusSince);
     if (badge) {
       const age = button.querySelector(".home-age");
       const why = button.querySelector(".home-why");
       if (why?.textContent === "Blocked") why.remove(); // the wait says it
       if (age) age.replaceWith(badge); else button.querySelector(".home-row-meta")?.append(badge);
     }
-    const waiting = row.child.agentStatus === "waiting" && !row.child.approvalPending && row.child.target;
+    const waiting = ["waiting", "error"].includes(row.child.agentStatus) && !row.child.approvalPending && row.child.target;
     const info = approvals.approval(row.key);
     if (info) {
       const acts = el("div", "home-acts");
@@ -185,14 +222,14 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   function renderSnoozed() {
     const footer = block("needs").querySelector(".home-snoozed");
     if (!footer) return;
-    const rows = snoozes.snoozed(sessions(state.merged).filter(({ child }) => snoozable(child)));
+    const rows = snoozes.snoozed(sessions(state.merged).filter((row) => asksForYou(row) && snoozable(row.child)));
     if (footer.hidden !== !rows.length) footer.hidden = !rows.length;
     setText(footer.querySelector(".home-snoozed-label"), `Snoozed (${rows.length})`);
-    snoozedRows.place(footer.querySelector(".home-snoozed-list"), rows.map((row) => snoozedRows.get(row.key, JSON.stringify([row.child.title, row.child.label, projectOf(row.child), wakeLabel(row.until)]), () => {
+    snoozedRows.place(footer.querySelector(".home-snoozed-list"), rows.map((row) => snoozedRows.get(row.key, JSON.stringify([row.child.title, row.child.label, projectOf(row.child), row.child.stopped?.continueAt, wakeLabel(row.until)]), () => {
       const line = el("div", "home-snoozed-row");
       const name = row.child.title || row.child.label || projectOf(row.child);
       const text = el("span", "home-snoozed-text");
-      text.append(el("span", "home-snoozed-title", name), el("span", "home-snoozed-until", `${projectOf(row.child)} · until ${wakeLabel(row.until)}`));
+      text.append(el("span", "home-snoozed-title", name), el("span", "home-snoozed-until", `${projectOf(row.child)} · ${row.child.stopped?.continueAt ? `continues ${wakeLabel(Date.parse(row.child.stopped.continueAt))}` : `until ${wakeLabel(row.until)}`}`));
       const wake = el("button", "home-snoozed-wake", "Wake now");
       wake.type = "button";
       wake.setAttribute("aria-label", `Wake ${name} now`);

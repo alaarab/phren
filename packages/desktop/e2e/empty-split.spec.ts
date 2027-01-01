@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -16,6 +16,7 @@ const split = async (page: Page) => { await page.locator(".layout-more").click()
 async function openAgents(page: Page) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(1);
 }
 async function openChat(page: Page) {
