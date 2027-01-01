@@ -29,6 +29,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
+- Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
 - A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
 - Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it.
 - **Runs** of a pull request goes on leading to it. The menu that turns a project's code index off is there again.
