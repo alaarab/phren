@@ -325,3 +325,38 @@ test("an agent's browser has the whole width of a narrow panel, under the list",
   expect(stage.y).toBeGreaterThanOrEqual(rail.y + rail.height - 1);
   expect(stage.height).toBeGreaterThan(250);
 });
+
+test("a late rights answer cannot clear the offline warning", async ({ page }) => {
+  let online!: (value: boolean) => void;
+  await page.routeWebSocket("**/api/overview", socket => {
+    const server = socket.connectToServer();
+    server.onMessage(data => {
+      const message = JSON.parse(String(data));
+      if (online || message.merged.computers[0]?.state !== "online") return;
+      online = value => {
+        message.merged.computers[0].state = value ? "online" : "offline";
+        socket.send(JSON.stringify(message));
+      };
+      online(true);
+    });
+  });
+  const late = held({ projects: [] });
+  let reads = 0;
+  h = await startHarness("places-late", { overviewFrames: [frame()], routes: {
+    "GET /v1/authority": () => ++reads === 1 ? late.route() : askFor("merge")(),
+  } });
+  await page.goto(`${h.url}#/conductor`, { waitUntil: "domcontentloaded" });
+  await expect.poll(() => Boolean(online)).toBe(true);
+  await page.getByRole("button", { name: "What it may do" }).click();
+  await expect.poll(() => reads).toBe(1);
+  online(false);
+  const rights = page.locator(".settings-rights-authority");
+  await expect(rights).toContainText("not online");
+  const answer = page.waitForResponse("**/v1/authority");
+  late.go();
+  await (await answer).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(rights).toContainText("not online");
+  online(true);
+  await expect(rights).toContainText("shop");
+});
