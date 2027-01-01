@@ -99,6 +99,7 @@
 }
 .launch-seg:hover { color: var(--text-2); }
 .launch-seg.selected { background: var(--card); color: var(--accent); }
+.launch-seg-out { font-size: 11px; color: var(--muted); }
 .launch-seg:disabled { opacity: .4; cursor: default; }
 
 /* ---------------------------------------------------------- computers */
