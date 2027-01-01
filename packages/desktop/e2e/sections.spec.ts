@@ -445,3 +445,15 @@ test("Schedules flags cached rows until a failed refresh recovers", async ({ pag
   await expect(warning).toBeHidden();
   await expect(row).not.toContainText("stale");
 });
+
+test("Conductor's jobs are the open ones and the last day's; Show all brings the rest", async ({ page }) => {
+  const old = (id: string, state: string) => ({ ...receipt(id, `Old ${state}`, 70), sentAt: "2026-01-02T10:00:00.000Z", at: "2026-01-02T10:00:00.000Z", state: "accepted", returned: { state, at: "2026-01-02T11:00:00.000Z" } });
+  h = await startHarness("sec-jobs", { routes: { "GET /v1/dispatch": () => ({ json: { dispatches: [receipt("r1", "Fresh job", 70), old("r2", "done"), old("r3", "needs-you")] } }) } });
+  await open(page, "conductor");
+  const titles = page.locator(".conductor-row-title");
+  await expect(titles).toHaveText(["Fresh job", "Old needs-you"]);
+  await page.getByRole("button", { name: "Show all 3" }).click();
+  await expect(titles).toHaveCount(3);
+  await page.getByRole("button", { name: "Show only open and recent jobs" }).click();
+  await expect(titles).toHaveCount(2);
+});

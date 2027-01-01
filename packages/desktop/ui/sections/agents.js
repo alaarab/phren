@@ -128,7 +128,10 @@ export function mountAgents(root) {
   /** The open chat of the panel's agent: it lists the agent's helpers. */
   const sessionChat = () => session && tabs.list().find((doc) => doc.kind === "chat" && doc.computer === session.computer && doc.child?.id === session.child.id)?.chat;
   /** Helpers is there only for an agent that has some. */
-  function syncHelpers() { segmentButtons.helpers.hidden = !sessionChat()?.hasHelpers(); }
+  function syncHelpers() {
+    const none = !sessionChat()?.hasHelpers();
+    if (segmentButtons.helpers.hidden !== none) segmentButtons.helpers.hidden = none;
+  }
   segmentButtons.helpers.hidden = true;
   for (const [key, label] of FILE_PANES) segment(fileSwitch, fileButtons, key, label, () => showPane(key));
   const maxBtn = iconButton("⤢", "Cover the chat", () => document.body.classList.toggle("bench-max"));

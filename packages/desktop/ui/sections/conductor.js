@@ -14,7 +14,6 @@ import { createPaint, createPoll, createReads, patchChildren, setText } from "./
 
 const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
-const MAX_DISPATCHES = 60;
 const HARNESSES = ["codex", "claude", "opencode"].map((source) => [source, HARNESS_LABELS[source]]);
 const TABS = [["dispatches", "Jobs"], ["inbox", "Inbox"], ["sets", "Works across"]];
 // What it may do stands in Settings, Release rights: each as a part of its own.
@@ -102,6 +101,7 @@ export function mountConductor(root, { only = null } = {}) {
     error: "",              // what the last action said; the next poll clears it
     loadErrors: new Map(),  // tab id -> why its last read failed, until one succeeds
     visible: false,
+    allJobs: false,         // the older finished jobs are shown too
     harness: "",            // the harness picked for Start
     loadedFor: null,        // the computer the non-dispatch tabs were read from
     loaded: {}, // tab id -> true once its data has arrived
@@ -293,7 +293,7 @@ export function mountConductor(root, { only = null } = {}) {
   // ---- tabs -----------------------------------------------------------
 
   function tabCount(id) {
-    if (id === "dispatches") return dispatchRows().length;
+    if (id === "dispatches") return dispatchRows().filter(isCurrent).length;
     if (id === "inbox") return state.inbox?.items?.length ?? 0;
     if (id === "sets") return state.sets?.sets?.length ?? 0;
     return 0;
@@ -405,13 +405,23 @@ export function mountConductor(root, { only = null } = {}) {
     openConductor(now.computer, now.child);
   }
 
+  /** Still out or waiting for an answer, or back within a day, as on Home; the others stand behind "Show all". */
+  function isCurrent({ receipt }) {
+    return !["done", "failed", "gone", "closed", "idle"].includes(rowState(receipt)) || Date.now() - rowStamp(receipt) < 86_400_000;
+  }
+
   function renderDispatches() {
     const panel = panels.get("dispatches");
-    const rows = dispatchRows().slice(0, MAX_DISPATCHES);
+    const rows = dispatchRows();
     // Empty is only an answer once every online computer has given one.
     const waiting = !store.merged || onlineComputers().some((c) => !state.receipts.has(c.computer));
     if (!rows.length) { oneNote(panel, waiting ? "Loading dispatches\u2026" : "No dispatches yet."); return; }
-    patchChildren(panel, rows.map((entry) => ({ key: entry.receipt.id, node: dispatchRow(entry), data: entry.receipt.target })));
+    const shown = state.allJobs ? rows : rows.filter(isCurrent);
+    const nodes = shown.map((entry) => ({ key: entry.receipt.id, node: dispatchRow(entry), data: entry.receipt.target }));
+    if (!shown.length) nodes.push({ key: "none", node: el("div", "conductor-empty", "No open jobs, and none came back in the last day.") });
+    const label = state.allJobs ? "Show only open and recent jobs" : `Show all ${rows.length}`;
+    if (state.allJobs || shown.length < rows.length) nodes.push({ key: "all", node: button(label, "conductor-btn ghost conductor-all", () => { state.allJobs = !state.allJobs; renderDispatches(); }), data: state.allJobs });
+    patchChildren(panel, nodes);
   }
 
   // ---- inbox ----------------------------------------------------------

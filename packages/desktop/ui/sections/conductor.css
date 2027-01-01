@@ -127,3 +127,5 @@
 .conductor-head, .conductor-panel { padding-left: var(--conductor-gutter); padding-right: var(--conductor-gutter); }
 .conductor-tabs, .conductor-error { margin-left: var(--conductor-gutter); margin-right: var(--conductor-gutter); }
 .conductor-error { align-self: stretch; }
+
+.conductor-all { align-self: flex-start; margin-top: 8px; }

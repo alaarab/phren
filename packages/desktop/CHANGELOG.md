@@ -20,6 +20,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
 - **A project's page** shows its agents on every computer, today, the open issues and what Phren remembers. Its **Pull requests** (those ready to merge first, and who ships the next version), **Checks** and **Code** are tabs beside it.
 - **Code, CI, Trains, Previews and Browsers have no row of their own any more.** They stand with the project, the agent or the computer they belong to: a computer's under **Open pages and browsers**. Search still opens each across everything.
+- **Conductor's Jobs** shows open jobs and the last day's. The older ones are behind **Show all**.
 - **Settings is one page**, and its list leads to each part. **Release rights** has what may be released without asking and what the conductor may do, which were tabs of Conductor. Recording for a bug report moved to Computers.
 - **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
 - **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
