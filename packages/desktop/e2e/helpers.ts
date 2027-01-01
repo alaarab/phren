@@ -125,7 +125,7 @@ export function overviewFrame(children: object[]) {
   return {
     type: "overview", kind: "overview", groups: [{ id: "1", label: "phren", children }],
     phren: { computer: { id: "test-computer", name: LOCAL.name }, version: "0.3.49",
-      capabilities: { transcript: true, prompt: true, overviewStream: true, gitPinnedPublish: true, gitRequestFields: true, pullWatch: true } },
+      capabilities: { transcript: true, prompt: true, overviewStream: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, pullWatch: true, requestReview: true } },
   };
 }
 
