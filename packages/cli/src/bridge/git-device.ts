@@ -3,6 +3,7 @@ import { BridgeError } from "./protocol.js";
 
 interface Device {
   code: string;
+  approved?: string;
   client: string;
   expires: number;
   next: number;
@@ -34,6 +35,7 @@ export async function startDevice() {
   const interval = Number.isSafeInteger(data.interval) && data.interval > 0 ? data.interval : 5;
   const id = randomUUID(), expires = Date.now() + Math.min(1800, data.expires_in) * 1000;
   pending.set(id, { client, code: data.device_code, expires, next: Date.now() + interval * 1000, interval });
+  setTimeout(() => pending.delete(id), expires - Date.now()).unref();
   return { id, userCode: data.user_code, url: data.verification_uri, expires, interval };
 }
 
@@ -43,15 +45,26 @@ export async function pollDevice(id: string, save: (token: string) => Promise<un
   if (Date.now() < device.next) return { state: "pending", interval: device.interval };
   device.next = Infinity;
   try {
-    const data = await post("token", { client_id: device.client, device_code: device.code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" });
-    if (data.error === "authorization_pending" || data.error === "slow_down") {
-      if (data.error === "slow_down") device.interval += 5;
-      return { state: "pending", interval: device.interval };
+    if (!device.approved) {
+      const data = await post("token", { client_id: device.client, device_code: device.code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" });
+      if (data.error === "authorization_pending" || data.error === "slow_down") {
+        if (data.error === "slow_down") device.interval += 5;
+        return { state: "pending", interval: device.interval };
+      }
+      if (data.error === "expired_token" || Date.now() >= device.expires || data.error === "access_denied") {
+        pending.delete(id);
+        return { state: data.error === "access_denied" ? "refused" : "expired" };
+      }
+      if (data.error || typeof data.access_token !== "string" || !data.access_token) throw unavailable();
+      device.approved = data.access_token as string;
     }
-    pending.delete(id);
-    if (data.error === "expired_token" || Date.now() >= device.expires) return { state: "expired" };
-    if (data.error === "access_denied") return { state: "refused" };
-    if (data.error || typeof data.access_token !== "string" || !data.access_token) throw unavailable();
-    return { state: "connected", account: await save(data.access_token) };
+    try {
+      const account = await save(device.approved);
+      pending.delete(id);
+      return { state: "connected", account };
+    } catch (error) {
+      if (error instanceof BridgeError && (error.status >= 500 || error.status === 409)) return { state: "pending", interval: device.interval };
+      throw error;
+    }
   } finally { device.next = Date.now() + device.interval * 1000; }
 }
