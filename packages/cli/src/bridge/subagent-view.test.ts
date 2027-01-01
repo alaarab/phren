@@ -72,7 +72,7 @@ describe("a phone message the turn ended without, with a subagent's view on scre
   const hooks = (status: () => Json, screen?: string) => {
     const expect = vi.fn(async () => "delivered");
     return { paneAnsi: screen === undefined ? paneAnsi : async () => screen,
-      deliveries: { status: vi.fn(status), expect, awaitLate: vi.fn(async () => "pending") } };
+      deliveries: { requireReservation: vi.fn(), status: vi.fn(status), expect, awaitLate: vi.fn(async () => "pending") } };
   };
   // Long enough for the two or three timer hops a wrongful retype takes on Windows, whose timers tick about every 16 ms.
   const settle = () => new Promise(resolve => setTimeout(resolve, 100));

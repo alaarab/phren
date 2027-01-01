@@ -11,6 +11,7 @@ import { HandOffQueue } from "./hand-off-queue.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
 import { availablePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
+import * as protocol from "./protocol.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { PromptDeliveries } from "./prompt-deliveries.js";
 import { paneRoute, paneRouteOnce, type PaneRouteContext } from "./server-pane-routes.js";
@@ -28,7 +29,7 @@ const target: Target = { server: "default", workspace: "w1", tab: "w1:t1", pane:
 const text = "Review the parser";
 let pane: Json, restore: () => void, sequence = 0, deliveryId: string;
 const prompt = vi.fn(), sendKeys = vi.fn(), expectDelivery = vi.fn();
-const deliveries = { expect: expectDelivery, queue: vi.fn(), status: vi.fn(() => ({ state: "unknown" })), sameMessage: vi.fn(() => true),
+const deliveries = { requireReservation: vi.fn(), expect: expectDelivery, queue: vi.fn(), status: vi.fn(() => ({ state: "unknown" })), sameMessage: vi.fn(() => true),
   delivered: vi.fn(), fail: vi.fn(), pending: vi.fn(() => false), awaitLate: vi.fn(async () => "pending"), failUnlessTaken: vi.fn(async () => false) };
 const held = { approval: vi.fn(), terminalPrompt: vi.fn(), servedQuestion: vi.fn() };
 const readScreen = vi.fn(async () => "");
@@ -96,12 +97,106 @@ describe("first prompt across Hook restarts", () => {
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a changed captioned attachment before and after restart", async () => {
+    const store = restart();
+    const original = "Review this\n/tmp/a.png";
+    void store.expect(target, original, 0, undefined, deliveryId);
+    await store.submitted(target, "[Image #1] Review this");
+    await store.flush();
+    for (const current of [store, restart()]) {
+      await expect(send(current, target, original)).resolves.toMatchObject({ delivered: true, replayed: true });
+      await expect(send(current, target, "Review this\n/tmp/b.png")).rejects.toMatchObject({ status: 409 });
+    }
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("sends once across a full disk and an established session restart", async () => {
+    const store = restart();
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockRejectedValue(Object.assign(new Error("full"), { code: "ENOSPC" }));
+    const failure = await send(store, target).catch(error => error);
+    await store.flush();
+    write.mockRestore();
+    const retry = restart();
+    prompt.mockImplementationOnce(() => retry.submitted(target, text));
+    await send(retry, target);
+    await retry.flush();
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(failure).toMatchObject({ status: 503, details: { promptNotSent: true } });
+    expect(store.status(deliveryId, target).state).toBe("unknown");
+  });
+
+  it("does not promise a safe retry when the primary reservation lands after timeout", async () => {
+    const store = restart(), atomic = protocol.atomicInPrivateDir;
+    let release!: () => void, recovered: PromptDeliveries | undefined;
+    const stall = new Promise<void>(resolve => { release = resolve; });
+    const deadline = setTimeout(release, 6000);
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockImplementation(async (name, ...args) => {
+      if (name === file) await stall;
+      await atomic(name, ...args);
+      if (name === file) recovered ??= restart();
+    });
+    let failure;
+    try { failure = await send(store).catch(error => error); }
+    finally { clearTimeout(deadline); release(); await store.flush(); write.mockRestore(); }
+    expect(recovered!.status(deliveryId, target).state).toBe("queued");
+    expect(prompt).not.toHaveBeenCalled();
+    expect(failure).toMatchObject({ status: 503, message: expect.stringMatching(/unknown whether/i) });
+    expect(failure.details?.promptNotSent).toBeUndefined();
+  });
+
+  it("can retry after a restart during a stalled auxiliary reservation write", async () => {
+    const store = restart(), atomic = protocol.atomicInPrivateDir;
+    let release!: () => void;
+    const stall = new Promise<void>(resolve => { release = resolve; });
+    let recovered!: PromptDeliveries;
+    const deadline = setTimeout(release, 6000);
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockImplementation(async (name, ...args) => {
+      if (name !== file) await stall;
+      await atomic(name, ...args);
+    });
+    try {
+      await expect(send(store)).rejects.toMatchObject({ status: 503, details: { promptNotSent: true } });
+      expect(prompt).not.toHaveBeenCalled();
+      recovered = restart();
+      expect(recovered.status(deliveryId, target).state).toBe("unknown");
+    } finally {
+      clearTimeout(deadline);
+      release();
+      await store.flush();
+      write.mockRestore();
+    }
+    await send(recovered);
+    await recovered.flush();
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses to type when the reservation cannot be saved", async () => {
     const store = restart();
     await mkdir(file);
     await expect(send(store)).rejects.toMatchObject({ status: 503, details: { promptNotSent: true } });
     expect(prompt).not.toHaveBeenCalled();
     expect(store.status(deliveryId, target).state).toBe("unknown");
+  });
+
+  it("returns a definite refusal even when saving the cancellation stalls", async () => {
+    const store = restart();
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    prompt.mockImplementationOnce(async () => {
+      vi.spyOn(store, "flush").mockReturnValue(stalled);
+      throw new BridgeError(409, "refused", { promptNotSent: true });
+    });
+    const fallback = vi.fn(release);
+    const deadline = setTimeout(fallback, 5000);
+    try {
+      await expect(send(store)).rejects.toThrow("refused");
+      expect(fallback).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(deadline);
+      release();
+      vi.restoreAllMocks();
+      await store.flush();
+    }
   });
 
   it("allows one retry after a definite refusal and one after a recorded failure", async () => {

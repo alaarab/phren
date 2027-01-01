@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
-import { git, gitHead, gitRoot, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
+import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
 import { hostCredentialIdentity } from "./git-host-auth.js";
@@ -61,6 +61,26 @@ async function untrackedCounts(root: string, rel: string): Promise<Partial<Count
   return [...parseNumstat(out).values()][0] ?? { additions: 0, deletions: 0, binary: false, countsComplete: true };
 }
 
+function parseStatus(raw: string) {
+  const staged = new Map<string, string>(), unstaged = new Map<string, string>(), untracked: string[] = [];
+  const renames = new Map<string, string>();
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const row = tokens[i]; if (!row) continue;
+    const xy = row.slice(0, 2), file = row.slice(3);
+    if (xy === "??") untracked.push(file);
+    else {
+      if (xy[0] !== " ") staged.set(file, xy[0]);
+      if (xy[1] !== " ") unstaged.set(file, xy[1]);
+      if (/[RC]/.test(xy)) {
+        const original = tokens[++i];
+        if (xy[0] === "R" && original) renames.set(file, original);
+      }
+    }
+  }
+  return { staged, unstaged, untracked, renames };
+}
+
 /** Status, rather than diff alone, owns membership (including conflicts and
  * intent-to-add). Normal mode collapses wholly untracked directories. */
 async function collect(root: string) {
@@ -76,37 +96,27 @@ async function collect(root: string) {
     git(root, ...NO_DIFF, "--cached", "--numstat", "-z"),
     git(root, ...NO_DIFF, "--numstat", "-z"),
   ]);
-  const staged = new Map<string, string>(), unstaged = new Map<string, string>(), untracked: string[] = [];
-  const tokens = raw.split("\0");
-  for (let i = 0; i < tokens.length; i++) {
-    const row = tokens[i]; if (!row) continue;
-    const xy = row.slice(0, 2), file = row.slice(3);
-    if (xy === "??") untracked.push(file);
-    else {
-      if (xy[0] !== " ") staged.set(file, xy[0]);
-      if (xy[1] !== " ") unstaged.set(file, xy[1]);
-      if (/[RC]/.test(xy)) i++;
-    }
-  }
-  return { branch, upstream, ahead, behind, staged, unstaged,
-    stagedStats: parseNumstat(stagedCounts), unstagedStats: parseNumstat(unstagedCounts), untracked };
+  return { branch, upstream, ahead, behind, ...parseStatus(raw),
+    stagedStats: parseNumstat(stagedCounts), unstagedStats: parseNumstat(unstagedCounts) };
 }
 
 /** The remote's default branch as its `HEAD` records it. With no recorded
  * `HEAD`, `main` and `master` are treated as default so the guard errs on the
  * side of asking. */
-export async function defaultBranch(root: string, remote = "origin"): Promise<string | null> {
+export async function defaultBranch(root: string, remote = "origin", push?: string[]): Promise<string | null> {
   const head = (await git(root, "symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`).catch(error => {
     if (error instanceof BridgeError && error.details?.exitCode === "1") return "";
     throw error;
   })).trim();
   if (head.startsWith(remote + "/")) return head.slice(remote.length + 1);
+  if (push) return push.find(name => name === "main" || name === "master") ?? null;
   const branches = new Set((await git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")).split("\n").filter(Boolean));
   return branches.has("main") ? "main" : branches.has("master") ? "master" : null;
 }
 
-export interface GitStatusFile { path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }
+export interface GitStatusFile { fingerprint?: string; path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }
 export interface GitStatus {
+  indexTree?: string;
   repository: string; observedAt: string; truncated: boolean; countsComplete: boolean; totalFiles: number;
   branch: string; upstream: string | null; ahead: number; behind: number;
   staged: number; unstaged: number; untracked: number; additions: number; deletions: number; files: GitStatusFile[];
@@ -130,7 +140,7 @@ export function gitStatus(cwd: string, untrackedPath?: string): Promise<GitStatu
 async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitStatus> {
   const root = await repository(cwd);
   treeCache.delete(root);
-  const data = await collect(root);
+  const { data, indexTree } = await withReviewIndex(root, () => collect(root));
   const fallback = await defaultBranch(root, data.upstream?.split("/")[0] || "origin");
   const host = await detectHost(root, data.branch);
   const { apiHost } = await tokenDestination(root, host);
@@ -168,8 +178,11 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     const directory = file.endsWith("/");
     files.push({ path: file, status: "?", staged: false, ...(directory ? { ...UNKNOWN_COUNTS, directory: true } : await untrackedCounts(root, file)) });
   }
+  for (const row of files) {
+    if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
+  }
   const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
-  return { repository: root, observedAt: new Date().toISOString(), truncated,
+  return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated,
     countsComplete: !truncated && files.every(file => file.countsComplete === true),
     totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
     branch: data.branch, upstream: data.upstream ?? null, ahead: data.ahead, behind: data.behind,
@@ -608,8 +621,22 @@ export async function gitUnstage(cwd: string, paths: unknown): Promise<Json> {
   const root = await repository(cwd);
   treeCache.delete(root);
   try {
-    const files = (await repositoryPaths(root, paths)).map(file => `:(literal)${file}`);
+    const selected = await repositoryPaths(root, paths);
     const hasHead = await gitHead(root);
+    if (hasHead) {
+      const { renames } = parseStatus(await git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no"));
+      for (const file of [...selected]) {
+        const original = renames.get(file);
+        if (!original || selected.includes(original) || await repositoryPath(root, original) !== original) continue;
+        // A literal directory pathspec still recursively restores its children.
+        const info = await lstat(path.join(root, original)).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (info?.isDirectory() || await git(root, "ls-files", "-z", "--", `:(literal)${original}/`)) continue;
+        selected.push(original);
+      }
+    }
+    const files = selected.map(file => `:(literal)${file}`);
     if (hasHead) await git(root, "restore", "--staged", "--", ...files);
     else await git(root, "rm", "--force", "--cached", "--", ...files);
     return { ok: true };
@@ -618,7 +645,7 @@ export async function gitUnstage(cwd: string, paths: unknown): Promise<Json> {
 
 /** Destructive: tracked files go back to the index, untracked files are
  * removed. The phone confirms first; no `-d` (directories) and no `-x`. */
-export async function gitDiscard(cwd: string, paths: unknown): Promise<Json> {
+export async function gitDiscard(cwd: string, paths: unknown, fingerprints?: unknown): Promise<Json> {
   const root = await repository(cwd);
   treeCache.delete(root);
   try {
@@ -634,7 +661,15 @@ export async function gitDiscard(cwd: string, paths: unknown): Promise<Json> {
       }
     }
     const untracked = new Set((await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean));
-    for (const file of files) {
+    const check = async (file: string, index: number) => {
+      if (fingerprints !== undefined && (!Array.isArray(fingerprints) || fingerprints[index] !== await fingerprint(root, file))) {
+        throw new BridgeError(409, "File changed. Review the changes again before discarding.");
+      }
+    };
+    if (files.length > 1) await Promise.all(files.map(check));
+    for (const [index, file] of files.entries()) {
+      // A save between this final check and Git itself can still race discard.
+      await check(file, index);
       const literal = `:(literal)${file}`;
       if (untracked.has(file)) await git(root, "clean", "-f", "--", literal);
       else await git(root, "checkout", "--", literal);

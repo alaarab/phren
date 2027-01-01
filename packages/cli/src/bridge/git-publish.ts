@@ -1,7 +1,7 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { BridgeError, type Json } from "./protocol.js";
-import { git, gitRoot } from "./projects.js";
+import { checkoutGitEnv, git, gitRoot, stagedFingerprint } from "./projects.js";
 import { countGit } from "./metrics.js";
 import { defaultBranch, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
@@ -42,7 +42,7 @@ export function runCombined(command: string, args: string[], cwd: string, timeou
     const group = process.platform !== "win32";
     const launch = () => spawn(command, args, {
       cwd, stdio: ["ignore", "pipe", "pipe"], detached: group,
-      env: nonInteractiveGitEnv({ ...process.env, ...extraEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_EDITOR: "true", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" }),
+      env: { ...checkoutGitEnv(), GIT_CONFIG_NOSYSTEM: "1", ...extraEnv, GIT_EDITOR: "true", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
     });
     const child = command === "gh" && (args[0] === "--version" || (args[0] === "auth" && args[1] === "status"))
       ? startProbe(launch, killProbeGroup) : launch();
@@ -111,13 +111,16 @@ async function config(root: string, key: string): Promise<string | undefined> {
 
 /** `git commit` of the index only: no `-a`, no `--no-verify`, no amend. A
  * hook's refusal comes back as `{ ok: false, output }`, exactly as printed. */
-export async function gitCommit(cwd: string, message: unknown): Promise<Json> {
+export async function gitCommit(cwd: string, message: unknown, indexTree?: unknown): Promise<Json> {
   if (typeof message !== "string" || !message.trim()) throw new BridgeError(400, "Write a commit message first.");
   if (message.length > MAX_MESSAGE || message.includes("\0")) throw new BridgeError(400, "The commit message is too long.");
   const root = await repository(cwd);
   // `diff --cached --quiet` exits 1 when something is staged.
   const staged = await git(root, "diff", "--cached", "--quiet").then(() => false, () => true);
   if (!staged) throw new BridgeError(409, "Nothing is staged. Stage the files to commit first.");
+  if (indexTree !== undefined && indexTree !== await stagedFingerprint(root).catch(() => undefined)) {
+    throw new BridgeError(409, "The branch, HEAD or staged files changed or could not be verified. Review them again before committing.");
+  }
   invalidateTree(root);
   try {
     countGit("projects");
@@ -133,7 +136,7 @@ export async function gitCommit(cwd: string, message: unknown): Promise<Json> {
 /** The current branch to its upstream, or to `origin` with the upstream set.
  * Never forced: no `--force`, no `+` refspec, no `--no-verify`. The default
  * branch needs the phone's explicit `confirmDefault`. */
-export async function gitPush(cwd: string, confirmDefault: unknown): Promise<Json> {
+export async function gitPush(cwd: string, confirmDefault: unknown, review?: unknown): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
   const upstreamRemote = await config(root, `branch.${branch}.remote`);
@@ -145,16 +148,33 @@ export async function gitPush(cwd: string, confirmDefault: unknown): Promise<Jso
     throw new BridgeError(409, tracked ? `The upstream remote ${remote} is not configured.` : "This branch has no upstream and the repository has no origin remote.");
   }
   const destination = tracked ? merge!.slice("refs/heads/".length) : branch;
-  const fallback = await defaultBranch(root, remote);
-  if ((destination === fallback || branch === fallback) && confirmDefault !== true) {
-    throw new BridgeError(409, `${branch} is the default branch. Confirm to push it.`, { defaultBranch: fallback });
+  const fallback = await defaultBranch(root, remote, [destination, branch]);
+  let source = `refs/heads/${branch}`;
+  const pinned = review !== undefined;
+  if (pinned || (confirmDefault !== true && (destination === fallback || branch === fallback))) {
+    const urls = await git(root, "remote", "get-url", "--push", "--all", remote);
+    const sha = (await git(root, "rev-parse", source)).trim();
+    const pushReview = createHash("sha256").update(JSON.stringify([branch, remote, urls, destination, sha])).digest("hex");
+    if (confirmDefault !== true) {
+      throw new BridgeError(409, `${fallback} is the default branch. Confirm to push it.`, { defaultBranch: fallback!, pushReview });
+    }
+    if (review !== pushReview) throw new BridgeError(409, "Push target or commit changed. Review the push again.");
+    source = sha;
   }
-  const args = ["-C", root, "--no-pager", "push", "--porcelain", ...(tracked ? [] : ["--set-upstream"]), remote, `refs/heads/${branch}:refs/heads/${destination}`];
+  const args = ["-C", root, "--no-pager", "push", "--porcelain", ...(tracked || pinned ? [] : ["--set-upstream"]), remote, `${source}:refs/heads/${destination}`];
   countGit("projects");
-  const run = await runCombined("git", args, root, PUSH_TIMEOUT_MS);
+  // Honor the same system URL rewrites as remote get-url during review.
+  const run = await runCombined("git", args, root, PUSH_TIMEOUT_MS, { GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM });
   invalidateTree(root);
   if (run.code !== 0) {
     return { ok: false, output: run.timedOut ? `${run.output}\n[git push did not finish within ${PUSH_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git push failed." };
+  }
+  // Git cannot infer the local branch from a pinned commit.
+  if (!tracked && pinned) {
+    try { await git(root, "branch", "--set-upstream-to", `${remote}/${destination}`, branch); }
+    catch {
+      return { ok: true, branch, remote, setUpstream: false, output: `${run.output}\nPushed successfully, but could not set the upstream branch.`.trim() };
+    }
   }
   return { ok: true, branch, remote, upstream: `${remote}/${destination}`, setUpstream: !tracked, output: run.output };
 }
