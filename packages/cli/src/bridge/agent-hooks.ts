@@ -305,7 +305,7 @@ export class AgentHooks {
       };
     this.sudo = new SudoBroker({ computer: () => this.computerName, push, label: briefLabel, describe });
     this.secrets = new SecretBroker({ computer: () => this.computerName, label: briefLabel, describe });
-    this.ownerConfirms = new OwnerConfirmBroker({ computer: () => this.computerName });
+    this.ownerConfirms = new OwnerConfirmBroker({ computer: () => this.computerName, notify: ({ id, computer, expiresAt }) => push.notifyOwnerConfirm({ id, computer, expiresAt }) });
   }
   private approvalsDirectory(): string { return path.join(phrenStoreRoot(), ".runtime", "approvals"); }
   private scheduleOpencodeSweep() {

@@ -223,7 +223,8 @@ computer.
 
 Every review needs a yes on your paired phone. **Confirm on your phone** shows
 what was asked, and **Cancel** takes it back. The phone's card says what goes out,
-where and in whose name. The yes counts for exactly that: if the review, the
+where and in whose name. A notice tells you that a card waits; it names only the
+computer. The yes counts for exactly that: if the review, the
 request or the account changed meanwhile, nothing is sent and the page says why.
 Without an answer in two minutes nothing is sent either, and your draft stays. On
 a computer without a paired phone you can read and write drafts, not send. This

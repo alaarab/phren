@@ -19,6 +19,19 @@ describe("owner confirmations", () => {
     expect(b.answer(view.id, true)).toBe(false);
   });
 
+  it("tells the phone once that a card waits; a notice that fails changes nothing", async () => {
+    const told: string[] = [];
+    const b = new OwnerConfirmBroker({ computer: () => "mac", holdMs: 5_000, notify: view => { told.push(view.id); throw new Error("no push"); } });
+    const shown = nextList(b);
+    const held = b.confirm("POST", "/v1/housekeeping/scan", {});
+    const [view] = await shown;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(told).toEqual([view.id]);
+    b.answer(view.id, true);
+    await expect(held).resolves.toBeUndefined();
+    expect(told).toHaveLength(1);
+  });
+
   it("refuses on deny, on timeout, when the terminal leaves, and past the waiting limit", async () => {
     const b = broker();
     const shown = nextList(b);

@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **Hook:** `/v1/projects/:project/git/review` reads a request with its files and line comments, keeps a review as a draft and sends it as one review on GitHub, GitLab and gitboy. It goes out after a yes on the paired phone, for exactly what its card says. A send that stopped halfway never sends a comment twice. The capability is `requestReview`.
+- **Hook:** when a card waits for a yes, the paired phone gets a notice, "<computer> asks for your yes". It never says what the card is about.
 
 ## [0.4.20] - 2027-01-01
 

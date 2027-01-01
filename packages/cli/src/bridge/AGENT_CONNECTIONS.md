@@ -76,6 +76,8 @@ A terminal command that sends `X-Phren-Owner-Confirm: wait` (`phren conductor ma
 `phren housekeeping --apply|--scan`) is held instead, up to 2 minutes, and shown on the phone
 (`GET /v1/owner-confirms`, overview `confirms=1`); it goes ahead only when the phone answers
 `POST /v1/owner-confirms/answer` (itself a signed owner route) with approve (`owner-confirm.ts`).
+Phones registered for `approval` also get a push, "<computer> asks for your yes" (category
+`PHREN_CONFIRM`, `phren.kind` `ownerConfirm` with the card's `id`). It never says what the card is about.
 Requests with an agent or peer origin are refused by the routes as before. A
 process that can rewrite `authorized_keys` or the bridge root can still get
 around this; the proof stops an agent from simply calling `hook.sock`.
