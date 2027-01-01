@@ -325,3 +325,99 @@ test("an agent's browser has the whole width of a narrow panel, under the list",
   expect(stage.y).toBeGreaterThanOrEqual(rail.y + rail.height - 1);
   expect(stage.height).toBeGreaterThan(250);
 });
+
+for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique"]) {
+  test(`store launch from a second project store with ${action}`, async ({ page }) => {
+    const overview = frame();
+    const older = action.startsWith("Older Hook"), unique = action === "Older Hook unique";
+    Object.assign(overview.phren.capabilities, { quickChat: true, launchStore: !older });
+    const stores = [
+      { id: "aaaa1111", name: "personal", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] },
+      { id: "bbbb2222", name: "shared", primary: false, projects: ["shop"] },
+    ];
+    const peerStores = [{ id: "cccc3333", name: "remote", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] }];
+    h = await startHarness("places-launch", { overviewFrames: [overview],
+      peer: { name: "Devbox", options: { overviewFrames: [frame()], routes: {
+        "GET /v1/store/directory": () => ({ json: { stores: peerStores } }),
+        "POST /v1/workspaces/launch": () => ({ status: 500, json: { error: "Stopped by test" } }),
+      } } },
+      routes: { ...base(),
+        "GET /v1/store/directory": () => ({ json: { stores } }),
+        "GET /v1/dispatch/capacity": () => ({ status: 404, json: {} }),
+        "GET /v1/harnesses": () => ({ json: { harnesses: ["claude", "phren"].map(source => ({ source, installed: true, usable: true })) } }),
+        "POST /v1/workspaces/launch": () => ({ status: 500, json: { error: "Stopped by test" } }),
+      } });
+    await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
+    await page.locator(".pj-group", { hasText: "shared" }).locator('.pj-card[data-project="shop"]').click();
+    await page.locator(".pj-header").getByRole("button", { name: older ? "New agent" : action }).click();
+    const sheet = page.locator(".launch-sheet"), go = sheet.locator(".launch-btn.accent");
+    const launches = () => calls("hook", "POST", "/v1/workspaces/launch");
+    if (unique) {
+      await expect(go).toBeEnabled();
+      await expect(sheet.locator(".launch-error")).toBeEmpty();
+      await go.click();
+      await expect.poll(() => launches().length).toBe(1);
+      expect(launches()[0].body).not.toHaveProperty("store");
+      return;
+    }
+    if (older) {
+      await expect(sheet.locator(".launch-error")).toContainText("Update Phren on This computer");
+      await expect(go).toBeDisabled();
+      expect(launches()).toHaveLength(0);
+      return;
+    }
+    await go.click();
+    await expect.poll(() => launches().length).toBe(1);
+    expect(launches()[0].body).toMatchObject({ project: "shop", store: "bbbb2222", ...(action === "Quick chat" ? { kind: "phren", mode: "chat" } : {}) });
+    await expect(sheet.getByLabel("Store", { exact: true })).toHaveValue("bbbb2222");
+    await sheet.getByLabel("Project", { exact: true }).fill("docs");
+    await go.click();
+    await expect.poll(() => launches().length).toBe(2);
+    expect(launches()[1].body).not.toHaveProperty("store");
+    if (action === "New agent") {
+      await sheet.getByLabel("Project", { exact: true }).fill("shop");
+      await sheet.getByLabel("Store", { exact: true }).selectOption("bbbb2222");
+      await sheet.locator(".launch-computer", { hasText: "Devbox" }).click();
+      await expect(sheet.getByLabel("Store", { exact: true })).toBeHidden();
+      await go.click();
+      const peerLaunches = () => calls("peerHook", "POST", "/v1/workspaces/launch");
+      await expect.poll(() => peerLaunches().length).toBe(1);
+      expect(peerLaunches()[0].body).not.toHaveProperty("store");
+    }
+  });
+}
+
+test("a late rights answer cannot clear the offline warning", async ({ page }) => {
+  let online!: (value: boolean) => void;
+  await page.routeWebSocket("**/api/overview", socket => {
+    const server = socket.connectToServer();
+    server.onMessage(data => {
+      const message = JSON.parse(String(data));
+      if (online || message.merged.computers[0]?.state !== "online") return;
+      online = value => {
+        message.merged.computers[0].state = value ? "online" : "offline";
+        socket.send(JSON.stringify(message));
+      };
+      online(true);
+    });
+  });
+  const late = held({ projects: [] });
+  let reads = 0;
+  h = await startHarness("places-late", { overviewFrames: [frame()], routes: {
+    "GET /v1/authority": () => ++reads === 1 ? late.route() : askFor("merge")(),
+  } });
+  await page.goto(`${h.url}#/conductor`, { waitUntil: "domcontentloaded" });
+  await expect.poll(() => Boolean(online)).toBe(true);
+  await page.getByRole("button", { name: "What it may do" }).click();
+  await expect.poll(() => reads).toBe(1);
+  online(false);
+  const rights = page.locator(".settings-rights-authority");
+  await expect(rights).toContainText("not online");
+  const answer = page.waitForResponse("**/v1/authority");
+  late.go();
+  await (await answer).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(rights).toContainText("not online");
+  online(true);
+  await expect(rights).toContainText("shop");
+});

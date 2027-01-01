@@ -49,7 +49,7 @@ export function fixButton(shown, { source, title, prompt }) {
   const fix = el("button", "pj-btn pj-fixit", "Fix it");
   fix.title = "Start a new agent on this branch with the failing checks";
   fix.addEventListener("click", shown.action(() => {
-    if (fix.isConnected) openLaunchSheet({ project: source.project, computer: source.computer, title, label: title, prompt });
+    if (fix.isConnected) openLaunchSheet({ project: source.project, computer: source.computer, store: source.store, title, label: title, prompt });
   }));
   return fix;
 }

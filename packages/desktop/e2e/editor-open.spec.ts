@@ -112,7 +112,8 @@ test("a slow editor gets the preview scroll, language, text and save version and
   await page.evaluate(() => (window as any).mount("second"));
   await expect(page.locator("#second .ed-preview")).toBeVisible();
   expect(reads).toBe(2);
-  const left = await preview.evaluate(el => {
+  const left = await preview.evaluate(async el => {
+    await document.fonts.ready;
     const r = document.createRange();
     r.selectNodeContents(el.lastChild!);
     const x = r.getBoundingClientRect().left;
@@ -133,7 +134,10 @@ test("a slow editor gets the preview scroll, language, text and save version and
     return [w.mod.models.size, model.getLanguageId(), editor.getScrollTop(), editor.getScrollLeft(), model.getValue()];
   });
   expect(result).toEqual([1, "typescript", 380, 40, text]);
-  const x = await page.locator("#first .view-line").first().evaluate(el => el.getBoundingClientRect().left);
+  const x = await page.locator("#first .view-line").first().evaluate(async el => {
+    await document.fonts.ready;
+    return el.getBoundingClientRect().left;
+  });
   expect(Math.abs(x + 40 - left)).toBeLessThan(2);
   await page.evaluate(() => (window as any).firstDoc.save());
   expect(writes).toEqual(["v1"]);

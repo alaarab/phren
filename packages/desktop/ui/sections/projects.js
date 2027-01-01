@@ -298,7 +298,7 @@ export function mountProjects(root) {
       }
       const spacer = el("span", "pj-spacer");
       const launch = el("button", "pj-btn accent", "New agent");
-      launch.addEventListener("click", () => openLaunchSheet({ project: state.detail.name, computer: state.detail.computer, title: `New agent in ${state.detail.name}` }));
+      launch.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, title: `New agent in ${at.project}` })));
       const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
       const start = [back, title, ...(storeName ? [storeName] : []), line, spacer, ...(host.childElementCount ? [host] : [])];
       const folder = here?.directory;
@@ -310,7 +310,7 @@ export function mountProjects(root) {
       knobsBtn.addEventListener("click", () => openKnobs(state.detail));
       // Ask phren about this project from its memory, without tools.
       const chat = el("button", "pj-btn", "Quick chat");
-      chat.addEventListener("click", () => openLaunchSheet({ chat: true, project: state.detail.name, computer: state.detail.computer, title: `Quick chat about ${state.detail.name}` }));
+      chat.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, chat: true, title: `Quick chat about ${at.project}` })));
       // Knobs are a file of the main store: under another store's project they would be its namesake's.
       drawHeader([...start, ...(here && !here.main ? [] : [knobsBtn]), shellBtn, chat, launch]);
       return;

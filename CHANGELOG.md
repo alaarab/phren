@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- The Hook accepts a store ID for launches and folder lookup. Projects with the same name use their own checkout and memory while session logs and approvals stay in the main store.
 - **Hook:** `/v1/store/directory` names each store's remote on any Git host, `/v1/projects/repos` says which project a checkout belongs to and whether it is a worktree, and project memory can be read from a chosen store (`?store=<id>`) when two stores have a project of the same name.
 - **Hook:** `/v1/workspaces/close` can be asked to end a plain shell only (`shell: "idle"` or `"any"`). It refuses a pane that runs an agent, and with `idle` a shell that runs a command. The capability is `shellClose`.
 

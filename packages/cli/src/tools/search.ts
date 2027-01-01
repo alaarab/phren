@@ -5,6 +5,7 @@ import { projectMemoryCounts } from "../content/summarize.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type McpContext, mcpResponse, resolveStoreForProject } from "./types.js";
 import { compactTool } from "../mcp/answers.js";
+import { isProjectReference, launchedProject, parseStoreQualified, storeAwareProjectPath } from "../store-routing.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -122,6 +123,16 @@ function retiredFindingRows(db: SqlJsDatabase, query: string, project: string | 
 
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
+// Keep the relative file path in a qualified memory ID, even when the
+// selected store lives outside the main root.
+function memoryKey(doc: Pick<DocRow, "project" | "filename" | "path">, root: string): string {
+  const dir = doc.project === launchedProject() && storeAwareProjectPath(root, doc.project);
+  if (dir && doc.path.startsWith(dir + path.sep)) {
+    return doc.project + "/" + path.relative(dir, doc.path).split(path.sep).join("/");
+  }
+  return getDocSourceKey({ ...doc, project: parseStoreQualified(doc.project).projectName }, root);
+}
+
 async function handleGetMemoryDetail(ctx: McpContext, { id: rawId, offset }: { id: string; offset?: number }) {
   const { phrenPath } = ctx;
   // Normalize ID: decode URL encoding and normalize path separators
@@ -145,7 +156,21 @@ async function handleGetMemoryDetail(ctx: McpContext, { id: rawId, offset }: { i
   }
 
   const db = ctx.db();
-  const found = queryDocBySourceKey(db, phrenPath, id.slice(4));
+  const pinned = launchedProject();
+  const key = id.slice(4);
+  let found: DocRow | null;
+  if (pinned && (key.startsWith(pinned + "/") || project === parseStoreQualified(pinned).projectName)) {
+    // Only interpret the extra segment in a pinned session. Ordinary IDs can
+    // have a subdirectory with the same name as a registered project.
+    const dir = storeAwareProjectPath(phrenPath, pinned);
+    const file = key.startsWith(pinned + "/") ? key.slice(pinned.length + 1) : match[2];
+    const row = dir && queryDocRows(db,
+      "SELECT project, filename, type, content, path FROM docs WHERE project = ? AND path = ?",
+      [parseStoreQualified(pinned).projectName, dir + path.sep + file.split("/").join(path.sep)])?.[0];
+    found = row ? { ...row, project: pinned } : null;
+  } else {
+    found = queryDocBySourceKey(db, phrenPath, key);
+  }
   const activeScope = found ? resolveActiveSessionScope(phrenPath, found.project) : undefined;
   const [doc] = found ? filterFindings([found], ({ line }) => findingVisibleInScope(line, activeScope), phrenPath) : [];
   if (!doc) {
@@ -265,9 +290,9 @@ async function handleSearchKnowledge(
     const filterTag = tag?.toLowerCase();
     const filterStatus = status;
     const includeHistory = include_history ?? false;
-    const filterProject = project?.trim();
-    if (filterProject && !isValidProjectName(filterProject)) {
-      return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
+    const filterProject = project?.trim() || launchedProject();
+    if (filterProject && !isProjectReference(phrenPath, filterProject)) {
+      return mcpResponse({ ok: false, error: `Invalid project name: "${filterProject}"` });
     }
     const activeScope = resolveActiveSessionScope(phrenPath, filterProject);
     const fetchLimit = (filterTag || since || filterStatus || activeScope) ? Math.min(maxResults * 5, 200) : maxResults;
@@ -327,7 +352,7 @@ async function handleSearchKnowledge(
     if (rows.length === 0) {
       logSearchMiss(phrenPath, query, filterProject);
       // A project the index has never seen is not a search that found nothing.
-      if (filterProject && !queryRows(db, "SELECT 1 FROM docs WHERE project = ? LIMIT 1", [filterProject])?.length) {
+      if (filterProject && !filterProject.includes("/") && !queryRows(db, "SELECT 1 FROM docs WHERE project = ? LIMIT 1", [filterProject])?.length) {
         const projectRows = queryRows(db, "SELECT DISTINCT project FROM docs ORDER BY project", []);
         const names = projectRows ? projectRows.map(row => decodeStringRow(row, 1, "search_knowledge.projects")[0]) : [];
         return mcpResponse({ ok: false, error: `Project "${filterProject}" not found.`, data: { available: names } });
@@ -485,7 +510,7 @@ async function handleSearchKnowledge(
       const symbols = row.type === "findings" ? collectSymbolCitations(row.content) : [];
       return {
         // Federated rows live in another store's index, which get_memory_detail cannot read.
-        ...(federationSource ? {} : { id: `mem:${getDocSourceKey(row, phrenPath)}` }),
+        ...(federationSource ? {} : { id: `mem:${memoryKey(row, phrenPath)}` }),
         project: row.project,
         filename: row.filename,
         type: row.type,
@@ -555,7 +580,7 @@ async function handleSearchKnowledge(
       for (const row of rows) {
         if (clankerRows.length >= rowCap) break;
         const federationSource = "federationSource" in row ? (row as FederatedDocRow).federationSource : undefined;
-        const docId = federationSource ? `${federationSource}:${row.project}/${row.filename}` : `mem:${getDocSourceKey(row, phrenPath)}`;
+        const docId = federationSource ? `${federationSource}:${row.project}/${row.filename}` : `mem:${memoryKey(row, phrenPath)}`;
         const bestLine = extractSnippet(row.content, query, 1, 400);
         const selected = rowsForDoc(row, docId, terms, bestLine, Math.min(3, rowCap - clankerRows.length));
         for (const hit of selected) {
@@ -631,7 +656,6 @@ async function handleSearchKnowledge(
 
 async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string }) {
   // Support store-qualified names (e.g., "team/forge")
-  const { parseStoreQualified } = await import("../store-routing.js");
   const { storeName, projectName } = parseStoreQualified(name);
   const lookupName = projectName;
   const stores = resolveAllStores(ctx.phrenPath);
@@ -675,7 +699,7 @@ async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string
   const canonicalDoc = docs.find(doc => doc.type === "canonical");
   const indexedFiles = docs.map(doc => ({ filename: doc.filename, type: doc.type, path: doc.path }));
 
-  const detailHint = (doc: { project: string; filename: string; path: string }) => `get_memory_detail id="mem:${getDocSourceKey(doc, ctx.phrenPath)}"`;
+  const detailHint = (doc: { project: string; filename: string; path: string }) => `get_memory_detail id="mem:${memoryKey({ ...doc, project: name }, ctx.phrenPath)}"`;
   const summary = summaryDoc ? clipText(summaryDoc.content, SUMMARY_MAX_CHARS) : null;
   const summaryTruncated = summaryDoc ? summary !== summaryDoc.content : false;
 
@@ -849,8 +873,11 @@ async function handleGetFindings(
     status?: FindingLifecycleStatus;
   },
 ) {
-  if (!isValidProjectName(project)) return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
+  if (!isProjectReference(ctx.phrenPath, project)) {
+    return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
+  }
   const resolved = resolveStoreForProject(ctx, project, "read");
+  project = resolved.project;
   const { phrenPath } = resolved;
   const includeHistory = include_history ?? include_superseded ?? false;
   // Always read with archive so we can compute historyCount without a second read
@@ -985,6 +1012,8 @@ async function handleStoreList(ctx: McpContext) {
 export const readsIndex = true;
 
 export function register(server: McpServer, ctx: McpContext): void {
+  const pinned = launchedProject();
+  const projectName = pinned ? z.string().default(pinned) : z.string();
   server.registerTool(
     "get_memory_detail",
     {
@@ -1039,7 +1068,7 @@ export function register(server: McpServer, ctx: McpContext): void {
       title: "◆ phren · project",
       description: "Get a project's summary card and available docs. Call this when starting work on a specific project to orient yourself: what it is, the stack, current status, and how to run it.",
       inputSchema: z.object({
-        name: z.string().describe("Project name (e.g. 'my-app', 'backend', 'frontend')"),
+        name: projectName.describe("Project name (e.g. 'my-app', 'backend', 'frontend')"),
       }),
     },
     (params) => handleGetProjectSummary(ctx, params),
@@ -1066,7 +1095,7 @@ export function register(server: McpServer, ctx: McpContext): void {
       title: "◆ phren · findings",
       description: "List recent findings for a project without requiring a search query.",
       inputSchema: z.object({
-        project: z.string().describe("Project name."),
+        project: projectName.describe("Project name."),
         limit: z.number().int().min(1).max(200).optional().describe("Max rows to return (default 50). Fewer come back if the rows would not fit the response budget."),
         offset: z.number().int().min(0).optional().describe("Skip the first N rows. Use with limit to page."),
         include_superseded: z.boolean().optional().describe("If true, include findings that have been superseded by a newer finding (hidden by default)."),

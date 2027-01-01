@@ -324,6 +324,8 @@ async function requireAvailable(kind: string, account: string | undefined): Prom
 }
 
 export interface LaunchOptions {
+  /** Store-qualified memory project for a name shared by several stores. */
+  launchProject?: string;
   /** Persist a newly created pane before starting or prompting its harness. */
   onPlaced?: (paneTarget: Json) => Promise<void>;
   canary?: boolean;
@@ -370,7 +372,7 @@ async function launchAdmitted(server: string, data: Json, options: LaunchOptions
   if (!launchId) return startSession(server, data, options);
   const now = Date.now();
   for (const [key, entry] of launchesById) if (now - entry.at > LAUNCH_ID_TTL_MS) launchesById.delete(key);
-  const key = `${server}\u0000${launchId}`;
+  const key = JSON.stringify([server, launchId, data.store]);
   const earlier = launchesById.get(key);
   // Reserve the id before checking the old pane. Two retries after a closed
   // chat must share its replacement, just as they share the initial launch.
@@ -605,6 +607,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     });
   }
   const envVariables = keyedEnv ?? { ...variables };
+  if (options.launchProject) Object.assign(envVariables, { PHREN_LAUNCH_PROJECT: options.launchProject });
   const env = Object.keys(envVariables).length ? envVariables : undefined;
   // Claude's folder-trust screen defaults to "No, exit" and Codex's holds the
   // agent too. Trust the actual launch directory, including a newly created worktree.

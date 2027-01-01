@@ -823,7 +823,9 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
       take: (body) => ({ source: body.source, projects: list(body.projects), confirmations: list(body.confirmations) }) },
   };
 
+  let connection = 0;
   const readSingle = createReads(async (key) => {
+    const started = connection;
     const at = key.indexOf(":");
     const tab = key.slice(0, at), computer = key.slice(at + 1);
     const def = SINGLE[tab];
@@ -835,8 +837,8 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     } catch (err) {
       failure = err;
     }
-    // Another computer was picked while this one answered.
-    if (computer !== activeComputer()) return;
+    // A reply from before a disconnect is stale even if the computer is back.
+    if (started !== connection || computer !== activeComputer() || !isOnline(computer)) return;
     if (tab === "sets") state.canLink = canLink;
     if (failure) {
       if (failure.status === 404 || !state[tab]) state[tab] = def.empty();
@@ -859,6 +861,7 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     if (tab === "dispatches") { await loadDispatches(); return; }
     const computer = activeComputer();
     if (!computer || !isOnline(computer)) {
+      connection++;
       // Nobody to ask: that is not an empty list.
       state[tab] = SINGLE[tab].empty();
       state.loadErrors.set(tab, `${computer ? `${computer} is not` : "No computer is"} online, so ${SINGLE[tab].what} cannot be read.`);
