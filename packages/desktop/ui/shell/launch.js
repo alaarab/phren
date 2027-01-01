@@ -564,6 +564,7 @@ function launchStore(state, computer = state.computer) {
   const selected = computer === state.computer && state.selectedStore;
   const copy = selected ? copies.find(one => placeOfCopy(one).store === selected) : copies[0];
   if (copy?.main || (!selected && !copy)) return {};
+  if (store.can(computer, "launchStore") !== true && copy && copies.length === 1) return {};
   if (store.can(computer, "launchStore") !== true) return { error: `Update Phren on ${computer} to start this project.` };
   if (!copy?.store.id) return { error: `This store has no available ID on ${computer}.` };
   return { store: copy.store.id };

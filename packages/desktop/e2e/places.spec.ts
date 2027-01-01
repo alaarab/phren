@@ -326,15 +326,16 @@ test("an agent's browser has the whole width of a narrow panel, under the list",
   expect(stage.height).toBeGreaterThan(250);
 });
 
-for (const action of ["New agent", "Quick chat", "Older Hook"]) {
-  test(`store launch from a namesake project with ${action}`, async ({ page }) => {
+for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique"]) {
+  test(`store launch from a second project store with ${action}`, async ({ page }) => {
     const overview = frame();
-    Object.assign(overview.phren.capabilities, { quickChat: true, launchStore: action !== "Older Hook" });
+    const older = action.startsWith("Older Hook"), unique = action === "Older Hook unique";
+    Object.assign(overview.phren.capabilities, { quickChat: true, launchStore: !older });
     const stores = [
-      { id: "aaaa1111", name: "personal", primary: true, projects: ["shop", "docs"] },
+      { id: "aaaa1111", name: "personal", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] },
       { id: "bbbb2222", name: "shared", primary: false, projects: ["shop"] },
     ];
-    const peerStores = [{ id: "cccc3333", name: "remote", primary: true, projects: ["shop", "docs"] }];
+    const peerStores = [{ id: "cccc3333", name: "remote", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] }];
     h = await startHarness("places-launch", { overviewFrames: [overview],
       peer: { name: "Devbox", options: { overviewFrames: [frame()], routes: {
         "GET /v1/store/directory": () => ({ json: { stores: peerStores } }),
@@ -348,10 +349,18 @@ for (const action of ["New agent", "Quick chat", "Older Hook"]) {
       } });
     await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
     await page.locator(".pj-group", { hasText: "shared" }).locator('.pj-card[data-project="shop"]').click();
-    await page.locator(".pj-header").getByRole("button", { name: action === "Older Hook" ? "New agent" : action }).click();
+    await page.locator(".pj-header").getByRole("button", { name: older ? "New agent" : action }).click();
     const sheet = page.locator(".launch-sheet"), go = sheet.locator(".launch-btn.accent");
     const launches = () => calls("hook", "POST", "/v1/workspaces/launch");
-    if (action === "Older Hook") {
+    if (unique) {
+      await expect(go).toBeEnabled();
+      await expect(sheet.locator(".launch-error")).toBeEmpty();
+      await go.click();
+      await expect.poll(() => launches().length).toBe(1);
+      expect(launches()[0].body).not.toHaveProperty("store");
+      return;
+    }
+    if (older) {
       await expect(sheet.locator(".launch-error")).toContainText("Update Phren on This computer");
       await expect(go).toBeDisabled();
       expect(launches()).toHaveLength(0);
