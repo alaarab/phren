@@ -296,6 +296,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         if (result) {
           // After a reading that may have shown a real exit, a failed one proves nothing.
           const unproven = !processes && recheck;
+          if (unproven && Date.now() >= deadline) throw new BridgeError(504, "Could not confirm that Codex started. Look at its terminal.");
           if (Date.now() >= deadline || (!unproven && (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status))))) return;
           await new Promise(resolve => setTimeout(resolve, 250));
         } else if (Date.now() >= deadline) { await starting; }
