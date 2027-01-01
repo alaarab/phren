@@ -106,9 +106,9 @@ export function openChanges(el, ctx) {
   // Only this pane's own commit box counts: the chat composer beside it is a
   // textarea too, and is focused most of the time.
   const typing = () => { const a = document.activeElement; return !!a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT") && el.contains(a); };
-  // A half-typed token or an open merge confirmation must survive the 10-second re-read.
+  // Keep reading while a merge is open so a new head withdraws the question.
   const canPoll = () => visible && document.visibilityState === "visible" && isShown(el) && !state.confirm && !state.sheet && !state.removing && !typing()
-    && !(state.connect && state.connect.token) && !(state.merge && state.merge.confirm);
+    && !(state.connect && state.connect.token);
 
   // Retain the elements we draw instead of rediscovering the pane's DOM.
   // This also lets lightweight hosts render Changes without selector APIs.
@@ -270,7 +270,7 @@ export function openChanges(el, ctx) {
   // Everything read for one checkout; the next one starts empty.
   function clearScope() {
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
-    state.log = null; state.branches = null; state.pulls = null; state.worktrees = null;
+    state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
     state.error = ""; pullsRequested = false;
     bindDrafts();
   }
@@ -331,7 +331,7 @@ export function openChanges(el, ctx) {
       }
       else if (state.view === "session") { state.session = await read("/v1/git/session-changes"); if (!state.status) await loadStatusQuiet(); }
       else if (state.view === "branches") { state.branches = await read("/v1/git/branches"); await loadStatusQuiet(); }
-      else if (state.view === "pulls") { state.pulls = await read("/v1/git/pulls"); await loadStatusQuiet(); }
+      else if (state.view === "pulls") { acceptPulls(await read("/v1/git/pulls")); await loadStatusQuiet(); }
       else if (state.view === "worktrees") state.worktrees = await read("/v1/git/worktrees");
       if (mine !== run) return;
       state.error = "";
@@ -400,7 +400,7 @@ export function openChanges(el, ctx) {
     if (pullsRequested) return;
     pullsRequested = true;
     try {
-      state.pulls = await reader()("/v1/git/pulls");
+      acceptPulls(await reader()("/v1/git/pulls"));
       // The branch bar's pull request chip shows on every view.
       if (!typing()) render();
     } catch { /* optional: the PRs tab reports its own failure */ }
@@ -529,7 +529,7 @@ export function openChanges(el, ctx) {
       else {
         state.landed = res.created ? `Created and switched to ${res.branch}` : `Switched to ${res.branch}`;
         if (res.carried) state.landed += ` with ${countOf(res.carried, "uncommitted file")}`;
-        state.sheet = null; state.log = null; state.commit = null; pullsRequested = false; state.pulls = null;
+        state.sheet = null; state.log = null; state.commit = null; pullsRequested = false; state.pulls = null; state.merge = null;
       }
       announce();
       await loadStatusQuiet();
@@ -1353,7 +1353,7 @@ export function openChanges(el, ctx) {
       if (res && res.ok) {
         state.connect = null;
         toast(res.disconnected ? `Disconnected ${res.domain}` : `Connected${res.user ? ` as @${res.user}` : ""}`);
-        state.pulls = await hookPost(computer, "/v1/git/pulls", scopeBody());
+        acceptPulls(await hookPost(computer, "/v1/git/pulls", scopeBody()));
       } else (state.connect || (state.connect = { token: "" })).error = (res && res.message) || "The host refused that token.";
     } catch (e) { (state.connect || (state.connect = { token: "" })).error = e?.code === "host-changed" ? hostTokenError(e) : newerHook(e, "host-token"); }
     finally { state.busy = null; render(); }
@@ -1521,8 +1521,19 @@ export function openChanges(el, ctx) {
     return banner;
   }
 
+  function acceptPulls(data) {
+    const pull = data.current;
+    const previous = state.pulls;
+    if (!pull || !previous?.current || pull.headSha !== previous.current.headSha || pull.number !== previous.current.number
+        || data.repository !== previous.repository || data.remote !== previous.remote) state.merge = null;
+    // An identical redraw keeps its method selector and handlers. Withdraw only the unverified question.
+    else if (!pull.headSha && state.merge) state.merge.confirm = false;
+    state.pulls = data;
+  }
+
   function renderMergeBar(p, host, avail) {
-    const m = state.merge && state.merge.number === p.number ? state.merge : (state.merge = { number: p.number, method: mergeMethods(host)[0][0], confirm: false });
+    const m = state.merge ??= { method: mergeMethods(host)[0][0], confirm: false };
+    const remote = state.pulls?.remote;
     const bar = div("chg-merge");
     const repository = state.pulls?.repository;
     if (!avail.enabled || !repository) { bar.appendChild(div("chg-log-meta", avail.why || "Refresh to identify the checkout.")); return bar; }
@@ -1532,7 +1543,7 @@ export function openChanges(el, ctx) {
       bar.appendChild(div("chg-merge-ask", `${methodLabel} ${terms().ref}${p.number}${sha ? ` at ${sha}` : ""} into ${p.base || "its base"}?`));
       const row = div("chg-merge-row");
       row.appendChild(button("Cancel", "chg-btn stage", () => { m.confirm = false; render(); }));
-      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p, repository)));
+      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p, repository, remote)));
       bar.appendChild(row);
       return bar;
     }
@@ -1552,9 +1563,9 @@ export function openChanges(el, ctx) {
     row.appendChild(select);
     row.appendChild(button(avail.ready ? "Merge" : "Merge…", "chg-btn merge" + (avail.ready ? " ready" : ""), () => { m.confirm = true; render(); }));
     bar.appendChild(row);
-    if (!avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
+    if (p.headSha && !avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
       bar.appendChild(button("Merge when checks pass", "chg-btn stage chg-merge-later", () => armMerge({
-        computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository,
+        computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository, remote,
         ref: terms().ref, title: p.title || "", project: projectOf(ctx.child),
       })));
     }
@@ -1562,16 +1573,18 @@ export function openChanges(el, ctx) {
     return bar;
   }
 
-  async function doMerge(p, repository) {
-    if (state.busy || !repository) return;
+  async function doMerge(p, repository, remote) {
+    if (state.busy || !repository || !state.merge?.confirm || state.pulls?.current?.headSha !== p.headSha
+        || state.pulls.current.number !== p.number || state.pulls.repository !== repository || state.pulls.remote !== remote) return;
     state.busy = "merge"; render();
     const m = state.merge;
     try {
-      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}), expectedRepository: repository }));
+      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
+        ...(remote ? { expectedRemote: remote } : {}), expectedRepository: repository }));
       if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); state.landed = `merged-${p.number}`; }
       else state.notice = { title: res && res.reason === "blocked" ? `${terms().ref}${p.number} can't be merged yet` : "The merge was refused", message: (res && res.message) || "The host refused the merge." };
       m.confirm = false;
-      state.pulls = await hookPost(computer, "/v1/git/pulls", scopeBody());
+      acceptPulls(await hookPost(computer, "/v1/git/pulls", scopeBody()));
     } catch (e) { state.notice = { title: "Could not merge", message: newerHook(e, "pr/merge") }; }
     finally { state.busy = null; render(); }
   }

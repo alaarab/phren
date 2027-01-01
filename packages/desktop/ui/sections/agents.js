@@ -1,3 +1,4 @@
+import { folderName } from "../shell/folders.js";
 import { watchQuotaWarnings } from "../shell/quota-warn-sheet.js";
 // The Agents section: sessions on the left, open documents (chats now; files
 // and diffs next) as centre tabs, the session's tools on the right
@@ -12,6 +13,7 @@ import { openFileTree, openEditorDoc } from "../editor.js";
 import { openSearch } from "../search.js";
 import { openKnows } from "../chat/knows.js";
 import { createResultAnswer } from "../shell/result-answer.js";
+import { mountPagesPane } from "./pages-pane.js";
 import { setActiveSession } from "../keys.js";
 import { store, projectOf } from "../shell/store.js";
 import { noteActiveSession } from "../shell/recent.js";
@@ -25,8 +27,8 @@ import { keyText } from "../shell/key-text.js";
 
 // The right panel's tabs, and the panes under each. Result and History are two
 // halves of the same Changes component; Files holds the tree and the search.
-const TABS = [["result", "Result"], ["files", "Files"], ["history", "History"], ["memory", "Memory"]];
-const TAB_OF = { changes: "result", history: "history", files: "files", search: "files", memory: "memory" };
+const TABS = [["result", "Result"], ["files", "Files"], ["history", "History"], ["memory", "Memory"], ["preview", "Preview"], ["helpers", "Helpers"]];
+const TAB_OF = { changes: "result", history: "history", files: "files", search: "files", memory: "memory", preview: "preview", helpers: "helpers" };
 const BODY_OF = { history: "changes" };
 const FILE_PANES = [["files", "All files"], ["search", "Search"]];
 
@@ -124,6 +126,21 @@ export function mountAgents(root) {
   let filesPane = "files"; // the Files tab comes back to the search when that was open
   const paneOf = (tab) => (tab === "result" ? "changes" : tab === "files" ? filesPane : tab);
   for (const [tab, label] of TABS) segment(segments, segmentButtons, tab, label, () => showPane(paneOf(tab)));
+  /** The open chat of the panel's agent: it lists the agent's helpers. */
+  const sessionChat = () => session && tabs.list().find((doc) => doc.kind === "chat" && doc.computer === session.computer && doc.child?.id === session.child.id)?.chat;
+  /** Helpers is there only for an agent that has some. */
+  function syncHelpers() {
+    const focused = benchBody.contains(document.activeElement) || document.activeElement === segmentButtons.helpers;
+    const none = !sessionChat()?.hasHelpers();
+    if (segmentButtons.helpers.hidden !== none) segmentButtons.helpers.hidden = none;
+    if (!none || bench.pane !== "helpers") return;
+    // The last one is gone and its tab with it: the panel goes on with the result.
+    bench.pane = "changes";
+    bench.handles.helpers?.close();
+    delete bench.handles.helpers;
+    if (!sideEl.hidden) { showPane("changes"); if (focused) segmentButtons.result.focus(); }
+  }
+  segmentButtons.helpers.hidden = true;
   for (const [key, label] of FILE_PANES) segment(fileSwitch, fileButtons, key, label, () => showPane(key));
   const maxBtn = iconButton("⤢", "Cover the chat", () => document.body.classList.toggle("bench-max"));
   const closeBtn = iconButton("×", "Close the panel", () => { closePanel(); if (panelOverlays()) panelBtn.focus(); });
@@ -255,6 +272,8 @@ export function mountAgents(root) {
   function showPane(key, terminalTarget) {
     // terminal is no longer a right-panel segment: it toggles the bottom panel.
     if (key === "terminal") return toggleTerminal(terminalTarget);
+    syncHelpers();
+    if (key === "helpers" && segmentButtons.helpers.hidden) key = "changes";
     sideEl.hidden = false;
     syncPanelBtn();
     markPane(key);
@@ -263,9 +282,10 @@ export function mountAgents(root) {
     const el = body(shown);
     el.hidden = false;
     if (!session?.child?.target) { el.textContent = "Open a session to see its changes and files."; return; }
-    const open = { changes: openChanges, files: openFileTree, search: openSearch, memory: openKnows }[shown];
+    const open = { changes: openChanges, files: openFileTree, search: openSearch, memory: openKnows,
+      preview: (into, { computer, child }) => mountPagesPane(into, { computer, pane: child.target.pane }), helpers: (into) => sessionChat().helpers(into) }[shown];
     if (!bench.handles[shown]) bench.handles[shown] = open(el, benchContext());
-    else if (shown === "changes") bench.handles.changes.refresh?.();
+    else if (shown === "changes" || shown === "helpers") bench.handles[shown].refresh?.();
     if (shown === "changes") bench.handles.changes.showGroup?.(TAB_OF[key]);
     if (key === "search") bench.handles.search.focus?.();
   }
@@ -420,6 +440,7 @@ export function mountAgents(root) {
         else if (!sideEl.hidden) closePanel();
         else syncPanelBtn();
       } else if (changed && widePanelOpen) showPane(bench.pane ?? "changes");
+      syncHelpers();
       syncAnswer(); // also with the panel closed: the turn is noted before the chat marks it seen
       syncTerminal();
       void quotaWarning.check();
@@ -602,8 +623,14 @@ export function mountAgents(root) {
         [["Result", () => showPane("changes")], ["What Phren knows", () => showPane("memory")]],
         ...(canEndAgent(child) ? [[["End agent\u2026", () => void endAgent(computer, doc.child)]]] : []),
       ],
+      onHelpers() { syncHelpers(); },
+      onOpenHelper() {
+        document.body.classList.remove("bench-max");
+        if (panelOverlays() && !sideEl.hidden) closePanel();
+      },
       onInteractions(pending) { doc.quotaInteractionPending = pending; void quotaWarning.check(); },
     });
+    doc.chat = chat;
     doc.quotaHost = chat.quotaHost;
     doc.updateOverview = chat.updateOverview;
     let consoleHandle = null;
@@ -746,7 +773,7 @@ export function mountAgents(root) {
   function requestCloseDoc(id, opts) { const handle = tabs.handle(id); if (handle?.tryClose) handle.tryClose(opts); else tabs.close(id); }
 
   function terminalDoc(computer, { server, folder }) {
-    const name = folder ? (/^\/(?:Users|home)\/[^/]+$|^\/root$/.test(folder) ? "~" : folder.split("/").filter(Boolean).pop() || folder) : server;
+    const name = folder ? (/^\/(?:Users|home)\/[^/]+$|^\/root$/.test(folder) ? "~" : folderName(folder) || folder) : server;
     const id = `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`;
     return {
       id,
@@ -830,7 +857,7 @@ export function mountAgents(root) {
       title: doc.title,
       computer: doc.computer ?? doc.subtitle,
       // A shell of the computer itself belongs to no project.
-      project: doc.title === "Shell \u00b7 ~" ? "" : doc.persist?.folder?.split("/").filter(Boolean).pop() ?? "",
+      project: doc.title === "Shell \u00b7 ~" ? "" : folderName(doc.persist?.folder),
       open() { showSection("agents"); tabs.activate(doc.id); },
       close() { showSection("agents"); tabs.activate(doc.id); requestCloseDoc(doc.id); },
     })),

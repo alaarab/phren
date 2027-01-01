@@ -1,18 +1,11 @@
+import { folderName, insideCheckout } from "./folders.js";
 // What a project did today (the local day), for the "Today" block on its page. Pure: the page hands in
 // what it already loaded (the overview's sessions, the git host's pull requests, the project's findings).
 import { dayBounds, savedToday } from "./saved-today.js";
 
 export const TODAY_ROWS = 5;
 
-const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
-const lastSegment = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? "";
-
-/** Whether `cwd` is the checkout itself or inside it (a subfolder or a worktree under it); never a same-named folder elsewhere. */
-export function insideCheckout(cwd, checkout) {
-  const dir = trimSlash(checkout);
-  const at = trimSlash(cwd);
-  return !!dir && !!at && (at === dir || at.startsWith(`${dir}/`));
-}
+export { insideCheckout };
 
 /**
  * The overview sessions that belong to a project, on any computer that has it. `rows` are `{ computer, child }`;
@@ -26,7 +19,7 @@ export function sessionsForProject(rows, { name, checkouts }) {
     const cwd = row.child?.cwd;
     if (!paths || !cwd) return false;
     if (paths.length) return paths.some((dir) => insideCheckout(cwd, dir));
-    return lastSegment(cwd) === name;
+    return folderName(cwd) === name;
   });
 }
 

@@ -1,3 +1,4 @@
+import { folderPath, insideCheckout } from "./folders.js";
 import { repositories } from "./resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
@@ -311,11 +312,7 @@ export async function openMoveSheet({ computer, child, to = {}, notice = "", sel
     let project = typeof child.project === "string" ? child.project.trim() : "";
     if (!project) {
       const { repos = [] } = await repositories.read(computer);
-      const cwd = (child.cwd ?? "").replace(/\/+$/, "");
-      const checkout = repos.filter((repo) => {
-        const root = repo.directory?.replace(/\/+$/, "");
-        return repo.registered && root && (cwd === root || cwd.startsWith(root + "/"));
-      }).sort((a, b) => b.directory.length - a.directory.length)[0];
+      const checkout = repos.filter((repo) => repo.registered && insideCheckout(child.cwd, repo.directory)).sort((a, b) => b.directory.length - a.directory.length)[0];
       // `name` is the checkout basename, not the registered store project.
       project = checkout?.project;
       if (checkout && !project) {
@@ -325,7 +322,7 @@ export async function openMoveSheet({ computer, child, to = {}, notice = "", sel
           const located = await Promise.all(names.slice(offset, offset + 4).map(async (name) => {
             try {
               const { candidates = [] } = await hookGet(computer, "/v1/projects/locate", { project: name });
-              return candidates.some((candidate) => candidate.directory?.replace(/\/+$/, "") === checkout.directory.replace(/\/+$/, "")) ? name : null;
+              return candidates.some((candidate) => folderPath(candidate.directory) === folderPath(checkout.directory)) ? name : null;
             } catch { return null; }
           }));
           project = located.find(Boolean);

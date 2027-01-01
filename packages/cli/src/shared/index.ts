@@ -1,3 +1,4 @@
+import { projectPlace } from "../store-routing.js";
 import { moduleSnapshot } from "../modules/runtime.js";
 import { skillEnabled } from "../modules/provision.js";
 import { runtimeDir, statFileOrDirectory } from "../phren-paths.js";
@@ -53,7 +54,6 @@ import { bootstrapSqlJs } from "./sqljs.js";
 import { VERSION } from "../package-metadata.js";
 import { spawnDetachedChild } from "./process.js";
 import { getProjectOwnershipMode, getProjectSourcePath, readProjectConfig } from "../project-config.js";
-import { resolveRepoRootForPath } from "../git-worktree.js";
 import {
   buildSourceDocKey,
   decodeStringRow,
@@ -2269,70 +2269,8 @@ export function findFtsCacheForPath(phrenPath: string, profile?: string): { exis
   return { exists: false };
 }
 
-/**
- * The nearest ancestor of `dir` (itself included) that is a git checkout named
- * `project`, compared case-insensitively. Used only when a project's
- * registered source folder doesn't exist on this machine.
- */
-function localCheckoutNamed(dir: string, project: string): string | null {
-  const wanted = project.toLowerCase();
-  let current = dir;
-  for (;;) {
-    if (path.basename(current).toLowerCase() === wanted && fs.existsSync(path.join(current, ".git"))) {
-      return current;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return null;
-    current = parent;
-  }
-}
-
-/**
- * Exact first. Then case-insensitive: a sourcePath written on a
- * case-insensitive filesystem (macOS) and synced here can differ from the
- * real directory only in case — "/home/me/projects/x" against
- * "/home/me/Projects/x" — and without this the project is invisible to the
- * hook on that machine, with nothing to say why.
- */
-function cwdWithin(cwd: string, dir: string): boolean {
-  if (cwd === dir || cwd.startsWith(dir + path.sep)) return true;
-  const lowerCwd = cwd.toLowerCase();
-  const lowerDir = dir.toLowerCase();
-  return lowerCwd === lowerDir || lowerCwd.startsWith(lowerDir + path.sep);
-}
-
 export function detectProject(phrenPath: string, cwd: string, profile?: string): string | null {
   const manifest = readRootManifest(phrenPath);
-  if (manifest?.installMode === "project-local") {
-    return manifest.primaryProject || null;
-  }
-  const projectDirs = getAllStoreProjectDirs(phrenPath, profile);
-  // A session running inside a git worktree belongs to the repository the
-  // worktree came from — its own path never matches any registered sourcePath.
-  const resolvedCwd = resolveRepoRootForPath(cwd);
-  let bestMatch: { project: string; length: number } | null = null;
-  for (const dir of projectDirs) {
-    const projectName = path.basename(dir);
-    // Try the project's own store path first (handles team store projects),
-    // then fall back to primary phrenPath
-    const storePhrenPath = path.dirname(dir);
-    const configuredPath = getProjectSourcePath(storePhrenPath, projectName)
-      || getProjectSourcePath(phrenPath, projectName);
-    // The store is shared between computers, so the registered folder may be
-    // another machine's (e.g. /home/other/Projects/x). When it doesn't exist
-    // here, fall back to the checkout on this machine named after the project.
-    // A registered folder that contains cwd exists, so match before touching
-    // the disk: on macOS /home is an automount, and every existsSync under it
-    // took ~15 ms, run for each project on each prompt.
-    let sourcePath = configuredPath && cwdWithin(resolvedCwd, configuredPath) ? configuredPath : null;
-    if (!sourcePath) {
-      const local = localCheckoutNamed(resolvedCwd, projectName);
-      if (local && !(configuredPath && fs.existsSync(configuredPath))) sourcePath = local;
-    }
-    if (!sourcePath) continue;
-    if (!bestMatch || sourcePath.length > bestMatch.length) {
-      bestMatch = { project: projectName, length: sourcePath.length };
-    }
-  }
-  return bestMatch?.project || null;
+  if (manifest?.installMode === "project-local") return manifest.primaryProject || null;
+  return projectPlace(phrenPath, { cwd, profile }).project ?? null;
 }

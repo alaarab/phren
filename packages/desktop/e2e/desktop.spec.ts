@@ -301,8 +301,8 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   await page.evaluate(() => localStorage.clear());
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
 
-  // The right panel has exactly Changes · Files · Search; Extensions moved to Settings.
-  await expect(page.locator("#side .bench-bar .segment")).toHaveText(["Result", "Files", "History", "Memory"]);
+  // The panel of an agent without helpers; Extensions are in Settings.
+  await expect(page.locator("#side .bench-bar .segment:visible")).toHaveText(["Result", "Files", "History", "Memory", "Preview"]);
 
   // Key names follow the computer: the Mac's symbols there, Ctrl elsewhere.
   const mac = await page.evaluate(() => /mac/i.test(navigator.userAgent));
@@ -611,8 +611,6 @@ test("Home reads and handles keys only while shown, including a hidden first mou
 test("the list opens every page, and Conductor shows the running conductor", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#section-pills .section-name")).toHaveText(["Home", "Projects", "Computers", "Memory", "Schedules", "Studio", "Conductor"]);
-  await page.locator("#list-more > summary").click();
-  await expect(page.locator("#list-more .section-name")).toHaveText(["Code", "CI", "Trains", "Previews", "Browsers"]);
   await page.locator('.section-pill[data-section="conductor"]').click();
   await expect(page.locator(".conductor-run-title")).toHaveText("Conductor");
   await expect(page.getByText("No conductor is running")).toHaveCount(0);
@@ -1315,7 +1313,7 @@ test("⌘K continues the open session in another agent", async ({ page }) => {
   await expect(page.locator(".move-sheet .launch-seg.selected")).toHaveText("Codex");
 });
 
-test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
+test("⌘1–⌘8 open the list's pages in order, ⌘9 the code and ⌘, the settings", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   // Chromium keeps ⌘+digit for its own tabs, so press Ctrl, which the handler also takes.
   const mod = "Control";
@@ -1327,8 +1325,10 @@ test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
   await expect(page.locator(".section-projects")).toBeVisible();
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press(`${mod}+9`); // the ninth row stands under More: it opens and its row shows
-  await expect(page.locator('.section-pill[data-section="code"]')).toBeVisible();
+  await page.keyboard.press(`${mod}+9`);
+  await expect(page.locator(".section-code")).toBeVisible();
+  await page.keyboard.press(`${mod}+,`);
+  await expect(page.locator('.section-pill[data-section="settings"]')).toHaveAttribute("aria-current", "page");
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
 });

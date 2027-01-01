@@ -8,9 +8,7 @@ test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = u
 
 test("CI labels the missing route and offers an explicit preview with searchable coloured logs", async ({ page }) => {
   h = await startHarness("forge", { overviewFrames: [overviewFrame([])] });
-  await page.goto(h.url, { waitUntil: "domcontentloaded" });
-  await page.locator("#list-more > summary").click();
-  await page.locator('.section-pill[data-section="forge"]').click();
+  await page.goto(`${h.url}#/forge`, { waitUntil: "domcontentloaded" });
   const ci = page.locator(".forge");
   await expect(ci.getByRole("button", { name: "Live CI unavailable" })).toBeDisabled();
   await expect(ci.locator(".forge-notice")).toContainText("new Phren Hook routes");

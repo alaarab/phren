@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { stableComputerName } from "./computer-names.js";
 import { once } from "node:events";
 import { readFileSync, realpathSync } from "node:fs";
-import { appendFile, chmod, copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath as realpathAsync, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath as realpathAsync, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, request, type Server as HttpServer } from "node:http";
 import { createConnection, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { hostname, tmpdir, userInfo } from "node:os";
@@ -3169,6 +3169,60 @@ schedules:
 
     it("rejects DELETE on a path that is not the grants route", async () => {
       expect((await api("/v1/dispatch", undefined, "DELETE")).status).toBe(404);
+    });
+
+    it("uses the usual checkout for a unique store project but refuses it for namesakes", async () => {
+      const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
+      const main = path.join(root, ".phren"), team = path.join(root, "team");
+      const cwd = path.join(root, "Projects/shop");
+      await mkdir(path.join(cwd, ".git"), { recursive: true });
+      await mkdir(path.join(team, "shop"), { recursive: true });
+      await mkdir(main, { recursive: true });
+      const store = registerStoreIdentity(team);
+      addStoreToRegistry(main, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+      const locate = () => api(`/v1/projects/locate?project=shop&store=${store}`);
+      const launch = () => api("/v1/workspaces/launch?mux=herdr:default", { project: "shop", store, label: "shop", kind: "claude" });
+      expect((await locate()).data.candidates).toEqual([{ directory: cwd, source: "search" }]);
+      expect((await launch()).data.cwd).toBe(cwd);
+      expect(commands.find(c => c.method === "workspace.create")?.params.env).toMatchObject({ PHREN_LAUNCH_PROJECT: "shared/shop" });
+      await mkdir(path.join(main, "shop"));
+      expect((await locate()).status).toBe(404);
+      expect((await launch()).status).toBe(404);
+      expect(commands.filter(c => c.method === "workspace.create")).toHaveLength(1);
+    });
+
+    it("keeps launch and locate in the requested store even for a repeated launchId", async () => {
+      const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
+      const main = path.join(root, ".phren"), team = path.join(root, "team");
+      for (const [store, folder] of [[main, "first"], [team, "second"]]) {
+        await mkdir(path.join(store, "shop"), { recursive: true });
+        await mkdir(path.join(store, "global"), { recursive: true });
+        await mkdir(path.join(root, folder));
+        await writeFile(path.join(store, "shop/phren.project.yaml"), JSON.stringify({ sourcePath: path.join(root, folder) }));
+      }
+      const store = registerStoreIdentity(team);
+      expect((await api("/v1/health")).data.capabilities.launchStore).toBe(true);
+      addStoreToRegistry(main, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+      const route = "/v1/workspaces/launch?mux=herdr:default";
+      const request = { project: "shop", label: "shop", kind: "claude", launchId: "07de491f-e306-4059-9102-224dac0cc8df" };
+      const first = await api(route, request);
+      expect(first.data.cwd).toBe(await realpathAsync(path.join(root, "first")));
+      expect(commands.find(c => c.method === "workspace.create")?.params.env).toMatchObject({ PHREN_LAUNCH_PROJECT: "personal/shop" });
+      const second = await api(route, { ...request, store });
+      const cwd = await realpathAsync(path.join(root, "second"));
+      expect(second.data).toMatchObject({ cwd });
+      const placement = commands.filter(c => c.method === "workspace.create").at(-1)?.params;
+      expect(placement).toMatchObject({ cwd, env: { PHREN_LAUNCH_PROJECT: "shared/shop" } });
+      expect(placement?.env).not.toHaveProperty("PHREN_PATH");
+      expect((await api(route, { ...request, store })).data.reused).toBe(true);
+      expect((await api(`/v1/projects/locate?project=shop&store=${store}`)).data.candidates).toEqual([{ directory: cwd, source: "phren" }]);
+      expect((await api(route, { ...request, store: "deadbeef" })).status).toBe(404);
+      expect((await api(route, { ...request, store, project: "missing" })).status).toBe(404);
+      await rename(cwd, path.join(root, "moved"));
+      expect((await api(`/v1/projects/locate?project=shop&store=${store}`)).status).toBe(404);
+      await rename(team, path.join(root, "offline"));
+      expect((await api(route, { ...request, store })).status).toBe(404);
+      expect(commands.filter(c => c.method === "workspace.create")).toHaveLength(2);
     });
 
     it("launches projectless agents in isolated Phren folders, reusing one launch id", async () => {

@@ -1,5 +1,6 @@
 import type { AgentTool } from "./types.js";
 import type { PhrenContext } from "../memory/context.js";
+import { projectPlace } from "@phren/cli/store-routing";
 import { buildIndex } from "@phren/cli/shared";
 import { searchKnowledgeRows, rankResults, isInjectableDocType } from "@phren/cli/shared/retrieval";
 
@@ -18,7 +19,7 @@ export function createPhrenSearchTool(ctx: PhrenContext): AgentTool {
     },
     async execute(input) {
       const query = input.query as string;
-      const project = (input.project as string) || ctx.project;
+      const project = input.project ? projectPlace(ctx.phrenPath, { requested: input.project as string }).project : ctx.project;
       const limit = (input.limit as number) || 10;
 
       try {

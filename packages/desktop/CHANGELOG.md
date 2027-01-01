@@ -8,22 +8,36 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Changed
 
+- New agent, Quick chat and Fix it use the project’s store. Projects with unique names still launch on older Hooks. Release rights keep the offline warning when an earlier request finishes.
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
 - **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
-- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
+- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are a search away: Trains.
 - **Computers is a page of its own.** A card per computer shows its agents, and CPU, memory, disk and each graphics card as bars. The chosen one shows what runs there, what uses the most, and its health, connections, activity and files, which were in Settings. Adding and revoking a computer is here too. Saved today moved from Home to Memory, and the conductor's card to Conductor.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
 - **In a window under 1200 px** the panel on the right no longer opens over the chat by itself. **Result** opens it, and a press outside closes it.
-- **An agent's page has four tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
+- **An agent's page has five tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project, and **Preview**: the web pages and simulators open on its computer, at phone, tablet or full width, and its own browser with recordings. An agent with helpers has a **Helpers** tab too. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
 - **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
 - **All look good** says how many jobs it means and asks first.
 - **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
-- **A project's page** shows its agents on every computer, today, its code and pull requests, the open issues and what Phren remembers.
+- **A project's page** shows its agents on every computer, today, the open issues and what Phren remembers. Its **Pull requests** (those ready to merge first, and who ships the next version), **Checks** and **Code** are tabs beside it.
+- **Code, CI, Trains, Previews and Browsers have no row of their own any more.** They stand with the project, the agent or the computer they belong to: a computer's under **Open pages and browsers**. Search still opens each across everything.
+- **Conductor's Jobs** shows open jobs and the last day's. The older ones are behind **Show all**.
+- **Settings is one page**, and its list leads to each part. **Release rights** has what may be released without asking and what the conductor may do, which were tabs of Conductor. Recording for a bug report moved to Computers.
+- **Release rights name their computer**, and another can be picked there. From Conductor they open on the computer you were on.
+- **Keys**: ⌘1 to ⌘8 open the pages of the list in order, ⌘9 still opens Code, and ⌘, (Ctrl+, elsewhere) opens Settings. The arrow keys walk a project's tabs.
 - **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
 - **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
 
 ### Fixed
 
+- The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
+- Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
+- A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
+- Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it.
+- **Runs** of a pull request goes on leading to it. The menu that turns a project's code index off is there again.
+- A message typed for a helper waits while you look at another agent. Opening a helper is no longer hidden behind the panel.
+- A web preview that opened after you left its page is closed again.
+- **Release rights that cannot be read** are no longer shown as "Everything is go".
 - **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
 - **Key names fit your computer**: Linux and Windows show Ctrl where they showed the Mac's ⌘.
 

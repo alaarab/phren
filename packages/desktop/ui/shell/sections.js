@@ -4,15 +4,14 @@
 //
 // registerSection(id, { label, order, place?, parent?, icon?, badge?, mount(el, ctx) -> { show?(), hide?(), focus?() } })
 //
-// `place` is where its row stands: "list" (the default), "more" (folded under
-// More), "agents" (the heading of the agent list), "foot" (an icon at the
-// bottom) or "none" (no row: it is opened from `parent`, whose row it marks).
+// `place` is where its row stands: "list" (the default), "agents" (the
+// heading of the agent list), "foot" (an icon at the bottom) or "none" (no row: it is opened from `parent`, whose row it marks).
 
 import { el } from "../dom.js";
 
 const sections = new Map();
 let current = null;
-let places = null; // { list, more, agents, foot } -> the element its rows stand in
+let places = null; // { list, agents, foot } -> the element its rows stand in
 let hostEl = null;
 const changeListeners = new Set();
 
@@ -52,7 +51,7 @@ export function registerSection(id, def) {
   if (places) renderRows();
 }
 
-/** `rows` are the elements the rows stand in: { list, more, agents, foot }; `more` is a <details> with a nav inside. */
+/** `rows` are the elements the rows stand in: { list, agents, foot }. */
 export function installSections(rows, host) {
   places = rows;
   hostEl = host;
@@ -117,8 +116,10 @@ export function sectionIds() {
 /** A section's own label , for the palette. */
 export function sectionLabel(id) { return sections.get(id)?.label ?? id; }
 
-/** The sections that have a row, in order: what ⌘1 to ⌘9 count. */
+/** The sections that have a row, in order. */
 const rowIds = () => sectionIds().filter((id) => sections.get(id).place !== "none");
+/** What ⌘1 to ⌘9 count: the rows of the list, then a section that kept its number when it lost its row. */
+const numbered = () => sectionIds().filter((id) => { const def = sections.get(id); return def.numbered || (def.place !== "none" && def.place !== "foot"); });
 
 const PREFETCH_HOVER_MS = 120;
 let hoverTimer = null;
@@ -135,9 +136,9 @@ export function prefetchSection(id) {
   sectionHandle(id)?.prefetch?.();
 }
 
-/** Open the section of the row at `index` (0-based), as a click would; false when there is none. */
+/** Open the section with number `index` (0-based), as a click would; false when there is none. */
 export function showPillAt(index) {
-  const id = rowIds()[index];
+  const id = numbered()[index];
   if (!id) return false;
   showSection(id);
   return true;
@@ -145,13 +146,13 @@ export function showPillAt(index) {
 
 /** "⌘3" on a Mac, "Ctrl+3" elsewhere: the shortcut for the row at `index`, or "" past nine. */
 export function pillShortcut(index, mac = /Mac/.test(globalThis.navigator?.platform ?? "")) {
-  return index < 9 ? `${mac ? "\u2318" : "Ctrl+"}${index + 1}` : "";
+  return index >= 0 && index < 9 ? `${mac ? "\u2318" : "Ctrl+"}${index + 1}` : "";
 }
 
-function makeRow(id, index) {
+function makeRow(id) {
   const def = sections.get(id);
   const row = el("button", def.place === "foot" ? "section-pill icon" : "section-pill");
-  const shortcut = pillShortcut(index);
+  const shortcut = def.key ? pillShortcut(0).replace("1", def.key) : pillShortcut(numbered().indexOf(id));
   row.type = "button";
   row.dataset.section = id;
   row.setAttribute("aria-label", def.label);
@@ -184,12 +185,9 @@ function makeRow(id, index) {
 }
 
 function renderRows() {
-  const into = { list: [], more: [], agents: [], foot: [] };
-  for (const [index, id] of rowIds().entries()) into[sections.get(id).place]?.push(makeRow(id, index));
-  const more = places.more?.querySelector("nav");
+  const into = { list: [], agents: [], foot: [] };
+  for (const id of rowIds()) into[sections.get(id).place]?.push(makeRow(id));
   places.list.replaceChildren(...into.list);
-  more?.replaceChildren(...into.more);
-  if (places.more) places.more.hidden = !into.more.length;
   places.agents?.replaceChildren(...into.agents);
   places.foot?.replaceChildren(...into.foot);
   markSelected();
@@ -204,8 +202,6 @@ function markSelected() {
     row.classList.toggle("selected", on);
     if (on) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
   }
-  // The open page's row is never out of sight.
-  if (open && places?.more && sections.get(open)?.place === "more") places.more.open = true;
 }
 
 function setRowText(id, name, text) {

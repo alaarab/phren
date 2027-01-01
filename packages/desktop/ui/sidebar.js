@@ -1,3 +1,4 @@
+import { folderName } from "./shell/folders.js";
 import { toast } from "./chat/talk.js";
 import { waitBadge } from "./chat/wait-clock.js";
 import { el, placeChildren } from "./dom.js";
@@ -72,10 +73,6 @@ function glyph(source) {
   return wrap;
 }
 
-function basename(p) {
-  const parts = String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/);
-  return parts[parts.length - 1] || String(p || "");
-}
 
 
 function offlineReason(co) {
@@ -622,7 +619,7 @@ function updateRow(sb, node, desc) {
   const sig = rowSig(sb, desc);
   if (node.__sig === sig) { tickAge(node); return; }
   node.__sig = sig;
-  const name = desc.child.title || basename(desc.child.cwd) || desc.child.label || "";
+  const name = desc.child.title || folderName(desc.child.cwd) || desc.child.label || "";
   // One line by project: the computer and the branch are on the hover.
   node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 "), backgroundLabel(desc.child)].filter(Boolean).join("\n") : name;
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
@@ -667,7 +664,7 @@ function rowContent(sb, node, desc) {
 
   const main = el("span", "sb-main");
   const top = el("span", "sb-line");
-  top.append(el("span", "sb-project", basename(child.cwd) || child.label || ""));
+  top.append(el("span", "sb-project", folderName(child.cwd) || child.label || ""));
   const chip = el("span", "sb-computer", computer);
   chip.style.setProperty("--host-color", hostColor(computer));
   const stalled = stalledMinutes(child);
@@ -722,7 +719,7 @@ function lineRowContent(sb, node, desc) {
     dot.setAttribute("aria-label", STATE_WORDS[kind] ?? kind);
     return dot;
   }));
-  out.push(el("span", "sb-title" + (unread ? " unread" : "") + (kind === "needs" ? " needs" : ""), child.title || basename(child.cwd) || child.label || ""));
+  out.push(el("span", "sb-title" + (unread ? " unread" : "") + (kind === "needs" ? " needs" : ""), child.title || folderName(child.cwd) || child.label || ""));
   if (child.handedOffTo || child.handedOffFrom) {
     const handoffs = el("span", "sb-handoffs");
     renderHandoffRow(handoffs, computer, rowHandoff(sb, desc));

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +10,10 @@ vi.mock("node:child_process", async original => ({ ...await original<typeof impo
     if (typeof done === "function") done(null, file === "ps" ? ps.rows : "", "");
   }, { [Symbol.for("nodejs.util.promisify.custom")]: async (file: string) => ({ stdout: file === "ps" ? ps.rows : "" }) }),
 }));
+import { addStoreToRegistry, registerStoreIdentity } from "../store-registry.js";
+import { registeredLaunch } from "./dispatch.js";
+import { transcriptPath } from "./transcripts.js";
+import { opencodeApprovalFile, readOpencodeRequest } from "./opencode-approvals.js";
 import { briefArrival } from "./launch-brief.js";
 import type { PaneClient, PromptOptions } from "./opencode-pane-server.js";
 import { servedPane, setPaneClientFactory } from "./opencode-panes.js";
@@ -51,6 +55,39 @@ beforeEach(async () => {
   restoreClient = setPaneClientFactory(() => client);
 });
 afterEach(async () => { restore(); restoreClient(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+it("pins launched OpenCode memory while the Hook still finds plugin logs and approvals", async () => {
+  const main = path.join(root, "main"), team = path.join(root, "team");
+  for (const store of [main, team]) {
+    await mkdir(path.join(store, "shop"), { recursive: true });
+    await writeFile(path.join(store, "shop/phren.project.yaml"), JSON.stringify({ sourcePath: root }));
+  }
+  const store = registerStoreIdentity(team);
+  addStoreToRegistry(main, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+  vi.stubEnv("PHREN_PATH", main);
+  vi.stubEnv("PHREN_FANOUT_JOB", "");
+  await launchSession("default", { cwd: root, project: "shop", store, label: "shop", kind: "opencode" }, await registeredLaunch(main, store, "shop"));
+  const paneRoot = starts[0].env?.PHREN_PATH ?? main;
+  vi.stubEnv("PHREN_PATH", paneRoot);
+  // Exercise the plugin's file transport with no live service.
+  const url = new URL("../../plugins/opencode/phren-transcript.js", import.meta.url);
+  const plugin = await (await import(/* @vite-ignore */ url.href)).PhrenTranscriptPlugin();
+  const sessionID = "ses_launched";
+  vi.useFakeTimers();
+  try {
+    await plugin.event({ event: { type: "message.updated", properties: { sessionID, info: { id: "msg_a", role: "user", time: { created: 1000 } } } } });
+    await plugin.event({ event: { type: "message.part.updated", properties: { sessionID, part: { id: "part_a", messageID: "msg_a", type: "text", text: "hello" } } } });
+    const asked = plugin["permission.ask"]({ id: "per_1", sessionID, type: "bash" }, {});
+    await vi.advanceTimersByTimeAsync(300);
+    const request = await readOpencodeRequest(sessionID, main);
+    await writeFile(opencodeApprovalFile(sessionID, "answer", paneRoot)!, JSON.stringify({ id: "per_1", decision: "deny" }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await asked;
+    vi.stubEnv("PHREN_PATH", main);
+    expect(request?.id).toBe("per_1");
+    expect(await transcriptPath("opencode", sessionID)).toBe(path.join(main, ".runtime/sessions/opencode-ses_launched.events.jsonl"));
+  } finally { vi.useRealTimers(); }
+});
 
 it("registers a launched OpenCode pane and sends its brief over the pane's API", async () => {
   const launched = await launchSession("default", { cwd: root, label: "Worker", kind: "opencode", model: "a/b", effort: "high", brief: { id, text: "Do the work." } });

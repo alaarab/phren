@@ -7,8 +7,8 @@ import { debugLog, appendAuditLog, phrenOk, phrenErr, PhrenError, type PhrenResu
 import { normalizeMemoryScope } from "../shared.js";
 import { withFileLock, recordLookupEvents } from "../shared/governance.js";
 import { findingNodeIdForLine } from "../finding-graph-id.js";
-import { isValidProjectName } from "../utils.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { errorMessage, isValidProjectName } from "../utils.js";
+import { projectPlace, resolveProjectForWrite, storeAwareProjectPath } from "../store-routing.js";
 import {
   type FindingCitation,
   type FindingProvenance,
@@ -73,6 +73,8 @@ function defaultFindingIdSource(): string {
 }
 
 interface AddFindingOptions {
+  /** The caller has already checked this exact store and project. */
+  storeResolved?: boolean;
   beforeWrite?: FindingFileCheck;
   expectedFindings?: Record<string, string>;
   supersedesId?: string;
@@ -420,7 +422,24 @@ export function addFindingToFile(
 ): PhrenResult<AddFindingResult> {
   const findingError = validateFinding(learning);
   if (findingError) return phrenErr(findingError, PhrenError.EMPTY_INPUT);
-  if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
+  if (!opts?.storeResolved && isValidProjectName(project)) {
+    try {
+      const place = projectPlace(phrenPath, { requested: project, write: true });
+      project = place.claim ? place.claim.name + "/" + project : place.project ?? project;
+    } catch (error) {
+      return phrenErr(errorMessage(error), PhrenError.AMBIGUOUS_MATCH);
+    }
+  }
+  // Resolve the file only. Audit, lookup and session records belong to the main root.
+  if (project.includes("/")) {
+    try {
+      resolveProjectForWrite(phrenPath, project);
+    } catch (error) {
+      return phrenErr(errorMessage(error), PhrenError.PERMISSION_DENIED);
+    }
+  } else if (!isValidProjectName(project)) {
+    return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
+  }
   const resolvedDir = storeAwareProjectPath(phrenPath, project);
   if (!resolvedDir) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const learningsPath = path.join(resolvedDir, FINDINGS_FILENAME);

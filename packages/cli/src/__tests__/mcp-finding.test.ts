@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, } from "../test-helpers.js";
 import { addFindingsToFile } from "../shared/content.js";
 import { removeFinding, } from "../data/access.js";
+import { spawnSync } from "node:child_process";
+import { addStoreToRegistry } from "../store-registry.js";
 import { register } from "../tools/finding.js";
 import type { McpContext } from "../tools/types.js";
 
@@ -65,6 +67,73 @@ afterEach(() => {
 });
 
 describe("add_finding MCP tool", () => {
+  it.each(["main", "legacy", "ambiguous", "team"])("routes a bare finding between copies: %s", async choice => {
+    const team = path.join(tmp.path, ".team");
+    seedProject(team);
+    grantAdmin(team);
+    const checkout = path.join(tmp.path, ".checkout");
+    fs.mkdirSync(checkout);
+    for (const root of [tmp.path, team]) {
+      const sourcePath = choice === "legacy" && root === team ? checkout + "-other" : checkout;
+      fs.writeFileSync(path.join(root, PROJECT, "phren.project.yaml"), JSON.stringify({ sourcePath }));
+    }
+    addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git", projects: [PROJECT] });
+    const cli = path.resolve("packages/cli/dist/index.js");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(checkout);
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", choice === "main" ? "personal/myapp" : choice === "team" ? "shared/myapp" : "");
+    try {
+      const server = makeMockServer();
+      register(server as never, { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
+        rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn() });
+      const finding = "Warehouse delivery scheduling requires a fresh inventory reservation.";
+      const result = parseResult(await server.call("add_finding", { project: PROJECT, finding }));
+      const journal = path.join(team, PROJECT, "journal");
+      if (choice === "ambiguous") {
+        const line = spawnSync(process.execPath, [cli, "add-finding", PROJECT, finding], {
+          cwd: checkout, env: { ...process.env, HOME: tmp.path, PHREN_PATH: tmp.path }, encoding: "utf8", timeout: 15_000,
+        });
+        expect.soft(line.status).toBe(1);
+        expect.soft(line.stderr).toMatch(/personal\/myapp.*shared\/myapp/);
+        expect.soft(result.error).toMatch(/personal\/myapp.*shared\/myapp/);
+        expect(fs.existsSync(findingsPath()) || fs.existsSync(journal)).toBe(false);
+      } else {
+        expect(result.ok, result.error).toBe(true);
+        expect(fs.existsSync(journal)).toBe(choice === "team");
+        expect(fs.existsSync(findingsPath())).toBe(choice !== "team");
+      }
+    } finally { cwd.mockRestore(); vi.unstubAllEnvs(); }
+  }, 25_000);
+
+  it.each([true, false])("checks an inherited pin for launched MCP findings (in project: %s)", async inProject => {
+    const team = path.join(tmp.path, ".team");
+    seedProject(team);
+    const checkout = path.join(tmp.path, ".checkout");
+    const other = checkout + "-other";
+    for (const dir of [checkout, other]) fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(team, PROJECT, "phren.project.yaml"), JSON.stringify({ sourcePath: checkout }));
+    fs.writeFileSync(path.join(tmp.path, PROJECT, "phren.project.yaml"), JSON.stringify({ sourcePath: other }));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(inProject ? checkout : other);
+    grantAdmin(team);
+    addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", "shared/myapp");
+    try {
+      const server = makeMockServer();
+      register(server as never, { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
+        rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn() });
+      const finding = "Checkout retries require a fresh warehouse reservation before packaging.";
+      const journal = path.join(team, PROJECT, "journal");
+      if (!inProject) {
+        // The ordinary schema requires a project. An inherited pin cannot supply it.
+        await expect(async () => server.call("add_finding", { finding })).rejects.toThrow();
+        expect(fs.existsSync(journal)).toBe(false);
+        return;
+      }
+      expect(parseResult(await server.call("add_finding", { finding })).ok).toBe(true);
+      expect(fs.readdirSync(journal).some(file => fs.readFileSync(path.join(journal, file), "utf8").includes(finding))).toBe(true);
+      expect(fs.existsSync(findingsPath())).toBe(false);
+    } finally { cwd.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("accepts a slash-joined device list through the registered tool", async () => {
     const server = makeMockServer();
     const ctx: McpContext = { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
