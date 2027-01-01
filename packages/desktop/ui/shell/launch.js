@@ -568,6 +568,7 @@ function launchStore(state, computer = state.computer) {
     if (copy?.main || (copy && copies.length === 1)) return {};
     return { error: `Update Phren on ${computer} to start this project.` };
   }
+  if (copy && !copy.store.id && copies.length === 1) return {};
   if (!copy?.store.id) return { error: `This store has no available ID on ${computer}.` };
   return { store: copy.store.id };
 }
