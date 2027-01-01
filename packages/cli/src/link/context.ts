@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
 import { loadYamlDocument } from "../phren-core.js";
 import { isValidProjectName } from "../utils.js";
-import { atomicWriteText, homeDir, homePath } from "../shared.js";
+import { atomicWriteText, homeDir, homePath, runtimeFile } from "../shared.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import { log } from "../init/shared.js";
 
@@ -141,7 +142,9 @@ export function writeContextClean(machine: string, profile: string, mcpStatus: s
 
 // ── Memory management ───────────────────────────────────────────────────────
 
-export function readBackNativeMemory(phrenPath: string, projects: string[]) {
+const notesHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+export function readBackNativeMemory(phrenPath: string, projects: string[], refresh = true) {
   const projectKey = claudeProjectKey();
   const memoryDir = homePath(".claude", "projects", projectKey, "memory");
   if (!fs.existsSync(memoryDir)) return;
@@ -156,21 +159,38 @@ export function readBackNativeMemory(phrenPath: string, projects: string[]) {
     if (!fs.existsSync(nativeFile)) continue;
 
     const content = fs.readFileSync(nativeFile, "utf8");
-    const notesMatch = content.match(/^## Notes\n([\s\S]*)$/m);
+    const offset = Math.max(0, content.indexOf("<!-- phren:summary:end -->"));
+    const notesMatch = /^## Notes\n(?:<!-- Session findings, patterns, decisions -->\n?)?/m.exec(content.slice(offset));
     if (!notesMatch) continue;
-
-    const notes = notesMatch[1]
-      .replace(/<!-- Session findings, patterns, decisions -->\n?/, "")
-      .trim();
-    if (!notes) continue;
-
+    const start = offset + notesMatch.index + notesMatch[0].length;
+    const notes = content.slice(start).trim();
     const targetFile = path.join(phrenPath, project, "native-notes.md");
     const existing = fs.existsSync(targetFile) ? fs.readFileSync(targetFile, "utf8").trim() : "";
-    if (existing === notes) continue;
+    if (!notes && !existing) continue;
 
-    fs.mkdirSync(path.join(phrenPath, project), { recursive: true });
-    fs.writeFileSync(targetFile, notes + "\n");
-    log(`  synced native memory notes for ${project}`);
+    const baseline = runtimeFile(phrenPath, `native-notes-${notesHash(nativeFile)}`);
+    const last = fs.existsSync(baseline) ? fs.readFileSync(baseline, "utf8") : "";
+    let merged = notes;
+    if (existing !== notes) {
+      if (!notes || last === notesHash(notes)) {
+        if (!existing) continue;
+        merged = existing;
+      } else {
+        // With no common baseline or edits on both sides, retain both versions.
+        if (existing && last !== notesHash(existing)) {
+          merged = existing.includes(notes) ? existing : notes.includes(existing) ? notes : existing + "\n\n" + notes;
+        }
+        if (merged !== existing) {
+          atomicWriteText(targetFile, merged + "\n");
+          log(`  synced native memory notes for ${project}`);
+        }
+      }
+      if (merged !== notes) {
+        if (!refresh) continue;
+        atomicWriteText(nativeFile, content.slice(0, start) + merged + "\n", { mode: fs.statSync(nativeFile).mode & 0o777 });
+      }
+    }
+    if (last !== notesHash(merged)) atomicWriteText(baseline, notesHash(merged));
   }
 }
 

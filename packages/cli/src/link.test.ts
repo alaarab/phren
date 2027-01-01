@@ -421,6 +421,33 @@ describe("link", () => {
       expect(content).toContain("clean");
     });
 
+    it("keeps remote notes when another home links an unchanged copy or edits concurrently", async () => {
+      const { claudeProjectKey, readBackNativeMemory, rebuildMemory } = await import("./link/context.js");
+      const project = path.join(phrenPath, "demo");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "summary.md"), "Summary");
+      const target = path.join(project, "native-notes.md");
+      function link(home: string, edit = "") {
+        process.env.HOME = process.env.USERPROFILE = path.join(tmpRoot, home);
+        const file = path.join(process.env.HOME, ".claude", "projects", claudeProjectKey(), "memory", "MEMORY-demo.md");
+        if (!fs.existsSync(file)) rebuildMemory(phrenPath, ["demo"]);
+        if (edit) fs.appendFileSync(file, edit);
+        readBackNativeMemory(phrenPath, ["demo"]);
+        rebuildMemory(phrenPath, ["demo"]);
+        return fs.readFileSync(file, "utf8");
+      }
+      link("first", "base\n");
+      link("second", "base\n");
+      link("first", "decision\n");
+      const local = link("second");
+      expect(fs.readFileSync(target, "utf8")).toBe("base\ndecision\n");
+      expect(local).toContain("base\ndecision");
+      link("first", "remote\n");
+      link("second", "local\n");
+      expect(fs.readFileSync(target, "utf8")).toContain("remote");
+      expect(fs.readFileSync(target, "utf8")).toContain("local");
+    });
+
     it("rebuildMemory creates per-project MEMORY files", async () => {
       setupProfile(["mem-project"]);
 
