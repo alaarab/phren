@@ -188,6 +188,15 @@ export function readBackNativeMemory(phrenPath: string, projects: string[], refr
     const notes = content.slice(start).trim();
     const targetFile = path.join(phrenPath, project, "native-notes.md");
     const existing = fs.existsSync(targetFile) ? fs.readFileSync(targetFile, "utf8").trim() : "";
+    // Without self-heal we cannot publish a merge back to Claude. Keep one-way readback.
+    if (!refresh) {
+      if (notes && notes !== existing) {
+        fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+        writeMemory(targetFile, notes + "\n");
+        log(`  synced native memory notes for ${project}`);
+      }
+      continue;
+    }
     if (!notes && !existing) continue;
 
     const baseline = runtimeFile(phrenPath, `native-notes-${notesHash(nativeFile)}`);
@@ -216,7 +225,6 @@ export function readBackNativeMemory(phrenPath: string, projects: string[], refr
         }
       }
       if (merged !== notes) {
-        if (!refresh) continue;
         writeMemory(nativeFile, content.slice(0, start) + merged + "\n");
       }
     }

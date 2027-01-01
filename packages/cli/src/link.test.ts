@@ -495,6 +495,32 @@ describe("link", () => {
       expect(fs.readFileSync(target + ".real", "utf8")).toBe("local\n");
     });
 
+    it.each(["managed", "assisted", "manual"] as const)("keeps repeated links stable in %s", async preset => {
+      const { setManagementPresetPreference } = await import("./init/preferences.js");
+      const { generatedRootMemoryPath } = await import("./init/teardown.js");
+      setupProfile(["demo"]);
+      const project = path.join(phrenPath, "demo");
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, "summary.md"), "Summary");
+      const file = path.join(path.dirname(generatedRootMemoryPath()), "MEMORY-demo.md");
+      const target = path.join(project, "native-notes.md");
+      const link = () => runLink(phrenPath, { machine: "test-machine", profile: "test" });
+      await link();
+      fs.appendFileSync(file, "base\n");
+      await link();
+      setManagementPresetPreference(phrenPath, preset);
+      fs.appendFileSync(target, "remote\n");
+      fs.appendFileSync(file, "local\n");
+      const snapshot = () => [target, file].map(name => [fs.readFileSync(name, "utf8"), fs.statSync(name).mtimeMs]);
+      await link();
+      const first = snapshot();
+      await link();
+      expect(snapshot()).toEqual(first);
+      const expected = preset === "managed" ? "base\nremote\nlocal\n" : "base\nlocal\n";
+      expect(first[0][0]).toBe(expected);
+      expect(first[1][0]).toContain(expected);
+    });
+
     it("keeps remote notes when another home links an unchanged copy or edits concurrently", async () => {
       const { claudeProjectKey, readBackNativeMemory, rebuildMemory } = await import("./link/context.js");
       const project = path.join(phrenPath, "demo");

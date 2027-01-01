@@ -362,9 +362,19 @@ async function serviceFree(flag: unknown) {
   const definition = await missingFile(readFile(serviceDefinition(), "utf8"));
   if (definition === undefined) return flag === true;
   // The service name is shared by all bridge homes. Only claim our own definition.
-  const home = process.platform === "darwin"
-    ? `<key>PHREN_BRIDGE_HOME</key><string>${xml(bridgeRoot())}</string>`
-    : systemdQuote("PHREN_BRIDGE_HOME=" + bridgeRoot());
+  if (process.platform === "darwin") {
+    const value = /<key>PHREN_BRIDGE_HOME<\/key>\s*<string>([^<]*)<\/string>/.exec(definition)?.[1];
+    if (!value) return false;
+    const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+    const owner = value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);|&/g, (_, entity?: string) => {
+      if (!entity) return "\0";
+      if (entity in entities) return entities[entity];
+      const code = Number(entity.slice(1).replace(/^x/, "0x"));
+      return code <= 0x10ffff ? String.fromCodePoint(code) : "\0";
+    });
+    return !owner.includes("\0") && owner !== bridgeRoot();
+  }
+  const home = systemdQuote("PHREN_BRIDGE_HOME=" + bridgeRoot());
   return !definition.includes(home) && (flag === true || definition.includes("PHREN_BRIDGE_HOME"));
 }
 

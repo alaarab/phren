@@ -911,6 +911,25 @@ it.skipIf(process.platform === "win32").each([false, true])("disables a service-
   expect(state.exec).not.toHaveBeenCalled();
 });
 
+it.skipIf(process.platform === "win32").each(["indented", "entities", "numeric", "unknown", "foreign"])("checks %s plist ownership on uninstall", async format => {
+  await install("0.2.14");
+  const file = path.join(state.home, "Library/LaunchAgents/com.phren.hook.plist");
+  const xml = await readFile(file, "utf8");
+  let formatted = xml.replaceAll("><", ">\n  <");
+  if (format === "entities") formatted = xml.replaceAll("'", "&apos;");
+  if (format === "numeric") formatted = formatted.replaceAll("'s", "&#39;&#x73;");
+  if (format === "unknown") formatted = xml.replace(/<key>PHREN_BRIDGE_HOME<\/key><string>.*?<\/string>/, "<key>PHREN_BRIDGE_HOME</key><false/>");
+  if (format === "foreign") formatted = formatted.replaceAll("bridge's folder", "another&apos;s folder");
+  await writeFile(file, formatted);
+  state.exec.mockImplementation(async (command: string, args: string[]) => {
+    if (command === "launchctl" && args[0] === "print") throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    return { stdout: "", stderr: "" };
+  });
+  await uninstall();
+  if (format === "foreign") expect(await readFile(file, "utf8")).toBe(formatted);
+  else await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("leaves another Hook's service installed on %s", async platform => {
   vi.spyOn(process, "platform", "get").mockReturnValue(platform);
   await install("0.2.14");
