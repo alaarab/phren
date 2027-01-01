@@ -56,7 +56,7 @@ console, agents and workers shortcuts (`.pc-low`) fold away so send never clips.
 
 ## Look and feel (`theme.css`)
 
-- **Colour.** Use the active palette in `tokens.json` through CSS variables. Daylight sets `data-scheme="light"` on the root. Use `--on-accent` for text on accent and status fills, `--host-1` through `--host-6` for computers and `--shade-*` for shadows and backdrops. The terminal stays dark. The editor follows `phren:theme` unless the user picked an editor theme.
+- **Colour.** Use the active palette in `tokens.json` through CSS variables. Daylight sets `data-scheme="light"` on the root. Use `--on-accent` on `--accent-solid`, `--on-highlight` on accent and status fills, `--scroll-thumb` for scrollbars, `--host-1` through `--host-6` for computers and `--shade-*` for shadows and backdrops. The terminal stays dark. The editor follows `phren:theme` unless the user picked an editor theme.
 - **Typeface.** `--ui` is the interface's face (the system's) and `--prose` is the same; `--mono` is for code, paths and commands. `button, input, select, textarea` inherit the family, so a new control never falls back to the browser's. Set a size or weight, not a family.
 - **Focus.** Buttons, links, tabs, menu items, options, switches and anything with a `tabindex` get `outline: var(--focus-ring)` at `outline-offset: -2px` on `:focus-visible`, from one `:where()` rule with no specificity. Do not add a ring to a new control; override it only where the control draws focus another way (a text field's border, a row's bar).
 - **Motion.** The palette and the New agent sheet rise in over a fading backdrop (`surface-in` 160 ms, `overlay-in` 120 ms) and the chat, tab and sidebar row menus drop in (`menu-in`, 100 ms), by the class lists in `theme.css`. Add an overlay's class there only after checking it is made once per opening: one rebuilt while open (the Changes row menu, whenever the pane's data changes) replays its entrance and blinks. Everything stops under `prefers-reduced-motion`.
@@ -71,7 +71,7 @@ Overview frames and polls mostly repeat themselves, so a render must leave uncha
 - `sections/home/rows.js` `rowCache()` keeps Home's row nodes by key. The signature covers everything the row draws, ages included. Home does not draw while another section is shown, nor poll while the window is hidden.
 - The sidebar's Approve and Deny come from `shell/approvals.js` and answer only the action they were drawn for, named in their tooltip; the sidebar opens no status sockets.
 
-`shell/theme-boot.js` is a blocking script in `index.html` that puts back the colours `theme.js` saved under `phren.desktop.theme.boot` before the first paint.
+The daemon includes the installed palettes from `tokens.json` in the blocking `shell/theme-boot.js` response. Before first paint it checks the saved choice against those palettes and, when following, reads the current computer appearance. Unknown themes fall back to Charcoal. Electron chooses the initial window background from the saved page settings and `nativeTheme`. Other windows listen for storage changes and refresh their controls without writing the choice back.
 
 Heartbeats that repeat the last block send no overview frame. Store listeners
 also run about once a minute while the window shows, so ages keep moving.
@@ -523,7 +523,8 @@ letter tile), display name in --text, publisher in --muted, description one line
 in --waiting), and Install / Uninstall / Enable / Disable buttons. After any change call
 `window.PhrenEditorHost?.reloadExtensions?.()` if present and show "Reload the window to finish" when it returns false.
 A "Color theme" select at the top lists every contributed theme from installed + built-in
-(`PhrenEditorHost.themes()` → [{id, label}]) and applies it with `PhrenEditorHost.setTheme(id)`.
+(`PhrenEditorHost.themes()` → [{id, label}]) and applies it with `PhrenEditorHost.setTheme(id)`. An empty id means **Same as the app**.
+A missing override returns to that mode after extension registration. Change only `workbench.colorTheme` and refresh the existing picker on `phren:editor-theme`.
 
 Implementation notes (verified 2026-10-09): `registerCustomProvider` must run before
 `initialize`; the worker URLs use the literal `new Worker(new URL(...))` pattern with

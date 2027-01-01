@@ -142,7 +142,9 @@ In **Settings › Appearance**, choose **Daylight** for a light workspace or tur
 **Follow the computer**. Phren switches to Daylight in light mode and returns to
 your last dark theme in dark mode (Charcoal by default). Turning the switch off
 keeps the current theme. Picking a theme also turns the switch off. The editor
-follows along unless you chose a separate editor theme. The terminal stays dark.
+follows along unless you chose a separate editor theme. To have it follow again,
+choose **Same as the app** under **Settings › Extensions › Color theme**.
+Your choice applies across open windows. The terminal stays dark.
 
 Studio shows the web page of Phren Studio running on one of your computers.
 Set its Tailscale address in Settings › Studio: only an address ending in

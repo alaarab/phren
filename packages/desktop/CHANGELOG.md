@@ -9,6 +9,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Added
 
 - Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
+- Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.
 
 ### Changed
 
