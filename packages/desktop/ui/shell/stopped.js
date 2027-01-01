@@ -22,8 +22,20 @@ function backAt(until, now) {
 
 /** "stopped: usage limit, back 5:10 PM", or "stopped with an error" when no reason is known. */
 export function stopWords({ stopped } = {}, now = Date.now()) {
+  if (stopped?.continueAt) return `stopped: usage limit, continues ${Date.parse(stopped.continueAt) > now ? backAt(stopped.continueAt, now) : "now"}`;
   if (stopped?.reason === "usage-limit") return `stopped: usage limit${Date.parse(stopped.until) > now ? `, back ${backAt(stopped.until, now)}` : ""}`;
   return Object.hasOwn(WHY, stopped?.reason ?? "") ? `stopped: ${WHY[stopped.reason]}` : "stopped with an error";
 }
 /** The same as a line of its own. */
 export const stopLine = (child) => stopWords(child).replace("s", "S");
+
+/** The one step that fits the reason, or null: then a message is all there is. */
+export function stopStep({ stopped, target } = {}, now = Date.now()) {
+  if (!target) return null;
+  if (stopped?.reason === "server") return { kind: "again", label: "Try again" };
+  if (stopped?.reason === "sign-in") return { kind: "terminal", label: "Sign in" };
+  if (stopped?.reason !== "usage-limit" || !stopped.until) return null;
+  if (stopped.continueAt) return { kind: "cancel", label: "Do not continue" };
+  if (Date.parse(stopped.until) <= now) return { kind: "again", label: "Continue" };
+  return { kind: "later", label: `Continue ${new Date(stopped.until).toDateString() === new Date(now).toDateString() ? "at " : ""}${backAt(stopped.until, now)}` };
+}

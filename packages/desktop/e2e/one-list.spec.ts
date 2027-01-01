@@ -176,7 +176,7 @@ test("an agent that stopped with an error counts as Needs you, until it is looke
   const sent: string[] = [];
   const stop = (id: string, title: string) => chat(id, title, "shop", "error", 3, { lastReply: "The disk is full.", statusSince: new Date(Date.now() - 180_000).toISOString() });
   h = await startHarness("stopped", { overviewFrames: [overviewFrame([stop("one", "Load prices"), stop("two", "Load sizes"), chat("ask", "Ask about tax", "shop", "waiting", 2, { lastReply: "Which rate?" })])],
-    routes: { "POST /v1/prompt": (_req, body) => { sent.push((body as { text: string }).text); return { body: { ok: true } }; } } });
+    routes: { "POST /v1/prompt": (_req, body) => { sent.push((body as { text: string }).text); return { json: { ok: true } }; } } });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   const list = page.locator("#sidebar"), needs = page.locator('[data-block="needs"]'), quiet = page.locator('[data-block="quiet"]');
@@ -193,6 +193,7 @@ test("an agent that stopped with an error counts as Needs you, until it is looke
   await needs.getByLabel("Send a message to Load prices").fill("Free some space and go on");
   await page.keyboard.press("Enter");
   await expect.poll(() => sent).toEqual(["Free some space and go on"]);
+  await expect(needs.locator(".home-reply-row", { hasText: "Load prices" })).toContainText("Sent");
   // Snoozed: under Snoozed, and at the foot of the list.
   const sizes = needs.locator(".home-reply-row", { hasText: "Load sizes" });
   await sizes.getByRole("button", { name: /Snooze/ }).click();
@@ -275,10 +276,16 @@ test("in the narrow strip every page stays in reach, and the sidebar key folds t
 test("an agent whose turn broke off says why in fixed words, in the list and on Home", async ({ page }) => {
   const broke = (id: string, title: string, minutes: number, reason: string, more = {}) => chat(id, title, "shop", "idle", minutes,
     { lastReply: "raw words of the error", stopped: { reason, at: new Date(Date.now() - minutes * 60_000).toISOString(), ...more } });
-  h = await startHarness("broke", { overviewFrames: [overviewFrame([
-    broke("limit", "Load prices", 3, "usage-limit", { until: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
-    broke("server", "Load sizes", 5, "server"), broke("sign", "Write the guide", 8, "sign-in"), broke("new", "Tidy the docs", 9, "other"),
-    chat("work", "Fix login", "shop", "working", 1)])] });
+  const until = new Date(Date.now() + 3 * 86_400_000).toISOString(), sent: string[] = [], asked: object[] = [];
+  let refuse = false;
+  const rows = [broke("limit", "Load prices", 3, "usage-limit", { until }), broke("server", "Load sizes", 5, "server"), broke("sign", "Write the guide", 8, "sign-in"),
+    broke("new", "Tidy the docs", 9, "other"), chat("work", "Fix login", "shop", "working", 1)] as (object & { stopped: { at: string } })[];
+  h = await startHarness("broke", { overviewFrames: [overviewFrame(rows)], routes: {
+    "POST /v1/prompt": (_req, body) => { const { target, text } = body as { target: { pane: string }; text: string }; sent.push(`${target.pane}: ${text}`); return { json: { ok: true } }; },
+    "POST /v1/prompt/when-back": (_req, body) => {
+      if (refuse) return { status: 409, json: { error: "This agent has moved on since. Look at it again.", code: "moved-on" } };
+      asked.push(body as object); return { json: { ok: true, ...((body as { on: boolean }).on ? { continueAt: until } : {}) } };
+    } } });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   const list = page.locator("#sidebar"), needs = page.locator('[data-block="needs"]');
@@ -291,4 +298,30 @@ test("an agent whose turn broke off says why in fixed words, in the list and on 
   }
   await expect(page.locator("body")).not.toContainText("raw words of the error");
   if (process.env.ROWS_SHOTS) await page.screenshot({ path: `${process.env.ROWS_SHOTS}/agent-stopped-why.png` });
+  const item = (title: string) => needs.locator(".home-reply-row", { hasText: title });
+  // A server fault: one press, one message.
+  const again = item("Load sizes").getByRole("button", { name: "Try again" });
+  await again.dblclick();
+  await expect(item("Load sizes")).toContainText("Sent");
+  await expect(again).toBeDisabled();
+  expect(sent).toEqual(["server: continue"]);
+  await expect(item("Tidy the docs").locator("button.home-act")).toHaveCount(0);
+  // A limit: the Hook continues it, and it no longer asks for the person.
+  refuse = true;
+  await item("Load prices").getByRole("button", { name: /^Continue / }).click();
+  await expect(item("Load prices")).toContainText("This agent has moved on since.");
+  refuse = false;
+  await item("Load prices").getByRole("button", { name: /^Continue / }).click();
+  await expect(item("Load prices")).toHaveCount(0);
+  expect(asked.at(-1)).toMatchObject({ on: true, at: rows[0].stopped.at, target: { pane: "limit" } });
+  h.hook.pushOverview(overviewFrame([{ ...rows[0], stopped: { ...rows[0].stopped, continueAt: until } }, ...rows.slice(1)]));
+  await needs.getByText("Snoozed (1)").click();
+  await expect(needs.locator(".home-snoozed-row")).toContainText(/continues \S+ \d+:\d\d/);
+  if (process.env.ROWS_SHOTS) await page.screenshot({ path: `${process.env.ROWS_SHOTS}/agent-stopped-step.png` });
+  await needs.getByRole("button", { name: "Wake Load prices now" }).click();
+  await item("Load prices").getByRole("button", { name: "Do not continue" }).click();
+  await expect.poll(() => asked.at(-1)).toMatchObject({ on: false });
+  // Signed out: that computer's terminal.
+  await item("Write the guide").getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByText("Terminal · default on This computer")).toBeVisible();
 });

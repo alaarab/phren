@@ -84,6 +84,7 @@ import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, save
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken, projectReview } from "./project-git.js";
 import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog, OVERVIEW_CODEX_RECOVERY_MS } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import type { LimitContinues } from "./limit-continue.js";
 import { readTurnFault, type TurnFault } from "./turn-fault.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -162,6 +163,7 @@ export interface RouteContext {
   turnQueue?: TurnQueue;
   /** Requests whose failures wake an agent (pull-watch.ts). */
   pullWatches?: PullWatches;
+  limitContinues?: LimitContinues;
   requestReviews?: RequestReviews;
   version: string;
   modules: ModuleSnapshot;
@@ -336,7 +338,7 @@ export function selectedServer(url: URL): string {
  */
 export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean, dialogs?: "refresh" | "cached") => Promise<Json>;
 
-export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue" | "pullWatches">): WorkspacesReader {
+export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue" | "pullWatches" | "limitContinues">): WorkspacesReader {
   const { modules, info, agentHooks, journal, tabActivity, contextUsage } = ctx;
   return async (server, s, watchApprovals, live, dialogs = "refresh") => {
     const { generation, stamps: lastChanged } = await tabActivity.observe(server, s);
@@ -567,7 +569,8 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       // Apps that do not know `stopped` read the row as done. Helpers still at work wake the agent, so it goes on.
       const fault = turnFaults.get(tab);
       if (fault && !openChildren.get(tab) && !tab.backgroundTasks && !["blocked", "waiting"].includes(String(tab.agentStatus))) {
-        tab.stopped = fault;
+        const continueAt = await ctx.limitContinues?.due(tab.target, fault).catch(() => undefined);
+        tab.stopped = { ...fault, ...(continueAt ? { continueAt } : {}) };
         if (tab.agentStatus !== "done") tab.agentStatus = "idle";
         delete tab.currentStep;
       }

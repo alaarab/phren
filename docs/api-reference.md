@@ -2699,6 +2699,12 @@ stays `idle` or `done`, so an app that does not know the field shows the tab as
 done; the phone may say why once it reads `stopped`. It is absent when the agent
 got over the fault, when a person stopped the turn, and while helpers still run.
 Show a `reason` you do not know as `other`.
+`POST /v1/prompt/when-back` with `{target, at, on}` lets an agent that stopped on a
+usage limit go on by itself: a minute after `until` the Hook sends it `continue`,
+once. `at` is the `stopped.at` the person saw; 409 when the agent moved on since or
+the record names no time. The reply and then the row's `stopped` carry `continueAt`.
+`on: false` takes it back. Nothing is sent if somebody wrote to the agent meanwhile,
+its chat is gone, or the computer slept a day past the time.
 A tab whose turn ended carries `lastReply` when the Hook has its final message.
 The Hook uses the Stop reply or the final transcript reply when the Stop has
 no text, as with OpenCode. The reply is one plain line of at most 240

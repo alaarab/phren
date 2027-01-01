@@ -33,7 +33,7 @@ function ensureCss() {
   document.head.append(link);
 }
 
-export function mountHome(root, { openSession, openPulls } = {}) {
+export function mountHome(root, { openSession, openPulls, openTerminal } = {}) {
   ensureCss();
   const open = typeof openSession === "function" ? openSession : () => {};
   const openPrs = typeof openPulls === "function" ? openPulls : open;
@@ -110,7 +110,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const scheduleLists = new Map();
   const shared = { root, state, open, block, ...homeRows({ state, open, block }) };
   const working = createWorking(shared);
-  const needs = createNeeds({ ...shared, isVisible: () => visible });
+  const needs = createNeeds({ ...shared, openTerminal, isVisible: () => visible });
   const low = createRunningLow(shared);
   const finished = createFinished({ ...shared, openPrs, receipts, runs, isVisible: () => visible });
   const hosts = homeHosts(block, () => { if (visible) pulls.render(); });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markStopped, stopLine, stopWords } from "../ui/shell/stopped.js";
+import { markStopped, stopLine, stopStep, stopWords } from "../ui/shell/stopped.js";
 
 const now = new Date(2027, 0, 1, 14, 0).getTime();
 const limit = (...until: [number, number, number, number, number]) => ({ stopped: { reason: "usage-limit", until: new Date(...until).toISOString() } });
@@ -21,5 +21,19 @@ describe("an agent that stopped", () => {
     expect(stopWords(limit(2027, 0, 4, 12, 0), now)).toMatch(/^stopped: usage limit, back \D{2,5} \d+:00/);
     expect(stopWords(limit(2027, 0, 20, 12, 0), now)).toMatch(/^stopped: usage limit, back \D*20\D*$/);
     expect(stopWords(limit(2027, 0, 1, 13, 0), now)).toBe("stopped: usage limit");
+  });
+
+  it("offers the one step that fits the reason", () => {
+    const target = { pane: "p1" }, step = (stopped: object) => stopStep({ target, stopped }, now);
+    const until = new Date(2027, 0, 1, 17, 10).toISOString();
+    expect(step({ reason: "server" })).toEqual({ kind: "again", label: "Try again" });
+    expect(step({ reason: "sign-in" })).toEqual({ kind: "terminal", label: "Sign in" });
+    expect(step({ reason: "usage-limit", until })).toMatchObject({ kind: "later", label: expect.stringMatching(/^Continue at \d+:10/) });
+    expect(step({ reason: "usage-limit", until: new Date(2027, 0, 4, 12, 0).toISOString() })!.label).toMatch(/^Continue (?!at)\D+ \d+:00/);
+    expect(step({ reason: "usage-limit", until, continueAt: until })).toEqual({ kind: "cancel", label: "Do not continue" });
+    expect(stopWords({ stopped: { reason: "usage-limit", until, continueAt: until } }, now)).toMatch(/^stopped: usage limit, continues \d+:10/);
+    expect(step({ reason: "usage-limit", until: new Date(2027, 0, 1, 13, 0).toISOString() })).toEqual({ kind: "again", label: "Continue" });
+    for (const stopped of [{ reason: "usage-limit" }, { reason: "other" }, { reason: "killed" }, undefined]) expect(stopStep({ target, stopped }, now)).toBeNull();
+    expect(stopStep({ stopped: { reason: "server" } }, now)).toBeNull();
   });
 });

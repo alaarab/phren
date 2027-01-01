@@ -1,5 +1,6 @@
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
+import type { LimitContinues } from "./limit-continue.js";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { checkpointAction, isGitWriteRoute, requireGitCheckout, requireGitWrite, type GitWriteDiagnostics } from "./git-write-policy.js";
 import path from "node:path";
@@ -52,6 +53,7 @@ import { claudeQueueAction, transcriptTail } from "./claude-queue.js";
 export interface PaneRouteContext {
   turnQueue?: TurnQueue;
   pullWatches?: PullWatches;
+  limitContinues?: LimitContinues;
   gitWrites?: GitWriteDiagnostics;
   agentHooks: AgentHooks;
   modelSwitcher: ModelSwitcher;
@@ -530,6 +532,10 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   if (url.pathname === "/v1/prompt/after-turn" || url.pathname.startsWith("/v1/prompt/after-turn/")) {
     if (!ctx.turnQueue) throw new BridgeError(404, "This Hook has no after-turn queue.");
     return turnQueueRoute(ctx.turnQueue, url.pathname, data);
+  }
+  if (url.pathname === "/v1/prompt/when-back") {
+    if (!ctx.limitContinues) throw new BridgeError(404, "This Hook cannot let an agent continue later.");
+    return ctx.limitContinues.set(data);
   }
   // A linked computer reaches this Hook through its peer key, and no Hook-to-Hook
   // flow changes Git or removes worktrees here. Refusing them keeps a peer from

@@ -1,0 +1,67 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CONTINUE_AFTER_MS, CONTINUE_LATE_MS, LimitContinues } from "./limit-continue.js";
+import type { TurnFault } from "./turn-fault.js";
+
+const target = { server: "one", workspace: "w1", tab: "w1:t1", pane: "p1", source: "claude" as const, session: "019a0000-0000-7000-8000-000000000001" };
+const AT = "2027-01-01T06:00:00.000Z", UNTIL = "2027-01-01T08:32:00.000Z", BACK = Date.parse(UNTIL) + CONTINUE_AFTER_MS;
+let root: string, now: number, fault: TurnFault | undefined, terminal: string, takes: boolean, sent: string[], answer: { delivered: boolean };
+const hook = () => new LimitContinues({ file: path.join(root, "limit-continue.json"), now: () => now, fault: async () => fault, takes: async () => takes,
+  snapshot: async () => ({ panes: [{ pane_id: "p1", tab_id: "w1:t1", workspace_id: "w1", terminal_id: terminal, agent: "claude" }] }), identity: async () => target.session,
+  deliver: async (_target, id) => { sent.push(id); return answer; } });
+
+describe("continue when the limit ends", () => {
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "phren-limit-"));
+    now = Date.parse(AT) + 60_000; fault = { reason: "usage-limit", at: AT, until: UNTIL }; terminal = "t1"; takes = true; sent = []; answer = { delivered: true };
+  });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  it("sends one message when it is back, also after a restart, and never a second", async () => {
+    const before = hook();
+    expect(await before.set({ target, at: AT, on: true })).toEqual({ ok: true, continueAt: UNTIL });
+    await before.set({ target, at: AT, on: true }); // pressed twice
+    expect(await before.due(target, fault!)).toBe(UNTIL);
+    await before.tick();
+    expect(sent).toEqual([]);
+    now = BACK;
+    const after = hook();
+    await Promise.all([after.tick(), after.tick()]);
+    await after.tick();
+    expect(sent).toHaveLength(1);
+    expect(await after.due(target, fault!)).toBeUndefined();
+  });
+
+  it("keeps the same id for a message that did not get through, and waits while a dialog is open", async () => {
+    const hooks = hook(); await hooks.set({ target, at: AT, on: true });
+    now = BACK; takes = false; await hooks.tick();
+    expect(sent).toEqual([]);
+    takes = true; answer = { delivered: false }; await hooks.tick();
+    answer = { delivered: true }; await hooks.tick(); await hooks.tick();
+    expect(sent).toHaveLength(2); expect(sent[1]).toBe(sent[0]);
+  });
+
+  it.each([
+    ["the owner took it back", async (hooks: LimitContinues) => { await hooks.set({ target, at: AT, on: false }); }],
+    ["somebody wrote to the agent", async () => { fault = undefined; }],
+    ["it stopped anew", async () => { fault = { reason: "usage-limit", at: "2027-01-01T07:00:00.000Z", until: UNTIL }; }],
+    ["another program runs in its place", async () => { terminal = "t2"; }],
+    ["the computer slept for more than a day", async () => { now = BACK + CONTINUE_LATE_MS; }],
+  ])("sends nothing when %s", async (_why, change) => {
+    const hooks = hook(); await hooks.set({ target, at: AT, on: true });
+    now = BACK; await change(hooks); await hooks.tick();
+    fault = { reason: "usage-limit", at: AT, until: UNTIL }; terminal = "t1"; now = BACK;
+    await hooks.tick();
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a fault that is over, another kind and a limit without a time", async () => {
+    const hooks = hook(), ask = () => hooks.set({ target, at: AT, on: true });
+    fault = undefined; await expect(ask()).rejects.toMatchObject({ status: 409 });
+    fault = { reason: "server", at: AT }; await expect(ask()).rejects.toMatchObject({ status: 409 });
+    fault = { reason: "usage-limit", at: AT }; await expect(ask()).rejects.toMatchObject({ status: 409 });
+    await expect(hooks.set({ target, at: AT, on: true, until: UNTIL, text: "anything" })).rejects.toMatchObject({ status: 409 });
+  });
+});
