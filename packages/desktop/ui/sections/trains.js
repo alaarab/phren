@@ -5,7 +5,6 @@ import { el } from "../dom.js";
 // owner's release authority. Merge and Publish appear only where the policy is
 // ask-first; pressing one confirms the action through the Hook.
 import { hookGet, hookPost } from "../api.js";
-import { insideCheckout } from "../shell/folders.js";
 import { placeKey, shownPlace } from "../shell/place.js";
 import { belongsTo, releaseSource, sameRepository } from "../shell/repository.js";
 import { projectOf, sessions, store } from "../shell/store.js";
@@ -181,22 +180,18 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   const pullTargets = new Map(); // checkout -> { at, target }, from the latest overview
   const readPulls = reader(async (key) => {
-    const { at, target, cwd, scopedCopy } = pullTargets.get(key);
+    const { at, target, cwd } = pullTargets.get(key);
     try {
       const [body, registry] = await Promise.all([
         hookPost(at.computer, "/v1/git/pulls", { target }),
-        scopedCopy ? null : repositories.read(at.computer).catch(() => null),
+        repositories.read(at.computer).catch(() => null),
       ]);
-      // A nested folder can have a different name from the project that owns the checkout.
-      const registered = (registry?.repos ?? []).filter((repo) => repo.registered);
-      const checkout = registered.filter((repo) => insideCheckout(cwd, repo.directory))
-        .sort((a, b) => b.directory.length - a.directory.length)[0];
-      const project = checkout?.project || checkout?.name || at.project;
-      const known = scopedCopy || !!checkout || registered.some((repo) => !repo.directory && (repo.project || repo.name) === project);
+      // Only the Hook knows which registered package owns this session below the Git root.
+      const project = (registry?.repos ?? []).find(repo => repo.sessionProjects?.[cwd])?.sessionProjects[cwd];
       state.pulls.set(key, {
         available: body?.available === true,
         pulls: Array.isArray(body?.pulls) ? body.pulls : [],
-        current: body?.current ?? null, source: releaseSource({ ...at, project }, body), known, error: "",
+        current: body?.current ?? null, source: releaseSource(project ? { ...at, project } : at, body), known: !!project, error: "",
       });
     } catch (err) {
       const last = state.pulls.get(key);
@@ -216,7 +211,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       const key = pullsKey(row);
       if (keys.has(key)) continue;
       keys.add(key);
-      pullTargets.set(key, { at: place(row), target: row.child.target, cwd: row.child.cwd, scopedCopy: !!row.place });
+      pullTargets.set(key, { at: place(row), target: row.child.target, cwd: row.child.cwd });
     }
     return readPulls([...keys]);
   }
@@ -239,11 +234,11 @@ export function mountTrains(container, { scoped = false } = {}) {
    * Only copies of the same repository count, never another one of the same name. Each request keeps the
    * computer that knows it: that one's rights say what may happen, and that one is asked.
    */
-  function scopedRepo(groups) {
+  function scopedRepo(groups, heads) {
     const { source, data } = state.scope.forge ?? {};
     if (!source) return [];
     const one = groupFor(source, source.project);
-    addPulls(one, data);
+    addPulls(one, data, heads);
     // Prefer the selected checkout. A second answer can supply another request, never parts of this one.
     const local = (group) => Number(group.computer === source.computer);
     for (const group of groups.sort((a, b) => local(b) - local(a))) {
@@ -251,8 +246,6 @@ export function mountTrains(container, { scoped = false } = {}) {
       for (const [key, pr] of group.prs) {
         const own = one.prs.get(key);
         if (!own) one.prs.set(key, pr);
-        // A live listing may have advanced since the project page read the checkout.
-        else if (own.from.key === pr.from.key && pr.headSha && own.headSha !== pr.headSha) own.headSha = null;
       }
     }
     return [one];
@@ -262,12 +255,20 @@ export function mountTrains(container, { scoped = false } = {}) {
     const policy = state.authority.get(computer);
     if (!policy) return null;
     const entry = policy.byProject.get(project);
-    if (entry) return entry;
+    if (entry && known) return entry;
     return known ? { project, listed: false, go: [...RELEASE_ACTIONS], ask: [] }
       : { project, listed: false, go: [], ask: [...RELEASE_ACTIONS] };
   }
 
-  function mergePr(group, key, data) {
+  // One head per hosted request for this redraw. Once two answers disagree, no later answer can settle it.
+  const headKey = (source, number) => JSON.stringify([source.host, source.path, number]);
+  function noteHead(heads, source, number, sha) {
+    if (!sha) return;
+    const key = headKey(source, number);
+    heads.set(key, heads.has(key) && heads.get(key) !== sha ? null : sha);
+  }
+
+  function mergePr(group, key, data, heads) {
     if (!key) return null;
     let pr = group.prs.get(key);
     if (!pr) {
@@ -279,7 +280,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     if (data.number != null) pr.number = data.number;
     if (data.title) pr.title = data.title;
     if (data.head || data.branch) pr.branch = data.head || data.branch;
-    if (data.headSha) pr.headSha = data.headSha;
+    noteHead(heads, group.source, pr.number, data.headSha);
     if (data.url) pr.url = data.url;
     if (data.worker) pr.worker = data.worker;
     if (data.author) pr.author = data.author;
@@ -295,20 +296,19 @@ export function mountTrains(container, { scoped = false } = {}) {
     return { source, known, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
   }
 
-  function addPulls(group, { pulls, current }) {
+  function addPulls(group, { pulls, current }, heads) {
     for (const pull of pulls ?? []) {
       if (pull?.number == null || !belongsTo(group.source, pull)) continue;
-      const pr = mergePr(group, `#${pull.number}`, pull);
-      pr.headSha = pull.headSha;
+      const pr = mergePr(group, `#${pull.number}`, pull, heads);
       if (current?.number === pull.number && belongsTo(group.source, current)) {
         pr.checks = normalizeChecks(current.checks) ?? pr.checks;
-        pr.headSha = pr.headSha && current.headSha && pr.headSha !== current.headSha
-          ? null : pr.headSha || current.headSha;
+        noteHead(heads, group.source, pr.number, current.headSha);
       }
     }
   }
 
   function buildRepos() {
+    const heads = new Map();
     const groups = new Map();
     function ensure(source, label, known = true) {
       if (!groups.has(source.key)) groups.set(source.key, groupFor(source, label, known));
@@ -321,19 +321,20 @@ export function mountTrains(container, { scoped = false } = {}) {
       for (const { source, raw, worker } of list) {
         const number = prNumber(raw.url);
         if (number == null) continue;
-        mergePr(ensure(source, source.path), `#${number}`, { ...raw, number, worker });
+        mergePr(ensure(source, source.path), `#${number}`, { ...raw, number, worker }, heads);
       }
     }
     for (const row of agentRows()) {
       const entry = state.pulls.get(pullsKey(row));
-      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project, entry.known), entry);
+      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project, entry.known), entry, heads);
     }
 
     const all = [...groups.values()];
-    const list = scoped ? (state.scope ? scopedRepo(all) : []) : all;
+    const list = scoped ? (state.scope ? scopedRepo(all, heads) : []) : all;
     for (const group of list) {
       for (const pr of group.prs.values()) {
         pr.authority = authorityFor(pr.from, pr.known);
+        pr.headSha = heads.get(headKey(pr.from, pr.number));
         pr.target = JSON.stringify([pr.from.key, pr.number, pr.branch, pr.headSha]);
       }
       group.integrator = state.integrators.get(group.computer) ?? null;

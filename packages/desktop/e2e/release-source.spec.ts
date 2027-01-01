@@ -258,7 +258,7 @@ for (const older of [false, true]) test(older ? "a refresh without a head asks a
 for (const scoped of [false, true]) test(`Windows checkout keeps ask-first policy in ${scoped ? "Projects" : "Trains"}`, async ({ page }) => {
   const cwd = "C:\\Projects\\shop\\";
   h = await startHarness("source-win", { overviewFrames: [frame([chatRow("a", "Checkout", "working", { cwd, label: "shell" })])],
-    routes: { ...base(), "GET /v1/projects/repos": () => ({ json: { repos: [{ ...repo("shop"), directory: "C:/Projects/shop" }] } }),
+    routes: { ...base(), "GET /v1/projects/repos": () => ({ json: { repos: [{ ...repo("shop"), directory: "C:/Projects/shop", sessionProjects: { [cwd]: "shop" } }] } }),
       "POST /v1/git/pulls": () => ({ json: git([pull("you", 7, "Payment")]) }) } });
   if (scoped) { await openShop(page); await tab(page, "Pull requests").click(); }
   else await page.goto(`${h.url}#/trains`);
@@ -271,6 +271,7 @@ for (const scoped of [false, true]) test(`Windows checkout keeps ask-first polic
 test("an unknown project asks while a registered unlisted project keeps the default", async ({ page }) => {
   const rows = [agent("a", "Known", "shop"), agent("b", "Unknown", "scratch")];
   h = await startHarness("source-unknown", { overviewFrames: [frame(rows)], routes: { ...base(),
+    "GET /v1/projects/repos": () => ({ json: { repos: [{ ...repo("shop"), sessionProjects: { "/Users/you/shop": "shop" } }] } }),
     "GET /v1/authority": () => ({ json: { projects: [] } }),
     "POST /v1/git/pulls": () => ({ json: git([pull("you", 7, "Payment")]) }) } });
   await page.goto(`${h.url}#/trains`);
@@ -281,3 +282,47 @@ test("an unknown project asks while a registered unlisted project keeps the defa
   await list.filter({ hasText: "shop" }).last().click();
   await expect(page.locator(".trains-pr")).toContainText("The integrator merges this");
 });
+
+for (const older of [false, true]) test(`a registered package asks inside an autonomous parent${older ? " with an older Hook" : ""}`, async ({ page }) => {
+  const cwd = "/repo/packages/shop/src";
+  const parent = { ...repo("parent"), directory: "/repo", ...(older ? {} : { sessionProjects: { [cwd]: "shop" } }) };
+  h = await startHarness("nested-policy", { overviewFrames: [frame([chatRow("a", "Payment", "working", { cwd })])],
+    routes: { ...base(), "GET /v1/projects/repos": () => ({ json: { repos: [parent] } }),
+      "POST /v1/git/pulls": () => ({ json: git([pull("you", 7, "Payment")]) }) } });
+  await page.goto(`${h.url}#/trains`);
+  const row = page.locator(".trains-pr");
+  await expect(row.getByRole("button", { name: "Merge" })).toBeVisible();
+  if (!older) {
+    await row.getByRole("button", { name: "Merge" }).click();
+    await expect(row.locator(".trains-inline")).toContainText("in shop on This computer");
+  }
+});
+
+for (const scoped of [false, true]) for (const changed of ["a", "b"]) {
+  test(`conflicting listings drop the confirmation in ${scoped ? "Projects" : "Trains"} when ${changed} changes`, async ({ page }) => {
+    let conflict = false;
+    const rows = ["a", "b"].map(id => chatRow(id, id, "working", { cwd: "/Users/you/shop/" + id }));
+    const listing = (id: string) => ({ ...pull("you", 7, "Payment"), headSha: (conflict && id === changed ? "b" : "a").repeat(40) });
+    h = await startHarness("head-conflict", { overviewFrames: [frame(rows)], routes: {
+      ...base([listing("own")]), "GET /v1/projects/repos": () => ({ json: { repos: [{ ...repo("shop"),
+        sessionProjects: { "/Users/you/shop/a": "shop", "/Users/you/shop/b": "shop" } }] } }),
+      "POST /v1/git/pulls": (_req, body) => ({ json: git([listing((body as { target: { session: string } }).target.session)]) }),
+    } });
+    await page.clock.install();
+    if (scoped) { await openShop(page); await tab(page, "Pull requests").click(); }
+    else await page.goto(`${h.url}#/trains`);
+    const merge = page.locator(".trains-pr").getByRole("button", { name: "Merge", exact: true });
+    const inline = page.locator(".trains-inline");
+    const count = () => calls("hook", "POST", "/v1/git/pulls").length;
+    await expect.poll(count).toBe(2);
+    await merge.click();
+    await expect(inline).toBeVisible();
+    conflict = true;
+    for (const expected of [4, 6]) {
+      await page.clock.fastForward(15_500);
+      await expect.poll(count).toBe(expected);
+      await expect(inline).toHaveCount(0);
+      if (expected === 4) await merge.click();
+    }
+  });
+}

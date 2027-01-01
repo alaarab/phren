@@ -326,15 +326,15 @@ test("an agent's browser has the whole width of a narrow panel, under the list",
   expect(stage.height).toBeGreaterThan(250);
 });
 
-for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique", "Main copy"]) {
+for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook unique", "Main copy", "Legacy unique", "Legacy duplicate"]) {
   test(`store launch from a second project store with ${action}`, async ({ page }) => {
     const overview = frame();
-    const main = action === "Main copy";
-    const older = action.startsWith("Older Hook"), unique = action === "Older Hook unique";
+    const legacy = action.startsWith("Legacy"), main = action === "Main copy" || legacy;
+    const older = action.startsWith("Older Hook"), unique = action === "Older Hook unique" || action === "Legacy unique";
     Object.assign(overview.phren.capabilities, { quickChat: true, launchStore: !older });
     const stores = [
-      { id: "aaaa1111", name: "personal", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] },
-      { id: "bbbb2222", name: "shared", primary: false, projects: ["shop"] },
+      { id: legacy ? null : "aaaa1111", name: "personal", primary: true, projects: older && unique ? ["docs"] : ["shop", "docs"] },
+      { id: "bbbb2222", name: "shared", primary: false, projects: legacy && unique ? ["tools"] : ["shop"] },
     ];
     const peerStores = [{ id: "cccc3333", name: "remote", primary: true, projects: unique ? ["docs"] : ["shop", "docs"] }];
     h = await startHarness("places-launch", { overviewFrames: [overview],
@@ -359,6 +359,12 @@ for (const action of ["New agent", "Quick chat", "Older Hook", "Older Hook uniqu
       await go.click();
       await expect.poll(() => launches().length).toBe(1);
       expect(launches()[0].body).not.toHaveProperty("store");
+      return;
+    }
+    if (legacy) {
+      await expect(sheet.locator(".launch-error")).toContainText("no available ID");
+      await expect(go).toBeDisabled();
+      expect(launches()).toHaveLength(0);
       return;
     }
     if (older) {
