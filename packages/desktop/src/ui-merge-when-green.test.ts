@@ -52,3 +52,19 @@ it.each(["same", "changed", "legacy"])("keeps the account from arming through a 
     }
   } finally { watcher.stop(); }
 });
+
+it("refreshes the account after a delayed merge conflict without merging again", async () => {
+  post.mockReset();
+  const notify = vi.fn();
+  const watcher = startMergeWhenGreen({ notify });
+  const repository = "/work/app", remote = "gitlab.example/team/app";
+  post.mockResolvedValueOnce({ repository, remote, current: pull(), account: { id: "first" } });
+  post.mockRejectedValueOnce({ status: 409, code: "git-account-changed" });
+  post.mockResolvedValueOnce({ repository, remote, account: { id: "second", user: "lee" } });
+  try {
+    armMerge({ ...arm, scope: {}, computer: "dev", repository, remote, expectedAccount: "first", method: "merge" });
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce(), { timeout: 2000 });
+    expect(notify.mock.calls[0][0]).toContain("@lee");
+    expect(post.mock.calls.map(call => call[1])).toEqual(["/v1/git/pulls", "/v1/git/pr/merge", "/v1/git/pulls"]);
+  } finally { watcher.stop(); }
+});

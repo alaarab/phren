@@ -60,10 +60,14 @@ export function onArmedChange(fn) {
 export function startMergeWhenGreen({ notify }) {
   let running = false;
   const tell = (arm, what) => notify?.(`${arm.project || "Merge when green"}: ${arm.ref}${arm.number} ${what}`, arm.title);
+  function changedAccount(arm, body) {
+    const user = body?.repository === arm.repository && body.remote === arm.remote && body.account?.user;
+    return `the account changed${user ? " to @" + user : ""} on ${arm.computer}. Review it and choose Merge again.`;
+  }
   async function look(arm) {
     const body = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
     if (!body || armed.get(arm.key)?.generation !== arm.generation) return; // a failed read waits for the next look
-    const decision = arm.expectedAccount && body.account?.id !== arm.expectedAccount ? { stop: "the account changed" } : body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
+    const decision = arm.expectedAccount && body.account?.id !== arm.expectedAccount ? { stop: changedAccount(arm, body) } : body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
@@ -72,7 +76,13 @@ export function startMergeWhenGreen({ notify }) {
       ...arm.scope, ...(arm.expectedAccount ? { expectedAccount: arm.expectedAccount } : {}), number: arm.number, method: arm.method,
       expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
       expectedRepository: arm.repository,
-    }).catch((e) => ({ ok: false, message: e?.message }));
+    }).catch(async error => {
+      if (error.status === 409 && error.code === "git-account-changed") {
+        const fresh = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
+        return { ok: false, message: changedAccount(arm, fresh) };
+      }
+      return { ok: false, message: error.message };
+    });
     tell(arm, res && res.ok ? "merged" : `not merged: ${(res && res.message) || "the host refused it"}`);
   }
   async function tick() {

@@ -19,6 +19,7 @@ import { hostTokenError, tokenDestinationText } from "./project-host-token.js";
 import { branchProblem, capitalize, checksSummary, checksWord, durationText, fixItPrompt, groupRuns, hostTerms, localForRemote, mergeAvailability, mergeMethods, pipelineSegments, pullStanding, syncAction, tokenPage, trackingText } from "./git-review.js";
 import { announceGitChange } from "./diff-doc.js";
 import { openLaunchSheet } from "./shell/launch.js";
+import { needsLogin, signIn } from "./git-signin.js";
 import { armMerge, disarmMerge, isArmed, onArmedChange } from "./shell/merge-when-green.js";
 import { createStaging } from "./changes/stage.js";
 import { age } from "./time.js";
@@ -93,6 +94,22 @@ export function openChanges(el, ctx) {
   let visible = true;
   // The footer's PR action needs the branch's pull request; loaded quietly once.
   let pullsRequested = false;
+  let login = null;
+  let dismissed = "";
+  const hasAccounts = () => store.can(computer, "gitAccounts") === true;
+  const identity = account => account?.id ? `@${account.user || "unknown"} on ${computer}` : "";
+
+  async function accountChanged(error) {
+    if (error.status !== 409 || error.code !== "git-account-changed") return false;
+    state.sheet = null;
+    state.merge = null;
+    state.pulls = null;
+    try { acceptPulls(await reader()("/v1/git/pulls")); }
+    catch (e) { if (e === SUPERSEDED) return true; }
+    const who = identity(state.pulls?.account);
+    state.notice = { title: "The account changed", message: who ? `Now using ${who}. Review it and try again.` : "Check your account before trying again." };
+    return true;
+  }
 
   injectStyle();
 
@@ -270,6 +287,7 @@ export function openChanges(el, ctx) {
 
   // Everything read for one checkout; the next one starts empty.
   function clearScope() {
+    login = null; dismissed = ""; state.sheet = null; state.notice = null;
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
     state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
     state.error = ""; pullsRequested = false;
@@ -486,17 +504,19 @@ export function openChanges(el, ctx) {
   }
 
   async function doPullRequest(draft, fields, repository) {
-    if (state.busy || !repository) return;
+    if (state.busy || !repository || !state.sheet || state.sheet.expectedAccount !== state.pulls?.account?.id) return;
+    const sheet = state.sheet;
     state.busy = "pr";
     try {
       const body = scopeBody({ draft: !!draft, ...fields, ...(state.sheet?.expectedAccount ? { expectedAccount: state.sheet.expectedAccount } : {}), expectedRepository: repository });
       const res = await hookPost(computer, "/v1/git/pr", body);
+      if (sheet !== state.sheet) return;
       const t = hostTerms(res && res.host);
       if (res && res.ok && res.url) state.notice = { title: res.existing ? `This branch already has a ${t.long}` : `${capitalize(t.long)} opened`, message: res.url, url: res.url, site: t.name };
       else state.notice = { title: `Could not open a ${t.long}`, message: res.message || res.output || `The ${t.long} was not created.` };
       state.sheet = null;
       await refresh();
-    } catch (e) { state.notice = { title: `Could not open a ${terms().long}`, message: e.message || String(e) }; }
+    } catch (e) { if (sheet === state.sheet && !await accountChanged(e)) state.notice = { title: `Could not open a ${terms().long}`, message: e.message || String(e) }; }
     finally { state.busy = null; render(); }
   }
 
@@ -975,6 +995,7 @@ export function openChanges(el, ctx) {
     const t = terms();
     const prBtn = button(existing ? `${t.short} ${t.ref}${existing}` : `Create ${t.short}`, "chg-btn stage", () => {
       if (existing) window.open(plan.pull.url, "_blank", "noopener");
+      else if (hasAccounts() && !state.pulls?.account?.id) { dismissed = ""; selectView("pulls"); }
       else if (plan.pull && plan.pull.open) openPrSheet(s);
     });
     prBtn.disabled = !plan.pull || !!state.busy || (!existing && !s.repository);
@@ -992,7 +1013,7 @@ export function openChanges(el, ctx) {
   }
 
   function openPrSheet(s) {
-    state.sheet = { expectedAccount: state.pulls?.account?.id, title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
+    state.sheet = { who: identity(state.pulls?.account), expectedAccount: state.pulls?.account?.id, title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
     render();
   }
 
@@ -1254,13 +1275,32 @@ export function openChanges(el, ctx) {
     const body = div("chg-body");
     const res = state.pulls;
     if (!res) { body.appendChild(loadingNote()); return body; }
+    if (hasAccounts() && needsLogin(res)) {
+      const key = JSON.stringify([state.worktree, res.repository, res.host, res.account?.id]);
+      if (key !== dismissed) {
+        if (login?.key !== key) {
+          const here = () => visible && state.view === "pulls" && login?.key === key;
+          const host = { ...res.host, saveToken: token => hookPost(computer, "/v1/git/host-token",
+            scopeBody({ token, expectedHost: res.host.apiHost, expectedRepository: res.repository })) };
+          login = { key, card: signIn({ computer, host, project: projectOf(ctx.child), here,
+            cancel() { dismissed = key; login = null; render(); },
+            done() { login = null; state.pulls = null; render(); refresh(true); },
+          }) };
+        }
+        body.appendChild(login.card);
+        return body;
+      }
+      body.appendChild(button("Sign in", "chg-btn stage", () => { dismissed = ""; render(); }));
+      return body;
+    }
+    login = null;
     body.appendChild(renderHostBar(res));
     if (res.available === false) {
       // GitLab and gitboy sign in with a token this computer stores; the rest
       // say why in the host's own terms (a missing CLI, an unplaced remote).
       if (res.reason === "auth" && res.host && (res.host.kind === "gitlab" || res.host.kind === "gitboy")) { body.appendChild(renderConnect(res)); return body; }
       const empty = div("chg-empty");
-      empty.appendChild(hostMark(res.host && res.host.kind, 28));
+      if (!hasAccounts()) empty.appendChild(hostMark(res.host && res.host.kind, 28));
       const t = hostTerms(res.host);
       empty.appendChild(div("", `${capitalize(hostWords(state.pulls?.host).request.plural)} are not available here`));
       empty.appendChild(div("chg-folder", res.message || `${t.name} did not answer on this computer.`));
@@ -1271,7 +1311,7 @@ export function openChanges(el, ctx) {
     if (res.current) body.appendChild(renderCurrentPull(res.current, res.host));
     if (!pulls.length && !res.current) {
       const empty = div("chg-empty");
-      empty.appendChild(hostMark(res.host && res.host.kind, 28));
+      if (!hasAccounts()) empty.appendChild(hostMark(res.host && res.host.kind, 28));
       empty.appendChild(div("", `No open ${hostWords(state.pulls?.host).request.plural}`));
       body.appendChild(empty);
       return body;
@@ -1286,15 +1326,15 @@ export function openChanges(el, ctx) {
   function renderHostBar(res) {
     const host = res.host || {};
     const bar = div("chg-host");
-    bar.appendChild(hostMark(host.kind, 18));
+    if (!hasAccounts()) bar.appendChild(hostMark(host.kind, 18));
     const who = div("chg-host-who");
     who.appendChild(div("chg-host-name", host.kind ? `${host.name}${host.domain && host.domain !== hostWords(host).publicDomain ? ` · ${host.domain}` : ""}` : "No git host"));
     const account = res.account;
-    const via = account ? { environment: "from the environment", file: "connected here", cli: `via ${hostWords(host).cli}` }[account.source] || "" : host.kind === "github" ? `via ${hostWords(host).cli}` : "";
+    const via = hasAccounts() ? computer : account ? { environment: "from the environment", file: "connected here", cli: `via ${hostWords(host).cli}` }[account.source] || "" : host.kind === "github" ? `via ${hostWords(host).cli}` : "";
     const line = account && account.user ? `@${account.user}${via ? ` · ${via}` : ""}` : via;
     if (line || (account && account.source === "file")) {
       const sub = div("chg-host-sub", line);
-      if (account?.source === "file" && res.repository) { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host }, res.repository, account.id)); sub.appendChild(out); }
+      if (!hasAccounts() && account?.source === "file" && res.repository) { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host }, res.repository, account.id)); sub.appendChild(out); }
       who.appendChild(sub);
     }
     bar.appendChild(who);
@@ -1397,7 +1437,7 @@ export function openChanges(el, ctx) {
 
     const merge = mergeAvailability(p);
     if (p.mergeState || (p.blockers && p.blockers.length)) card.appendChild(renderMergeBanner(p));
-    if (merge.show) card.appendChild(renderMergeBar(p, host, merge));
+    if (merge.show && hostWords(host).actions.merge) card.appendChild(renderMergeBar(p, host, merge));
     return card;
   }
 
@@ -1536,21 +1576,26 @@ export function openChanges(el, ctx) {
     const m = state.merge ??= { method: mergeMethods(host)[0][0], confirm: false };
     const remote = state.pulls?.remote;
     const bar = div("chg-merge");
+    const passing = hasAccounts() && hostWords(host).checks.one === "pipeline" ? "the pipeline passes" : "checks pass";
+    const account = state.pulls?.account;
+    const who = identity(account);
+    if (hasAccounts() && !account?.id) return div("chg-log-meta", "Sign in before merging.");
+    if (who && !m.confirm) bar.appendChild(div("chg-log-meta", "Merge as " + who));
     const repository = state.pulls?.repository;
     if (!avail.enabled || !repository) { bar.appendChild(div("chg-log-meta", avail.why || "Refresh to identify the checkout.")); return bar; }
     const methodLabel = (mergeMethods(host).find(([k]) => k === m.method) || [, "Merge"])[1];
     if (m.confirm) {
       const sha = p.headSha ? p.headSha.slice(0, 7) : "";
-      bar.appendChild(div("chg-merge-ask", `${methodLabel} ${terms().ref}${p.number}${sha ? ` at ${sha}` : ""} into ${p.base || "its base"}?`));
+      bar.appendChild(div("chg-merge-ask", `${methodLabel} ${terms().ref}${p.number}${sha ? ` at ${sha}` : ""} into ${p.base || "its base"}${who ? " as " + who : ""}?`));
       const row = div("chg-merge-row");
       row.appendChild(button("Cancel", "chg-btn stage", () => { m.confirm = false; render(); }));
-      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p, repository, remote)));
+      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p, repository, remote, m, account?.id)));
       bar.appendChild(row);
       return bar;
     }
     if (isArmed(computer, repository, p.number)) {
       const row = div("chg-merge-row");
-      row.appendChild(div("chg-merge-armed", `${methodLabel} when checks pass`));
+      row.appendChild(div("chg-merge-armed", `${methodLabel} when ${passing}`));
       row.appendChild(button("Cancel", "chg-btn stage", () => disarmMerge(computer, repository, p.number)));
       bar.appendChild(row);
       bar.appendChild(div("chg-log-meta", "While this app is open. New commits or a failing check cancel it."));
@@ -1565,8 +1610,8 @@ export function openChanges(el, ctx) {
     row.appendChild(button(avail.ready ? "Merge" : "Merge…", "chg-btn merge" + (avail.ready ? " ready" : ""), () => { m.confirm = true; render(); }));
     bar.appendChild(row);
     if (p.headSha && !avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
-      bar.appendChild(button("Merge when checks pass", "chg-btn stage chg-merge-later", () => armMerge({
-        computer, scope: scopeBody(), expectedAccount: state.pulls?.account?.id, number: p.number, method: m.method, headSha: p.headSha, repository, remote,
+      bar.appendChild(button(`Merge when ${passing}`, "chg-btn stage chg-merge-later", () => state.merge === m && armMerge({
+        computer, scope: scopeBody(), expectedAccount: account?.id, number: p.number, method: m.method, headSha: p.headSha, repository, remote,
         ref: terms().ref, title: p.title || "", project: projectOf(ctx.child),
       })));
     }
@@ -1574,19 +1619,20 @@ export function openChanges(el, ctx) {
     return bar;
   }
 
-  async function doMerge(p, repository, remote) {
+  async function doMerge(p, repository, remote, m, expectedAccount) {
+    if (state.merge !== m || state.pulls?.account?.id !== expectedAccount) return;
     if (state.busy || !repository || !state.merge?.confirm || state.pulls?.current?.headSha !== p.headSha
         || state.pulls.current.number !== p.number || state.pulls.repository !== repository || state.pulls.remote !== remote) return;
     state.busy = "merge"; render();
-    const m = state.merge;
     try {
-      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ ...(state.pulls.account?.id ? { expectedAccount: state.pulls.account.id } : {}), number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
+      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ ...(expectedAccount ? { expectedAccount } : {}), number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
         ...(remote ? { expectedRemote: remote } : {}), expectedRepository: repository }));
+      if (state.merge !== m) return;
       if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); state.landed = `merged-${p.number}`; }
       else state.notice = { title: res && res.reason === "blocked" ? `${terms().ref}${p.number} can't be merged yet` : "The merge was refused", message: (res && res.message) || "The host refused the merge." };
       m.confirm = false;
-      acceptPulls(await hookPost(computer, "/v1/git/pulls", scopeBody()));
-    } catch (e) { state.notice = { title: "Could not merge", message: newerHook(e, "pr/merge") }; }
+      acceptPulls(await reader()("/v1/git/pulls"));
+    } catch (e) { if (state.merge === m && !await accountChanged(e)) state.notice = { title: "Could not merge", message: newerHook(e, "pr/merge") }; }
     finally { state.busy = null; render(); }
   }
 
@@ -1708,6 +1754,7 @@ export function openChanges(el, ctx) {
   }
 
   function submitPr(card, draft) {
+    if (!card.isConnected) return;
     const fields = { title: "", body: "", base: "", head: (state.sheet && state.sheet.head) || "" };
     for (const el of card.querySelectorAll("[data-key]")) fields[el.dataset.key] = el.value;
     doPullRequest(draft, fields, state.sheet?.repository);
@@ -1755,6 +1802,7 @@ export function openChanges(el, ctx) {
     const card = div("chg-sheet-card");
     const t = terms();
     card.appendChild(div("chg-sheet-h", `Open a ${t.long}`));
+    if (s.who) card.appendChild(div("chg-log-meta", "Posting as " + s.who));
     for (const [label, key, multiline, hint] of [["Title", "title", false, "Derived from the commits"], ["Body", "body", true, "Derived from the commits"], ["Base", "base", false, "Default branch"]]) {
       const field = sheetField(label, key, s[key], multiline, hint);
       // Kept in state: a read that was already running redraws the open form.
@@ -1764,7 +1812,7 @@ export function openChanges(el, ctx) {
     card.appendChild(div("chg-log-meta", `The computer opens this on ${t.name}, titled from the commits.`));
     const actions = div("chg-sheet-actions");
     actions.appendChild(button("Cancel", "chg-btn stage", () => { state.sheet = null; render(); }));
-    actions.appendChild(button("Open as draft", "chg-btn stage", () => submitPr(card, true)));
+    if (hostWords(state.pulls?.host).actions.draft) actions.appendChild(button("Open as draft", "chg-btn stage", () => submitPr(card, true)));
     actions.appendChild(button(state.busy === "pr" ? "Opening…" : `Open ${t.long}`, "chg-btn commit", () => submitPr(card, false)));
     card.appendChild(actions);
     sheet.appendChild(card);
