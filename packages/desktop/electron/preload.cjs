@@ -8,22 +8,28 @@ try {
   // Once per window: after a reload this page's own storage is the newest, even if no copy of it could be written.
   const copied = sessionStorage.getItem("phren.page-state") ? null : ipcRenderer.sendSync("phren:page-state");
   sessionStorage.setItem("phren.page-state", "1");
-  if (copied) {
+  const revision = "phren.page-revision";
+  const local = Number(localStorage.getItem(revision)) || 0;
+  if (copied && (Number(copied[revision]) || 0) >= local) {
     localStorage.clear();
     for (const [key, value] of Object.entries(copied)) localStorage.setItem(key, value);
   }
   let saved = "";
-  const save = () => {
+  const save = (closing = false) => {
     const now = entries(), text = JSON.stringify(now);
-    if (text === saved) return;
-    saved = text;
-    ipcRenderer.send("phren:save-page-state", now);
+    if (text !== saved) {
+      now[revision] = String(Math.max(Date.now(), (Number(now[revision]) || 0) + 1));
+      localStorage.setItem(revision, now[revision]);
+      saved = JSON.stringify(now);
+      if (!closing) ipcRenderer.send("phren:save-page-state", now);
+    }
+    if (closing) ipcRenderer.sendSync("phren:save-page-state", now);
   };
   save();
   setInterval(save, 2000);
-  document.addEventListener("visibilitychange", save);
+  document.addEventListener("visibilitychange", () => save());
   // The window may be closing: wait until the shell has it.
-  window.addEventListener("pagehide", () => ipcRenderer.sendSync("phren:save-page-state", entries()));
+  window.addEventListener("pagehide", () => save(true));
 } catch { /* no storage on this page (an error page) */ }
 
 // Tell the shell the theme's background each time the UI applies one (it sets

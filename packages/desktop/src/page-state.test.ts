@@ -1,7 +1,9 @@
+import { runInNewContext } from "node:vm";
+import { writeFile } from "node:fs/promises";
 import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
 import { createPageState } from "../electron/page-state.js";
 
@@ -70,4 +72,30 @@ describe("the page's settings and drafts at another port", () => {
     await state.idle();
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
+});
+
+vi.mock("node:fs/promises", { spy: true });
+
+it("keeps a newer fallback draft after a failed backup and retries on flush", async () => {
+  const state = start();
+  state.save(usual, { draft: "old" }, { usual: true });
+  await state.idle();
+  const localStorage = { draft: "new", "phren.page-revision": "2" };
+  vi.mocked(writeFile).mockRejectedValueOnce(Object.assign(new Error("full"), { code: "ENOSPC" }));
+  state.save(other, localStorage, { usual: false });
+  await state.idle();
+  const noop = () => {};
+  runInNewContext(readFileSync(new URL("../electron/preload.cjs", import.meta.url), "utf8"), {
+    require: () => ({ ipcRenderer: { sendSync: () => start().entriesFor(other), send: noop }, contextBridge: { exposeInMainWorld: noop } }),
+    localStorage: Object.defineProperties(localStorage, {
+      getItem: { value: (key: keyof typeof localStorage) => localStorage[key] },
+      setItem: { value: (key: keyof typeof localStorage, value: string) => { localStorage[key] = value; } },
+      clear: { value: () => { localStorage.draft = ""; } },
+    }),
+    process: { platform: "linux", argv: [] }, sessionStorage: { getItem: noop, setItem: noop }, window: { addEventListener: noop },
+    document: { addEventListener: noop }, setInterval: noop,
+  });
+  expect(localStorage.draft).toBe("new");
+  state.flush();
+  expect(start().entriesFor(usual)?.draft).toBe("new");
 });
