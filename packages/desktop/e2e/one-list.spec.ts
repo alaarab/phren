@@ -167,6 +167,46 @@ test("in a 1024 px window the panel leaves the chat free until Changes is presse
   await expect(page.locator("#side")).toBeHidden();
 });
 
+test("an agent that stopped with an error counts as Needs you, until it is looked at or snoozed", async ({ page }) => {
+  const sent: string[] = [];
+  const stop = (id: string, title: string) => chat(id, title, "shop", "error", 3, { lastReply: "The disk is full.", statusSince: ago(3) });
+  h = await startHarness("stopped", { overviewFrames: [overviewFrame([stop("one", "Load prices"), stop("two", "Load sizes"), chat("ask", "Ask about tax", "shop", "waiting", 2, { lastReply: "Which rate?" })])],
+    routes: { "POST /v1/prompt": (_req, body) => { sent.push((body as { text: string }).text); return { body: { ok: true } }; } } });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const list = page.locator("#sidebar"), needs = page.locator('[data-block="needs"]'), quiet = page.locator('[data-block="quiet"]');
+  const counts = async (count: number) => {
+    await expect(needs.locator("h2, .home-head, .home-block-head").first()).toContainText(new RegExp(`Needs you\\s*${count}`));
+    await expect(page.locator('.section-pill[data-section="home"]')).toContainText(String(count));
+    await expect(list.locator(".sb-calls")).toHaveCount(count);
+  };
+  await counts(3);
+  await expect(needs).toContainText("Stopped with an error");
+  await expect(page.locator("body")).not.toContainText("The disk is full.");
+  await expect(list.locator(".sb-row", { hasText: "Load prices" })).toContainText("Stopped with an error");
+  await expect(quiet).toBeHidden();
+  await needs.getByLabel("Send a message to Load prices").fill("Free some space and go on");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent).toEqual(["Free some space and go on"]);
+  // Snoozed: under Snoozed, and at the foot of the list.
+  const sizes = needs.locator(".home-reply-row", { hasText: "Load sizes" });
+  await sizes.getByRole("button", { name: /Snooze/ }).click();
+  await page.getByRole("menuitem", { name: "1 hour" }).click();
+  await counts(2);
+  await expect(needs.locator(".home-snoozed-label")).toHaveText("Snoozed (1)");
+  await expect(quiet).toBeHidden();
+  await expect(list.getByRole("button", { name: "1 done" })).toBeVisible();
+  // Looked at: quiet on Home, at the foot once another page is open, and so after a reload.
+  await list.locator(".sb-row", { hasText: "Load prices" }).click();
+  await expect(page.locator('.section-pill[data-section="home"]')).toContainText("1");
+  await page.locator('.section-pill[data-section="home"]').click();
+  await counts(1);
+  await expect(quiet).toContainText("Load prices");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await counts(1);
+  await expect(list.getByRole("button", { name: "2 done" })).toBeVisible();
+});
+
 test("each Send back form sends to its own agent, and a checked return takes its session's turn with it", async ({ page }) => {
   const live = (id: string, title: string) => ({ ...chat(id, title, "phren", "done", 20), statusSince: iso(20), target: receipt(id, title, 20).target });
   const dispatches = [receipt("r1", "Job one", 20), receipt("r2", "Job two", 30)];
@@ -191,7 +231,7 @@ test("each Send back form sends to its own agent, and a checked return takes its
   await page.getByRole("button", { name: "Job one: looks good" }).click();
   await expect(rows).toHaveCount(0);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.locator(".sb-row", { hasText: "Session one" })).toBeVisible();
+  await expect(page.locator("#sidebar .sb-fold")).toBeVisible(); // what was found good stands at the foot
   await page.waitForTimeout(500);
   await expect(rows).toHaveCount(0);
 });

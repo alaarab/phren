@@ -17,6 +17,7 @@ export function trayEnabled() {
 function reason(child) {
   if (child.approvalPending) return "wants approval";
   if (child.agentStatus === "blocked") return "is blocked";
+  if (child.agentStatus === "error") return "stopped with an error";
   return "is waiting for you";
 }
 

@@ -11,14 +11,14 @@ import { snoozes } from "./snooze.js";
 import { muted, notifiable } from "./muted.js";
 import { parsePullsKey } from "./ci-watch.js";
 
-/** What the shell shows for a needs-you row. Only a plain wait takes a reply:
+/** What the shell shows for a needs-you row. Only a plain wait or a stop with an error takes a reply:
  * an approval or a blocked agent needs its own card, not more text. */
 export function needsNotice({ key, computer, child }, { stillWaiting = false } = {}) {
   return {
-    title: redactNotice(stillWaiting ? `Still waiting: ${child.title ?? child.label ?? projectOf(child)}` : `${projectOf(child)} needs you`),
-    body: redactNotice(`${child.title ?? child.label} · ${computer}${child.lastReply ? `\n${child.lastReply}` : ""}`),
+    title: redactNotice(stillWaiting ? `Still waiting: ${child.title ?? child.label ?? projectOf(child)}` : child.agentStatus === "error" && !child.approvalPending ? `${projectOf(child)} stopped with an error` : `${projectOf(child)} needs you`),
+    body: redactNotice(`${child.title ?? child.label} · ${computer}${child.lastReply && child.agentStatus !== "error" ? `\n${child.lastReply}` : ""}`),
     key,
-    reply: child.agentStatus === "waiting" && !child.approvalPending && !!child.target,
+    reply: ["waiting", "error"].includes(child.agentStatus) && !child.approvalPending && !!child.target,
   };
 }
 

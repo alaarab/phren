@@ -129,6 +129,9 @@ function isUnread(sb, computer, child, kind) {
 }
 
 function markSeen(sb, computer, child) {
+  // An agent that stopped with an error no longer asks for the person, here and on Home.
+  const stop = turnKey({ computer, child });
+  if (kindOf(child) === "error" && !checked.has(stop)) queueMicrotask(() => checked.add(stop));
   if (child.completion?.id || !child.lastChangedAt) return;
   const key = keyOf(computer, child);
   if (sb.seen[key] === child.lastChangedAt) return;
@@ -293,18 +296,17 @@ function buildCompactModel(sb, rows) {
 /** Needs the person now, exactly as Home counts it: not while snoozed, nor on a computer that is offline. */
 function asks(sb, row) { return sb.needKeys.has(keyOf(row.computer, row.child)); }
 
-/** What asks for the person, or null: "needs" as above, "error" for an agent that stopped with one, "new" for a result nobody has opened or found good on Home yet. */
+/** What asks for the person, or null: "needs" and "error" (it stopped with one) as above, "new" for a result nobody has opened or found good on Home yet. */
 function callOf(sb, row, active) {
   const key = keyOf(row.computer, row.child), kind = kindOf(row.child);
-  if (kind === "needs") return asks(sb, row) ? "needs" : null;
-  if (kind === "error") return "error";
+  if (kind === "needs" || kind === "error") return asks(sb, row) ? kind : null;
   return key !== active && (kind === "done" || kind === "idle") && isUnread(sb, row.computer, row.child, kind) && !checked.has(turnKey(row)) ? "new" : null;
 }
 
 // The default: one block per project, then its open shells. An agent that asks for the person has two lines, every other
 // one line; what is finished and looked at, or idle with nothing new, stands in one line at the foot, for all projects.
 const CALL_RANK = { needs: 0, error: 1, new: 2 };
-const KIND_RANK = { needs: 3, working: 4, unknown: 5, done: 6, idle: 7 };
+const KIND_RANK = { needs: 3, error: 3, working: 4, unknown: 5, done: 6, idle: 7 };
 function buildProjectModel(sb, rows, filtering) {
   const desired = [];
   const active = document.getElementById("sidebar")?.dataset?.active;
@@ -317,7 +319,7 @@ function buildProjectModel(sb, rows, filtering) {
     for (const row of pinned) desired.push(line(row));
   }
   // A draft, work left running and the chat on screen keep a row in its place.
-  const settled = (row) => !filtering && ["done", "idle"].includes(kindOf(row.child)) && !callOf(sb, row, active)
+  const settled = (row) => !filtering && ["done", "idle", "error"].includes(kindOf(row.child)) && !callOf(sb, row, active)
     && keyOf(row.computer, row.child) !== active && !sb.drafted?.has(keyOf(row.computer, row.child)) && !row.child.backgroundTasks;
   const projects = new Map(), folded = [];
   // A folder's upper and lower case is one project.

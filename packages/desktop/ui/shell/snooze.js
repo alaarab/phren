@@ -1,5 +1,6 @@
 // Snooze for Home's Needs you list: a local view preference, per viewer.
-// Only a chat that is plainly waiting for a reply can be snoozed. Approvals
+// Only a chat that is plainly waiting for a reply, or that stopped with an
+// error, can be snoozed. Approvals
 // (sudo or any permission request) and blocked agents never can: those hold
 // an agent up on a decision, and hiding one would hide that.
 //
@@ -18,9 +19,9 @@ const MAX_ENTRIES = 50;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const GONE_MS = 60_000;
 
-/** The kinds of needs-you row that may be snoozed: a plain wait, nothing else. */
+/** The kinds of needs-you row that may be snoozed: a plain wait or a stop with an error, nothing else. */
 export function snoozable(child) {
-  return !!child && child.agentStatus === "waiting" && child.approvalPending !== true && !!child.target;
+  return !!child && ["waiting", "error"].includes(child.agentStatus) && child.approvalPending !== true && !!child.target;
 }
 
 /** What identifies "the same need": a new message or a state change makes a new version. */

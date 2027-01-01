@@ -34,6 +34,14 @@ it("hides a snoozed row until its time passes, then shows it again", () => {
   expect(state.snoozed([row])).toHaveLength(0);
 });
 
+it("snoozes an agent that stopped with an error, until it stops anew", () => {
+  const { state, now } = setup();
+  const row = waiting("a", { agentStatus: "error" });
+  expect(state.snooze(row, now() + 3_600_000)).toBe(true);
+  expect(state.visible([row])).toHaveLength(0);
+  expect(state.visible([waiting("a", { agentStatus: "error", lastReply: "Out of memory" })])).toHaveLength(1);
+});
+
 it("a new message or a changed state resurfaces the row at once", () => {
   const { state, now } = setup();
   state.snooze(waiting("a"), now() + 3_600_000);
