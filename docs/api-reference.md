@@ -884,7 +884,7 @@ available to gitboy-scoped keys. All four routes use **POST** with JSON bodies:
 | `/v1/prompt/after-turn` | `{target, id, text}` | `{item}` (new item, or the existing item for that id) |
 | `/v1/prompt/after-turn/list` | `{target}` | `{items: [...]}` in FIFO creation order, including retained finished items |
 | `/v1/prompt/after-turn/edit` | `{target, id, text}` | `{item}` with the replacement text; position is unchanged |
-| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item}` in state `cancelled`; allowed for `queued` and for `unknown`, a send the Hook lost track of |
+| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item, from}`: the item in state `cancelled`, and the state it had; allowed for `queued` and for `unknown`, a send the Hook lost track of (it may have been typed) |
 
 `target` is `{server, workspace, tab, pane, source, session}`, exactly as for
 `/v1/prompt`: use the session row's target. `source` is `claude`, `codex`,

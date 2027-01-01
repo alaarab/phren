@@ -495,10 +495,14 @@ export function createTimelineView(container, ctx = {}) {
     }
   }
 
+  /** A message that still waits is shown once, above the input with its actions (pending-queue.js, composer.js), not here too. */
+  const waitsAbove = (entry) => (entry.pendingEcho ? entry.pendingEcho.waits === true : entry.messages[0]?.role === "user" && entry.messages[0].isQueued);
+  const shownEntries = (preparation) => ((preparation && preparation.entries) || []).filter((entry) => !waitsAbove(entry));
+
   function render(preparation, preview) {
     lastPreparation = preparation;
     lastPreview = preview;
-    const entries = (preparation && preparation.entries) || [];
+    const entries = shownEntries(preparation);
     const jobs = (preparation && preparation.jobs) || [];
     const requests = new Map();
     for (const turn of groupTurns(entries)) {
@@ -704,7 +708,6 @@ export function createTimelineView(container, ctx = {}) {
     if (spoken) row.append(h("span", "ct-spoken", "mic"));
     const bubble = h("div", "ct-user-bubble");
     renderMarkdown(bubble, kit.VoiceMarker.hidden(message.text));
-    if (message.isQueued) bubble.append(h("div", "ct-queued", "Queued in the agent"));
     const images = buildImageStrip([message]);
     if (images) bubble.append(images);
     const text = kit.VoiceMarker.hidden(message.text);
@@ -966,8 +969,7 @@ export function createTimelineView(container, ctx = {}) {
     const bubble = h("div", "ct-user-bubble");
     renderMarkdown(bubble, kit.VoiceMarker.hidden(echo.text));
     row.append(bubble);
-    if (echo.deliveryState === "queued") bubble.append(h("div", "ct-queued", "Queued — sends when the agent is ready"));
-    else if (echo.deliveryState === "blocked") row.append(pendingNote("Not delivered. Review and send again.", echo));
+    if (echo.deliveryState === "blocked") row.append(pendingNote("Not delivered. Review and send again.", echo));
     else if (echo.submittedAt && Date.now() - Date.parse(echo.submittedAt) >= kit.CHAT_PENDING_ECHO_STALE_AFTER_SECONDS * 1000) {
       row.append(pendingNote("Not confirmed in chat. Check the terminal before sending again.", echo));
     }
@@ -1516,7 +1518,7 @@ export function createTimelineView(container, ctx = {}) {
     isAtBottom: () => !detached && isAtBottom(),
     showsMessage(id) {
       const viewport = scroll.getBoundingClientRect();
-      return (lastPreparation?.entries ?? []).some((entry, index) => {
+      return shownEntries(lastPreparation).some((entry, index) => {
         if (!entry.messages.some(message => kit.matchesCompletionAnchor(message, id))) return false;
         const row = rows.get(entry.id || entry.placeholderIdentifier || `row:${index}`)?.el;
         if (row?.parentNode !== column) return false;

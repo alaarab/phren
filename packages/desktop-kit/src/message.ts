@@ -33,6 +33,8 @@ export interface ChatMessage {
   wasQueued: boolean;
   isQueued: boolean;
   queueKey: string | null;
+  /** The submission this row came from, when the Hook knows it. */
+  deliveryId: string | null;
   /** A prompt the agent's own schedule, loop or auto-continuation injected. */
   isScheduled: boolean;
   isToolError: boolean;
@@ -46,7 +48,7 @@ export interface ChatMessage {
 export function chatMessage(fields: Pick<ChatMessage, "id" | "line" | "role" | "text"> & Partial<ChatMessage>): ChatMessage {
   return {
     title: null, imageBlocks: [], resultImages: [], uploadImages: [], toolCallID: null, timestamp: null,
-    wasQueued: false, isQueued: false, queueKey: null, isScheduled: false, isToolError: false,
+    wasQueued: false, isQueued: false, queueKey: null, deliveryId: null, isScheduled: false, isToolError: false,
     isNarration: false, isHookContext: false, ...fields,
   };
 }

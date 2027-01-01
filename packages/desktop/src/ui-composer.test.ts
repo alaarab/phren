@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("/vendor/kit/index.js", async () => import("../../desktop-kit/src/index.js"));
 import {
   attachmentText,
   busyRetryDelay,
