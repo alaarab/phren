@@ -1,3 +1,4 @@
+import { markStopped } from "./stopped.js";
 import { folderName } from "./folders.js";
 // The app's shared state: the merged overview of every computer, who needs
 // the owner, and each computer's Hook capabilities. Fed by the daemon's one
@@ -126,7 +127,7 @@ export function connectStore() {
   ws.addEventListener("message", (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type !== "overview") return;
-    merged = msg.merged;
+    merged = markStopped(msg.merged);
     toldAt = Date.now();
     snoozes.reconcile(sessions(merged, { includeOffline: true }));
     muted.prune(new Set(sessions(merged, { includeOffline: true }).map((row) => row.key)));

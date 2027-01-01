@@ -26,7 +26,7 @@ export function snoozable(child) {
 
 /** What identifies "the same need": a new message or a state change makes a new version. */
 export function snoozeVersion(child) {
-  return [child?.agentStatus ?? "", child?.approvalPending ? "approval" : "", child?.lastReply ?? ""].join("|");
+  return [child?.agentStatus ?? "", child?.approvalPending ? "approval" : "", child?.lastReply ?? "", ...(child?.stopped?.at ? [child.stopped.at] : [])].join("|");
 }
 
 /** The wake times the menu offers, for `now`: 15 minutes, 1 hour, then 9:00 local: today's when it is not yet 9:00, else tomorrow's. */

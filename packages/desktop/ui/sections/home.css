@@ -251,6 +251,9 @@ button.home-quota-row:hover .handoff-link { color: var(--accent); }
 .home .home-row.tone-working::before { background: none; border: 2px solid var(--accent); }
 .home .home-row.tone-idle::before { width: 6px; height: 6px; margin-left: 1px; }
 .home .home-row.selected { box-shadow: inset 0 0 0 1px var(--accent); }
+/* A card with a message field or buttons under its row: the frame goes round all of it. */
+.home :is(.home-item, .home-reply-row):has(> .home-row.selected) { box-shadow: inset 0 0 0 1px var(--accent); }
+.home :is(.home-item, .home-reply-row) > .home-row.selected { background: transparent; box-shadow: none; }
 .home .home-row > .home-row-main { display: contents; }
 .home .home-row .home-row-title { grid-area: 1 / 2; display: block; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home .home-row > .home-row-meta { grid-area: 1 / 3; align-items: center; flex-wrap: nowrap; gap: 9px; }

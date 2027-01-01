@@ -1,3 +1,4 @@
+import { stopLine } from "./shell/stopped.js";
 import { folderName } from "./shell/folders.js";
 import { toast } from "./chat/talk.js";
 import { waitBadge } from "./chat/wait-clock.js";
@@ -716,7 +717,7 @@ function rowContent(sb, node, desc) {
 
 /** Why an agent asks for the person, in one line. */
 function callWords({ call, computer, child }) {
-  if (call === "error") return "Stopped with an error";
+  if (call === "error") return stopLine(child);
   if (call === "new") return "Done, not looked at";
   if (child.approvalPending) return approvals.approval(keyOf(computer, child))?.summary || "Wants your approval";
   const reply = (child.lastReply ?? "").trim();
