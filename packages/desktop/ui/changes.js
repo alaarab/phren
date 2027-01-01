@@ -1827,7 +1827,7 @@ export function openChanges(el, ctx) {
     if (typeof p.behind === "number" && p.behind) route.appendChild(span("chg-req-by", `${p.behind} behind`));
     card.appendChild(route);
     if (watch) card.appendChild(watchNote(watch));
-    card.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host, webUrl: p.url }, "chg-btn"));
+    card.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host, webUrl: p.url }, "chg-btn stage"));
 
     const chips = div("chg-req-chips");
     const review = { APPROVED: ["Approved", "ok"], CHANGES_REQUESTED: ["Changes requested", "bad"], REVIEW_REQUIRED: ["Review required", "wait"] }[p.reviewDecision];
@@ -1860,7 +1860,7 @@ export function openChanges(el, ctx) {
     const label = span("chg-pipe-word " + (p.checks || ""), word);
     if (p.pipeline && p.pipeline.url) { label.classList.add("link"); label.onclick = () => window.open(p.pipeline.url, "_blank", "noopener"); label.title = p.pipeline.url; }
     head.appendChild(label);
-    if (runs.length) head.appendChild(span("chg-pipe-sum", checksSummary(runs)));
+    if (runs.length) head.appendChild(span("chg-pipe-sum", checksSummary(runs).replace(/(\d) /g, "$1\u00a0")));
     box.appendChild(head);
     const bar = div("chg-pipe-bar");
     for (const seg of pipelineSegments(runs)) {
@@ -2059,7 +2059,7 @@ export function openChanges(el, ctx) {
     if (p.updated) meta.appendChild(span("chg-req-by", age(p.updated)));
     mid.appendChild(meta);
     row.appendChild(mid);
-    row.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host: state.pulls?.host, webUrl: p.url }, "chg-btn"));
+    row.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host: state.pulls?.host, webUrl: p.url }, "chg-btn stage"));
     row.title = p.url || "";
     row.onclick = () => { if (p.url) window.open(p.url, "_blank", "noopener"); };
     return row;

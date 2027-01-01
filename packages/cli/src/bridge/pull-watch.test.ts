@@ -71,6 +71,19 @@ describe("Watch", () => {
     expect(sent).toHaveLength(4); // the failure that stands counts at once
   });
 
+  it("wakes once for a failure however many windows and phones look, switch it on or make it look at once", async () => {
+    const watches = make(); await on(watches);
+    await see(watches, red());
+    await Promise.all([watches.tick(), view(watches), on(watches), view(watches), on(watches), watches.tick()]);
+    await see(watches, red());
+    expect(sent).toHaveLength(1);
+    expect(await view(watches)).toMatchObject({ on: true, wakes: 1 });
+    look = { ...green, ...red("c2") }; now += 60_000;
+    await Promise.all([watches.tick(), watches.tick(), on(watches)]);
+    expect(sent).toHaveLength(2);
+    expect(await view(watches)).toMatchObject({ on: true, wakes: 2 });
+  });
+
   it("keeps the count, the switch and what it told over a restart", async () => {
     const first = make(); await on(first); await see(first, red());
     const second = make();
@@ -98,6 +111,17 @@ describe("Watch", () => {
     expect([looks, sent]).toEqual([0, []]);
     free = true; await see(watches, { headSha: "c2".padEnd(40, "0") });
     expect(sent).toEqual([]);
+  });
+
+  it("waits for a working agent's turn to end, then wakes it once for what still stands", async () => {
+    const watches = make(); await on(watches);
+    free = false; pane!.agent_status = "working";
+    for (let minute = 0; minute < 5; minute++) await see(watches, red());
+    expect(sent).toEqual([]);
+    free = true; pane!.agent_status = "idle";
+    await see(watches, red()); await see(watches, red());
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toContain("(1 of 3)");
   });
 
   it("waits for the other checks so that one wake names all failures, but not for ever", async () => {
@@ -156,6 +180,15 @@ describe("Watch", () => {
     pane!.session = "22222222-2222-4222-8222-222222222222";
     await see(watches, red());
     expect(await view(watches)).toMatchObject({ on: true });
+    now += GONE_MS; await see(watches, red());
+    expect(sent).toEqual([]);
+    expect(await view(watches)).toMatchObject({ on: false, stopped: "gone" });
+  });
+
+  it("sends nothing once the agent is ended, and turns itself off", async () => {
+    const watches = make(); await on(watches);
+    pane = undefined;
+    await see(watches, red());
     now += GONE_MS; await see(watches, red());
     expect(sent).toEqual([]);
     expect(await view(watches)).toMatchObject({ on: false, stopped: "gone" });

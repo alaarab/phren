@@ -223,6 +223,8 @@ export class PullWatches {
     const watch = await this.update(watches => {
       if (watches.filter(item => item.on && !here(item)).length >= MAX_WATCHES) throw new BridgeError(409, `Watch follows at most ${MAX_WATCHES} requests. Turn one off first.`);
       const old = watches.findIndex(here);
+      // Switched on already, by another window or the phone: the count and what was told stay.
+      if (old >= 0 && watches[old].on && sameTarget(watches[old].target, target)) return watches[old];
       const fresh: PullWatch = { id: old < 0 ? randomUUID() : watches[old].id, remote: input.remote, number: input.number, ref: terms?.ref ?? "#", word: terms?.long ?? "pull request",
         root: String(list.repository), host, target, terminal, on: true, wakes: 0, seen: seenOf(look), changedAt: new Date(this.now()).toISOString() };
       if (old < 0) watches.push(fresh); else watches[old] = fresh;
