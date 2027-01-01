@@ -47,8 +47,16 @@ const LIGHT: Record<string, string> = {
   "#ECEDEE": "#34303D", "#5C6168": "#69637A", "#8B9098": "#69637A", "#B994F4": "#6B43AE", "#C2AAFF": "#6B43AE",
   "#F28B82": "#B03434", "#EF9898": "#B63A3A", "#7FB6F0": "#1C62A8", "#F0A06E": "#A4501C", "#E8C07A": "#8A5600", "#8AC8AC": "#1A6E4C",
 };
+const mapped = JSON.parse(JSON.stringify(charcoal).replace(/#[0-9A-F]{6}/g, (colour) => LIGHT[colour] ?? colour));
 const daylight = {
-  ...JSON.parse(JSON.stringify(charcoal).replace(/#[0-9A-F]{6}/g, (colour) => LIGHT[colour] ?? colour)),
+  ...mapped,
+  colors: {
+    ...mapped.colors,
+    "list.activeSelectionForeground": mapped.colors["editor.foreground"],
+    "editorSuggestWidget.selectedForeground": mapped.colors["editor.foreground"],
+    "quickInputList.focusForeground": mapped.colors["editor.foreground"],
+    "list.focusHighlightForeground": mapped.colors["editorCursor.foreground"],
+  },
   name: "Phren Daylight", type: "light",
 };
 

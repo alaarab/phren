@@ -20,7 +20,7 @@ import * as vscode from "vscode";
 import { phrenThemeExtension } from "./theme.js";
 import { installPhrenFiles, registerPhrenFile, setPhrenReader } from "./phrenFiles.js";
 import getQuickAccessServiceOverride from "@codingame/monaco-vscode-quickaccess-service-override";
-import { currentTheme, extensionsStatus, loadInstalledExtensions, reloadExtensions, savedTheme, setTheme, themes } from "./extensions.js";
+import { appTheme, syncTheme, currentTheme, extensionsStatus, loadInstalledExtensions, reloadExtensions, savedTheme, setTheme, themes } from "./extensions.js";
 
 import { Worker } from "./fakeWorker.js";
 
@@ -74,11 +74,8 @@ const DEFAULT_SETTINGS = {
   "editor.semanticHighlighting.enabled": true,
 };
 
-function appTheme() { return document.documentElement.dataset.scheme === "light" ? "Phren Daylight" : "Phren Charcoal"; }
-
 async function boot() {
-  // A theme picked earlier wins over the default (an extension theme applies once it loads).
-  await initUserConfiguration(JSON.stringify({ ...DEFAULT_SETTINGS, ...(savedTheme() ? { "workbench.colorTheme": savedTheme() } : {}) }));
+  await initUserConfiguration(JSON.stringify(DEFAULT_SETTINGS));
   // Custom file systems must be registered before the services start.
   installPhrenFiles();
   await initialize({
@@ -102,17 +99,19 @@ async function boot() {
   });
   await phrenThemeExtension();
   await loadInstalledExtensions(reh.available);
+  await syncTheme();
 }
 
 const ready = boot();
 
-// The editor goes with the desktop's theme until the owner picks an editor theme of their own.
-document.addEventListener("phren:theme", () => {
-  if (!savedTheme()) void ready.then(() => updateUserConfiguration(JSON.stringify({ "workbench.colorTheme": appTheme() }))).catch(() => {});
+const refreshTheme = () => { void ready.then(syncTheme).catch(() => {}); };
+document.addEventListener("phren:theme", refreshTheme);
+window.addEventListener("storage", event => {
+  if (event.key === "phren.desktop.colorTheme" || event.key === null) refreshTheme();
 });
 
 (window as unknown as Record<string, unknown>).PhrenEditorHost = {
   ready, monaco, vscode, registerExtension, ExtensionHostKind, registerCustomProvider, updateUserConfiguration,
-  reloadExtensions, themes, setTheme, currentTheme, extensionsStatus, setPhrenReader, registerPhrenFile,
+  reloadExtensions, themes, savedTheme, setTheme, currentTheme, extensionsStatus, setPhrenReader, registerPhrenFile,
   remote, remoteUri,
 };

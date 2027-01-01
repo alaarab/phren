@@ -455,26 +455,31 @@ export function openExtensions(el, ctx = {}) {
     searchTimer = setTimeout(() => runSearch(q, token), 300);
   });
 
-  /** Populate the theme select from the editor host; hide it when there is no host. */
+  // The editor host finishes loading extension themes asynchronously. Keep the
+  // same select (and its focus) while updating its choices and current value.
+  let themeSeq = 0;
   async function setupThemes() {
+    const seq = ++themeSeq;
     const host = await editorHost();
-    if (!host || typeof host.themes !== "function") { themeWrap.hidden = true; return; }
-    try { await host.ready; } catch { /* themes() still worth a try */ }
-    if (closed) return;
-    let themes = [];
-    try { themes = (await host.themes()) || []; } catch { themes = []; }
-    themeSelect.replaceChildren(...themes.map((t) => {
-      const option = document.createElement("option");
-      option.value = t.id;
-      option.textContent = t.label || t.id;
-      return option;
-    }));
-    try { const current = await host.currentTheme?.(); if (current) themeSelect.value = current; } catch { /* first option stays */ }
-    themeSelect.addEventListener("change", () => {
-      try { host.setTheme?.(themeSelect.value); } catch { /* host owns failures */ }
-    });
+    if (!host?.themes) { themeWrap.hidden = true; return; }
+    try {
+      await host.ready;
+      const [themes, current] = await Promise.all([host.themes(), host.currentTheme()]);
+      if (closed || seq !== themeSeq) return;
+      const saved = host.savedTheme?.();
+      const automatic = saved ? "Same as the app" : `Same as the app (${current})`;
+      const choices = [{ id: "", label: automatic }, ...themes];
+      if (choices.length !== themeSelect.length || choices.some((t, i) => themeSelect.options[i].value !== t.id)) {
+        themeSelect.replaceChildren(...choices.map(t => new Option(t.label || t.id, t.id)));
+      } else {
+        themeSelect.options[0].text = automatic;
+      }
+      themeSelect.value = saved ? current : "";
+      themeSelect.onchange = () => { void host.setTheme(themeSelect.value).catch(setupThemes); };
+    } catch { themeWrap.hidden = true; }
   }
 
+  document.addEventListener("phren:editor-theme", setupThemes);
   setupThemes();
   refreshInstalled();
   refreshReh();
@@ -482,6 +487,7 @@ export function openExtensions(el, ctx = {}) {
   return {
     close() {
       closed = true;
+      document.removeEventListener("phren:editor-theme", setupThemes);
       clearTimeout(searchTimer);
       el.replaceChildren();
     },
