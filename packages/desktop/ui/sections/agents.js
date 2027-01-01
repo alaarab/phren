@@ -10,6 +10,8 @@ import { openTerminal } from "../terminal.js";
 import { openChanges } from "../changes.js";
 import { openFileTree, openEditorDoc } from "../editor.js";
 import { openSearch } from "../search.js";
+import { openKnows } from "../chat/knows.js";
+import { createResultAnswer } from "../shell/result-answer.js";
 import { setActiveSession } from "../keys.js";
 import { store, projectOf } from "../shell/store.js";
 import { noteActiveSession } from "../shell/recent.js";
@@ -20,7 +22,12 @@ import { layoutTree } from "../shell/herdr-layout.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { canEndAgent, endAgent, endPaneShell, mayEndOwnShell, reopened, sayGoesOn } from "../shell/end-session.js";
 
-const PANES = [["changes", "Changes"], ["files", "Files"], ["search", "Search"]];
+// The right panel's tabs, and the panes under each. Result and History are two
+// halves of the same Changes component; Files holds the tree and the search.
+const TABS = [["result", "Result"], ["files", "Files"], ["history", "History"], ["memory", "Memory"]];
+const TAB_OF = { changes: "result", history: "history", files: "files", search: "files", memory: "memory" };
+const BODY_OF = { history: "changes" };
+const FILE_PANES = [["files", "All files"], ["search", "Search"]];
 
 const SIDE_WIDTH_KEY = "phren.desktop.side-width";
 const PANEL_OPEN_KEY = "phren.desktop.panel-open";
@@ -55,7 +62,7 @@ export function mountAgents(root) {
       <main id="main" class="main">
         <div class="layout-bar">
           <span class="spacer"></span>
-          <button class="layout-btn layout-panel" data-act="panel" type="button" title="Show or hide the Changes panel" aria-label="Show or hide the Changes panel" aria-expanded="false">Changes</button>
+          <button class="layout-btn layout-panel" data-act="panel" type="button" title="Show or hide the agent's result, files, history and memory" aria-label="Show or hide the result panel" aria-expanded="false">Result</button>
           <button class="layout-btn layout-more" data-act="more" type="button" title="More pane actions" aria-label="More pane actions" aria-haspopup="menu" aria-expanded="false">\u22ef</button>
           <div class="layout-actions" role="group" aria-label="Pane actions">
             <button class="layout-btn" data-act="mirror" type="button" title="Arrange tiles like this session's Herdr tab">Mirror tab</button>
@@ -102,15 +109,23 @@ export function mountAgents(root) {
   benchBar.className = "bench-bar";
   const segments = document.createElement("div");
   segments.className = "segments";
+  const fileSwitch = document.createElement("div");
+  fileSwitch.className = "segments bench-files-switch";
   const segmentButtons = {};
-  for (const [key, label] of PANES) {
+  const fileButtons = {};
+  function segment(parent, into, key, label, run) {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "segment";
     b.textContent = label;
-    b.addEventListener("click", () => showPane(key));
-    segments.append(b);
-    segmentButtons[key] = b;
+    b.addEventListener("click", run);
+    parent.append(b);
+    into[key] = b;
   }
+  let filesPane = "files"; // the Files tab comes back to the search when that was open
+  const paneOf = (tab) => (tab === "result" ? "changes" : tab === "files" ? filesPane : tab);
+  for (const [tab, label] of TABS) segment(segments, segmentButtons, tab, label, () => showPane(paneOf(tab)));
+  for (const [key, label] of FILE_PANES) segment(fileSwitch, fileButtons, key, label, () => showPane(key));
   const maxBtn = iconButton("⤢", "Cover the chat", () => document.body.classList.toggle("bench-max"));
   const closeBtn = iconButton("×", "Close the panel", () => { closePanel(); if (panelOverlays()) panelBtn.focus(); });
   const spacer = document.createElement("span");
@@ -120,7 +135,11 @@ export function mountAgents(root) {
   benchBody.className = "bench-body";
   const handle = document.createElement("div");
   handle.className = "bench-handle";
-  sideEl.append(handle, benchBar, benchBody);
+  const answer = createResultAnswer({
+    sendBack: () => { if (panelOverlays()) closePanel(); tabs.activeHandle()?.focus?.(); },
+    openSession: (computer, child) => openSession(computer, child),
+  });
+  sideEl.append(handle, benchBar, fileSwitch, benchBody, answer.el);
   sideEl.style.width = `${readSize(SIDE_WIDTH_KEY, SIDE_DEFAULT)}px`;
 
   // Drag the left edge to resize: 300 px to 50 % of the window.
@@ -198,6 +217,8 @@ export function mountAgents(root) {
       openFile(path, options = {}) { openFileDoc(session.computer, session.child, path, options); },
       showChanges() { showPane("changes"); },
       ask(text) { tabs.activeHandle()?.insert?.(text); },
+      onGroup(group) { if (bench.pane === "changes" || bench.pane === "history") markPane(paneOf(group)); },
+      openMemory(project) { showSection("memory"); sectionHandle("memory")?.open?.({ computer: session.computer, project }); },
     };
   }
 
@@ -217,20 +238,31 @@ export function mountAgents(root) {
     return bench.bodies[key];
   }
 
+  /** Mark the tab of the pane on screen, and the answers under a result. */
+  function markPane(key) {
+    bench.pane = key;
+    if (TAB_OF[key] === "files") filesPane = key;
+    for (const [tab] of TABS) segmentButtons[tab].classList.toggle("selected", tab === TAB_OF[key]);
+    fileSwitch.hidden = TAB_OF[key] !== "files";
+    for (const [k] of FILE_PANES) fileButtons[k].classList.toggle("selected", k === key);
+    answer.sync(session, key === "changes");
+  }
+
   function showPane(key, terminalTarget) {
     // terminal is no longer a right-panel segment: it toggles the bottom panel.
     if (key === "terminal") return toggleTerminal(terminalTarget);
     sideEl.hidden = false;
     syncPanelBtn();
-    bench.pane = key;
-    for (const [k] of PANES) segmentButtons[k].classList.toggle("selected", k === key);
-    for (const [k, div] of Object.entries(bench.bodies)) div.hidden = k !== key;
-    const el = body(key);
+    markPane(key);
+    const shown = BODY_OF[key] ?? key;
+    for (const [k, div] of Object.entries(bench.bodies)) div.hidden = k !== shown;
+    const el = body(shown);
     el.hidden = false;
     if (!session?.child?.target) { el.textContent = "Open a session to see its changes and files."; return; }
-    const open = { changes: openChanges, files: openFileTree, search: openSearch }[key];
-    if (!bench.handles[key]) bench.handles[key] = open(el, benchContext());
-    else if (key === "changes") bench.handles.changes.refresh?.();
+    const open = { changes: openChanges, files: openFileTree, search: openSearch, memory: openKnows }[shown];
+    if (!bench.handles[shown]) bench.handles[shown] = open(el, benchContext());
+    else if (shown === "changes") bench.handles.changes.refresh?.();
+    if (shown === "changes") bench.handles.changes.showGroup?.(TAB_OF[key]);
     if (key === "search") bench.handles.search.focus?.();
   }
 
@@ -474,7 +506,7 @@ export function mountAgents(root) {
     const act = ev.target instanceof Element ? ev.target.closest(".layout-btn")?.dataset.act : null;
     if (act === "more") { const open = !moreOpen(); setMoreOpen(open, { focus: open && ev.detail === 0 }); return; }
     if (act === "panel") {
-      if (sideEl.hidden) { showPane(bench.pane ?? "changes"); if (panelOverlays()) segmentButtons[bench.pane ?? "changes"]?.focus(); }
+      if (sideEl.hidden) { showPane(bench.pane ?? "changes"); if (panelOverlays()) segmentButtons[TAB_OF[bench.pane ?? "changes"]]?.focus(); }
       else closePanel();
       return;
     }
@@ -552,12 +584,20 @@ export function mountAgents(root) {
     const { computer, child } = doc;
     el.classList.add("session-doc");
     const bar = document.createElement("div");
-    bar.className = "session-switch segments";
-    const chatBtn = document.createElement("button");
-    chatBtn.className = "segment"; chatBtn.textContent = "Chat";
-    const consoleBtn = document.createElement("button");
-    consoleBtn.className = "segment"; consoleBtn.textContent = "Console";
-    bar.append(chatBtn, consoleBtn);
+    bar.className = "session-switch";
+    const act = (label, title, cls, run) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `chat-act ${cls}`;
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", run);
+      return b;
+    };
+    // One button: what it leads to, the agent's own terminal or back to its chat.
+    const modeBtn = act("Terminal", "The agent's own terminal", "chat-mode", () => setMode(mode === "chat" ? "console" : "chat"));
+    bar.append(modeBtn);
+    if (canEndAgent(child)) bar.append(act("End agent", "End this agent\u2026", "chat-end", () => void endAgent(computer, doc.child)));
     const chatEl = document.createElement("div");
     chatEl.className = "session-pane";
     const consoleEl = document.createElement("div");
@@ -566,6 +606,11 @@ export function mountAgents(root) {
     el.append(chatEl, consoleEl, bar);
     const chat = openChat(chatEl, computer, child, {
       onConsole: () => setMode("console"),
+      menu: [
+        [["Result", () => showPane("changes")], ["What Phren knows", () => showPane("memory")]],
+        [["Split right", () => tabs.split("right")], ["Split down", () => tabs.split("down")], ["Zoom", () => tabs.zoom()], ["Mirror tab", () => void mirrorHerdrTab()]],
+        ...(canEndAgent(child) ? [[["End agent\u2026", () => void endAgent(computer, doc.child)]]] : []),
+      ],
       onInteractions(pending) { doc.quotaInteractionPending = pending; void quotaWarning.check(); },
     });
     doc.quotaHost = chat.quotaHost;
@@ -620,14 +665,11 @@ export function mountAgents(root) {
       placeBar();
       chatEl.hidden = mode !== "chat";
       consoleEl.hidden = mode !== "console";
-      chatBtn.classList.toggle("selected", mode === "chat");
-      consoleBtn.classList.toggle("selected", mode === "console");
+      modeBtn.textContent = mode === "chat" ? "Terminal" : "Chat";
+      modeBtn.title = mode === "chat" ? "The agent's own terminal" : "Back to the chat";
       doc.persist = { ...doc.persist, mode };
       if (mode === "console") consoleHandle?.focus?.(); else chat.focus?.();
     }
-    chatBtn.addEventListener("click", () => setMode("chat"));
-    consoleBtn.addEventListener("click", () => setMode("console"));
-    chatBtn.classList.add("selected");
     if (initialMode === "console") setMode("console");
 
     return {
@@ -831,6 +873,7 @@ export function mountAgents(root) {
       if (!waiting) { if (!tabs.list().length) tabs.restore(pendingLayout, resolveSaved); pendingLayout = null; }
     }
     if (session) setActiveSession(session.computer, session.child);
+    answer.sync(session, !sideEl.hidden && bench.pane === "changes");
     // A session renamed since its tab opened (the Hook titles it from the first prompt).
     for (const doc of tabs.list()) {
       if (doc.kind !== "chat") continue;

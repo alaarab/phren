@@ -1,7 +1,7 @@
 // The Changes pane's styles, injected once by changes.js (injectStyle).
 export const CHANGES_CSS = `
-.chg-review-mark{flex:none;min-width:26px;padding:3px!important}.chg-review-mark[aria-pressed="true"]{color:var(--done)}
-.chg-review-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;color:var(--muted)}
+.chg-review-mark{flex:none;min-width:26px;padding:3px!important;background:none;color:var(--muted)}.chg-review-mark:hover{background:var(--raised)}.chg-review-mark[aria-pressed="true"]{color:var(--done)}
+.chg-review-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0 0;color:var(--muted);font-size:12px}.chg-review-bar .chg-btn{padding:4px 10px;font-size:12px;background:var(--raised);color:var(--text-2)}
 .chg-note-gutter{border:0;background:none;color:var(--muted);cursor:pointer;font:inherit}
 .chg-note-gutter:hover,.chg-note-gutter:focus-visible{color:var(--accent);background:var(--raised)}
 .chg-sheet-card{max-height:85vh;overflow:auto}
@@ -21,18 +21,19 @@ export const CHANGES_CSS = `
 .chg-sec{margin-top:12px}
 .chg-sec-h{display:flex;align-items:center;gap:8px;margin-bottom:4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .chg-pill{background:var(--raised);border-radius:999px;padding:1px 8px;font-size:11px;color:var(--text-2)}
-.chg-row{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 6px;border-radius:10px;cursor:pointer;position:relative}
+.chg-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:2px 6px;border-radius:10px;cursor:pointer;position:relative}
 .chg-row:hover,.chg-row:focus-within{background:var(--surface)}
-.chg-row-menu{position:absolute;top:40px;right:6px;z-index:7;min-width:140px;background:var(--card);border:1px solid var(--border-strong);border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+.chg-row-menu{position:absolute;top:32px;right:6px;z-index:7;min-width:140px;background:var(--card);border:1px solid var(--border-strong);border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
 .chg-row-item{display:block;width:100%;text-align:left;border:none;background:none;color:var(--text-2);font:13px system-ui,sans-serif;padding:8px 10px;border-radius:9px;cursor:pointer}
 .chg-row-item:hover{background:var(--raised)}
 .chg-row-item.danger{color:var(--danger)}
-.chg-tile{flex:none;width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px}
+.chg-tile{flex:none;width:18px;height:18px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px}
 .chg-tile.M,.chg-tile.A{background:rgba(138,200,172,.16);color:var(--done)}
 .chg-tile.D{background:rgba(239,152,152,.16);color:var(--danger)}
 .chg-tile.R{background:var(--raised);color:var(--link)}
 .chg-tile.Q{background:var(--raised);color:var(--muted)}
-.chg-main{min-width:0;flex:1 1 80px}
+.chg-main{min-width:0;flex:1 1 80px;display:flex;align-items:baseline;gap:8px}
+.chg-main>.chg-name{flex:0 1 auto}.chg-main>.chg-folder{flex:0 20 auto;min-width:0}
 .chg-name{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chg-folder{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chg-stat{display:flex;gap:8px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;white-space:nowrap}
@@ -95,7 +96,7 @@ export const CHANGES_CSS = `
 .chg-ref.remote{color:var(--waiting)}
 .chg-ref.local{color:var(--link)}
 .chg-ref.tag{color:var(--muted)}
-.chg-branch-row{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 6px;border-radius:10px;cursor:pointer}
+.chg-branch-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:2px 6px;border-radius:10px;cursor:pointer}
 .chg-branch-row:hover{background:var(--surface)}
 .chg-branch-check{width:16px;color:var(--done);text-align:center}
 .chg-branch-name{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--text);min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

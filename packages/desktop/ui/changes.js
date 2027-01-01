@@ -27,8 +27,10 @@ import { countOf } from "./text.js";
 // The phone's Changes tabs, minus Working tree (the Files pane owns that here).
 // "Session" is what this agent changed, from the Hook's per-call capture.
 // Short labels so six fit the panel; each carries its full name as a title.
-const VIEWS = [["changes", "Changes", "Uncommitted changes"], ["session", "Session", "What this agent changed"], ["history", "History", "Commit history"],
-  ["branches", "Branches", "Branches"], ["pulls", "PRs", "Pull requests and checks"], ["worktrees", "Workers", "Other worktrees and the workers in them"]];
+// They stand under two tabs of the agent page, Result and History (sections/agents.js).
+const VIEWS = [["changes", "Uncommitted", "Uncommitted changes", "result"], ["session", "This agent", "What this agent changed", "result"], ["pulls", "PRs", "Pull requests and checks", "result"],
+  ["history", "Commits", "Commit history", "history"], ["branches", "Branches", "Branches", "history"], ["worktrees", "Workers", "Other worktrees and the workers in them", "history"]];
+const groupOf = (view) => VIEWS.find(([key]) => key === view)[3];
 // gitboy's /memory/files contract takes up to 500 paths; a working tree past that is a bulk change.
 const KNOWS_MAX_PATHS = 200;
 // The pulls label follows the remote's host ("MRs" on GitLab) once /v1/git/pulls answers.
@@ -239,9 +241,12 @@ export function openChanges(el, ctx) {
     else done();
   }
 
+  const lastView = { result: "changes", history: "history" }; // each tab comes back to what it showed
+  function showGroup(group) { if (groupOf(state.view) !== group) selectView(lastView[group]); }
   function selectView(key) {
     if (state.view === key) return;
-    state.view = key;
+    lastView[groupOf(key)] = state.view = key;
+    ctx.onGroup?.(groupOf(key));
     state.expanded = null; state.rowMenu = null; state.error = ""; state.confirm = null;
     if (key !== "history") { if (state.logRef) state.log = null; state.logRef = null; state.commit = null; }
     render();
@@ -537,7 +542,8 @@ export function openChanges(el, ctx) {
     const top = div("chg-top");
     const segs = div("chg-segs");
     const t = terms();
-    for (const [key, label, title] of VIEWS) {
+    for (const [key, label, title, group] of VIEWS) {
+      if (group !== groupOf(state.view)) continue;
       if ((key === "worktrees" || key === "session") && state.worktree) continue;
       const seg = button(key === "pulls" ? t.short + "s" : label, "chg-seg" + (state.view === key ? " sel" : ""), () => selectView(key));
       seg.title = key === "pulls" ? `${capitalize(t.long)}s and checks` : title;
@@ -1759,6 +1765,7 @@ export function openChanges(el, ctx) {
   return {
     refresh: () => refresh(),
     showView: selectView,
+    showGroup,
     close() { visible = false; stopNotes(); stopLive(); clearInterval(deferredLive); stopTimer(); stopWatchingShown(); window.removeEventListener("phren:git-changed", onGitChanged); stopArmedChange(); el.innerHTML = ""; },
   };
 }

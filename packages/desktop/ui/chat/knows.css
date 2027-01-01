@@ -1,36 +1,6 @@
 /* "Phren knows" drawer + "Remember this" selection popup. Phren Charcoal
    tokens only (ui/theme.css). Built by ui/chat/knows.js. */
 
-.chat-pane.knows-open { position: relative; padding-right: 364px; }
-
-.chat-knows-btn {
-  border: 1px solid var(--border-strong);
-  background: var(--raised);
-  color: var(--muted);
-  font: 500 12px system-ui;
-  padding: 5px 12px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background .18s ease, color .18s ease;
-}
-.chat-knows-btn:hover { color: var(--text); }
-.chat-knows-btn.on { background: var(--card); color: var(--accent); }
-
-.knows-drawer {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
-  width: 340px;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-}
-
 .knows-head {
   display: flex;
   align-items: center;
@@ -38,23 +8,9 @@
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
 }
-.knows-head-main { min-width: 0; }
-.knows-title { font-size: 13px; font-weight: 600; color: var(--text); }
 .knows-sub { font-size: 11px; font-family: var(--mono); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.knows-close {
-  margin-left: auto;
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-.knows-close:hover { background: var(--raised); color: var(--text); }
+.knows-all { margin-left: auto; flex: none; border: 0; background: transparent; color: var(--muted); font: 500 12px system-ui; cursor: pointer; }
+.knows-all:hover { color: var(--text); }
 
 .knows-body {
   flex: 1;

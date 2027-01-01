@@ -3,10 +3,11 @@ import { el } from "../../dom.js";
 import { projectOf, sessionKind, sessions, store } from "../../shell/store.js";
 import { age, hostMark, READING, rowShell, replySub, setText } from "./rows.js";
 import { decorateHomeHandoff } from "../../shell/handoff-view.js";
-import { checked, countLines, NEW_MS, returnFiles, returnKey } from "../../shell/checked.js";
+import { checked, countLines, NEW_MS, returnFiles, returnKey, tellSeen, turnKey, waitingWork } from "../../shell/checked.js";
 import { hookPost } from "../../api.js";
 import { countOf } from "../../text.js";
 import { sectionHandle, showSection } from "../../shell/sections.js";
+import { ask } from "../../shell/end-session.js";
 import { away } from "../../shell/away.js";
 import { openUsage } from "../../shell/usage-rings.js";
 const MAX_RETURNS = 5;
@@ -117,9 +118,15 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     renderFinished();
   }
   block("finished").querySelector(".home-away-dismiss").addEventListener("click", () => away.dismiss());
-  block("finished").querySelector(".home-all-good").addEventListener("click", () => {
-    for (const row of doneRows()) tellSeen(row);
-    checked.add(...waitingKeys);
+  block("finished").querySelector(".home-all-good").addEventListener("click", async () => {
+    // What is on the list now; work that ends while the question stands is not answered with it.
+    const keys = [...waitingKeys];
+    const rows = doneRows();
+    const answer = await ask({ title: `Mark ${keys.length} jobs as checked?`, text: "They leave this list. The chats and their changes stay.",
+      choices: [{ id: "good", label: `All ${keys.length} look good` }] });
+    if (answer !== "good") return;
+    for (const row of rows) tellSeen(row);
+    checked.add(...keys);
   });
 
   function overviewChild(target) {
@@ -141,14 +148,8 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
 
   // ---- what waits for a check -------------------------------------------
 
-  const turnKey = (row) => `turn:${row.computer}/${row.child.id}@${row.child.completion?.id ?? row.child.statusSince ?? ""}`;
   /** Chats that ended their turn and were not looked at. */
   const doneRows = () => sessions(state.merged).filter((row) => sessionKind(row.child) === "done" && !checked.has(turnKey(row)));
-  /** The other computers and the phone learn it too. */
-  function tellSeen({ computer, child: { completion, target } }) {
-    if (!completion?.id || !target?.server || !target.pane) return;
-    void hookPost(computer, "/v1/sessions/seen", { server: target.server, pane: target.pane, completion: completion.id }).catch(() => {});
-  }
 
   const lines = new Map();   // return key -> { add, del }, once its changes are read
   const sendBack = new Map(); // key -> { open, text, note, busy }: survives a redraw
@@ -290,6 +291,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     for (const row of doneRows()) if (!mine.has(row.key)) items.push(turnItem(row));
     items.sort((a, b) => b.at.localeCompare(a.at));
     waitingKeys = items.map((item) => item.key);
+    waitingWork.set(items.map(({ key, computer, target }) => ({ key, computer, target })));
     returnTotal = items.length;
     const shown = order(expanded ? items : items.slice(0, MAX_RETURNS), (item) => item.key);
     returnRows = shown.map((item) => {

@@ -63,3 +63,20 @@ export function countLines(files) {
   }
   return { add, del };
 }
+
+/** One ended turn's stable key: the session and the moment it ended. */
+export const turnKey = (row) => `turn:${row.computer}/${row.child.id}@${row.child.completion?.id ?? row.child.statusSince ?? ""}`;
+
+/** The other computers and the phone learn that this turn was looked at. */
+export function tellSeen({ computer, child: { completion, target } }) {
+  if (!completion?.id || !target?.server || !target.pane) return;
+  void hookPost(computer, "/v1/sessions/seen", { server: target.server, pane: target.pane, completion: completion.id }).catch(() => {});
+}
+
+const workListeners = new Set();
+/** What Home asks about now, so an agent's own page can ask the same question. */
+export const waitingWork = {
+  items: [],
+  set(items) { waitingWork.items = items; for (const fn of workListeners) fn(); },
+  subscribe(fn) { workListeners.add(fn); return () => workListeners.delete(fn); },
+};

@@ -1,0 +1,88 @@
+// The agent page: one row of tabs (Result, Files, History, Memory), the two
+// answers under a finished job's result, and a header that fits a narrow pane.
+import { expect, test, type Page } from "@playwright/test";
+import { linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+
+let h: Harness | undefined;
+let unlinkUi: () => void;
+test.beforeAll(() => { unlinkUi = linkUi(); });
+test.afterAll(() => unlinkUi());
+test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
+test.beforeEach(async ({ page }) => page.setViewportSize({ width: 1440, height: 900 }));
+
+const chat = (id: string, title: string, agentStatus: string, extra = {}) => ({
+  id, title, label: "shop", project: "shop", agent: "claude", agentStatus, cwd: "/Users/you/shop", branch: "fix/login-session",
+  lastChangedAt: new Date().toISOString(), statusSince: new Date().toISOString(),
+  target: { server: "default", workspace: "1", tab: id, pane: id, source: "claude", session: id }, ...extra,
+});
+const tab = (page: Page, name: string) => page.locator("#side .bench-bar .segment", { hasText: name });
+const open = async (page: Page, title: string) => {
+  await page.locator(".sb-row", { hasText: title }).click();
+  await expect(page.locator(".chat-title:visible")).toHaveText(title);
+};
+
+test("every tool of the agent stands under one of four tabs, and each tab comes back to what it showed", async ({ page }) => {
+  h = await startHarness("agent-tabs", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "working")])] });
+  await page.route("**/api/memory/**", (route) => route.fulfill({ json: { items: [{ text: "Sessions end after a password change" }], topics: [], projects: [] } }));
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await open(page, "Fix login");
+  await expect(tab(page, "Result")).toHaveClass(/selected/);
+  await expect(page.locator(".chg-seg")).toHaveText(["Uncommitted", "This agent", "PRs"]);
+  await page.locator(".chg-seg", { hasText: "This agent" }).click();
+  await tab(page, "History").click();
+  await expect(page.locator(".chg-seg")).toHaveText(["Commits", "Branches", "Workers"]);
+  await tab(page, "Files").click();
+  await page.locator(".bench-files-switch .segment", { hasText: "Search" }).click();
+  await expect(page.locator(".bench-search")).toBeVisible();
+  await tab(page, "Memory").click();
+  await expect(page.locator(".bench-memory")).toContainText("Sessions end after a password change");
+  await tab(page, "Files").click();
+  await expect(page.locator(".bench-search")).toBeVisible();
+  await tab(page, "Result").click();
+  await expect(page.locator(".chg-seg.sel")).toHaveText("This agent");
+  // The chat's menu leads there too, when the panel is closed.
+  await page.locator('#side [aria-label="Close the panel"]').click();
+  await page.locator(".chat-more").click();
+  await page.getByRole("menuitem", { name: "What Phren knows" }).click();
+  await expect(tab(page, "Memory")).toHaveClass(/selected/);
+});
+
+test("a finished job is answered under its result, and the next one is one click away", async ({ page }) => {
+  const done = (id: string, title: string) => chat(id, title, "done", { completion: { id: `c-${id}`, entry: "e" } });
+  h = await startHarness("agent-answer", { overviewFrames: [overviewFrame([done("fix", "Fix login"), done("guide", "Write the guide"), chat("busy", "Build it", "working")])] });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const answer = page.locator(".bench-answer");
+  await open(page, "Build it");
+  await expect(answer).toBeHidden();
+  await open(page, "Fix login");
+  await expect(answer).toBeVisible();
+  // Seen is not checked: the Hook says idle now, and the question stays.
+  h.hook.pushOverview(overviewFrame([chat("fix", "Fix login", "idle"), done("guide", "Write the guide"), chat("busy", "Build it", "working")]));
+  await expect(page.locator('.sb-row', { hasText: "Fix login" })).toBeVisible();
+  await expect(answer.getByRole("button", { name: "Looks good" })).toBeVisible();
+  await answer.getByRole("button", { name: /Send back/ }).click();
+  await expect(page.locator(".pc-input:visible")).toBeFocused();
+  await answer.getByRole("button", { name: "Looks good" }).click();
+  await expect(answer).toContainText("Checked");
+  await answer.getByRole("button", { name: "next: Write the guide" }).click();
+  await expect(page.locator(".chat-title:visible")).toHaveText("Write the guide");
+  // Sent back: it works again, so there is nothing to answer.
+  h.hook.pushOverview(overviewFrame([chat("fix", "Fix login", "idle"), chat("guide", "Write the guide", "working"), chat("busy", "Build it", "working")]));
+  await expect(answer).toBeHidden();
+  await page.locator('.section-pill[data-section="home"]').click();
+  await expect(page.locator('[data-block="finished"] .home-row')).toHaveCount(0);
+});
+
+test("\"All look good\" names the number and asks first", async ({ page }) => {
+  h = await startHarness("agent-all-good", { overviewFrames: [overviewFrame([chat("a", "One", "done"), chat("b", "Two", "done"), chat("c", "Three", "done")])] });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const rows = page.locator('[data-block="finished"] .home-item.check');
+  await expect(rows).toHaveCount(3);
+  await page.locator(".home-all-good").click();
+  await expect(page.locator(".end-ask-title")).toHaveText("Mark 3 jobs as checked?");
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(3);
+  await page.locator(".home-all-good").click();
+  await page.getByRole("button", { name: "All 3 look good" }).click();
+  await expect(rows).toHaveCount(0);
+});

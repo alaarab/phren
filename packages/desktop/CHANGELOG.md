@@ -17,7 +17,10 @@ GitHub release notes, and the app shows them when that version is available.
 - **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
 - **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
-- **In a window under 1200 px** the Changes panel no longer opens over the chat by itself. **Changes** opens it, and a press outside closes it.
+- **In a window under 1200 px** the panel on the right no longer opens over the chat by itself. **Result** opens it, and a press outside closes it.
+- **An agent's page has four tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
+- **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
+- **All look good** says how many jobs it means and asks first.
 - **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
 - **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 
@@ -25,7 +28,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 - **Files open at once and in colour.** The text shows while the editor still loads, and Markdown, JSON, YAML and shell files are no longer plain white.
 - **Tabs load calmly.** A tab you opened before shows its last content at once, answers are drawn together, and one slow computer no longer holds up the others.
-- **The Changes, Files and Search panel stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Changes** in the bar above the chat opens it again.
+- **The panel on the right stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Result** in the bar above the chat opens it again.
 - **An empty split can be closed**: with its ×, with **Close split** in its right-click menu, or with the key that closes a tab. Before, it stayed until you opened something in it.
 - **Open on an agent's card** opens that agent. It always said the transcript could not be read.
 - **A queued message is shown once**, above the input with its actions. It stood in the conversation twice and above the input twice. Attached pictures and files are named there, and Edit brings them back.

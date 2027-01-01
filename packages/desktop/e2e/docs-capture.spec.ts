@@ -129,7 +129,7 @@ test("screenshots", async ({ page }) => {
   await page.waitForTimeout(600);
   await shot(page, "chat");
 
-  await page.locator("#side .segments .segment", { hasText: "Changes" }).click();
+  await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
   await expect(page.locator(".chg-name", { hasText: "app.ts" })).toBeVisible();
   await page.waitForTimeout(600);
   await shot(page, "changes");

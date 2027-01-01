@@ -206,7 +206,7 @@ test("the branch bar fetches, then pulls what arrived", async ({ page }) => {
 
 test("history opens a commit with its message and files, and a file opens its diff at that commit", async ({ page }) => {
   const errors = await openSession(page);
-  await page.locator(".chg-seg", { hasText: "History" }).click();
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-log-row", { hasText: "Wire the login form" }).click();
   await expect(page.locator(".chg-commit-subject")).toHaveText("Wire the login form to the session store");
   await expect(page.locator(".chg-commit-body")).toContainText("keeps the signed-in user");
@@ -231,6 +231,7 @@ test("history opens a commit with its message and files, and a file opens its di
 
 test("branches switch with a confirmation, carry edits only when told, and a new branch is checked by name", async ({ page }) => {
   const errors = await openSession(page);
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-seg", { hasText: "Branches" }).click();
   await page.locator('.chg-branch-row[data-branch="feat/login"]').click();
   await page.locator(".chg-confirm").getByRole("button", { name: "Switch" }).click();
@@ -355,6 +356,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
     paths: ["src/app.ts", "README.md", "assets/"], confirmBulk: true, expectedRepository: "/Users/you/phren",
   });
   await expect(page.locator(".chg-sec", { hasText: "STAGED" })).toContainText("icon.svg");
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-seg", { hasText: "Branches" }).click();
   await page.locator('.chg-branch-row[data-branch="origin/agent/parser"]').click();
   await expect(page.locator(".chg-confirm")).toContainText("Check out origin/agent/parser as agent/parser");
@@ -364,7 +366,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
     branch: "agent/parser", create: true, startPoint: "origin/agent/parser", expectedRepository: "/Users/you/phren",
   });
 
-  await page.locator('.chg-seg[data-view="changes"]').click();
+  await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
   await page.getByRole("button", { name: "Create PR", exact: true }).click();
   await page.getByRole("button", { name: "Open as draft", exact: true }).click();
   await expect(page.locator(".chg-notice")).toContainText("Pull request opened");
@@ -373,9 +375,9 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   });
 });
 
-test("the Session view lists what this agent changed, edit by edit", async ({ page }) => {
+test("\"This agent\" lists what this agent changed, edit by edit", async ({ page }) => {
   const errors = await openSession(page);
-  await page.locator(".chg-seg", { hasText: "Session" }).click();
+  await page.locator(".chg-seg", { hasText: "This agent" }).click();
   await expect(page.locator(".chg-session-sum")).toHaveText("3 tool calls changed 2 files · +6 −2");
   const row = page.locator(".chg-row", { hasText: "app.ts" });
   await expect(row).toContainText("2 edits · uncommitted");
@@ -493,6 +495,7 @@ test("Phren remembers lists the findings about the changed files, and a file's b
 
 test("a failing check shows what Phren has seen before, and Ask the agent puts it in the chat", async ({ page }) => {
   const errors = await openSession(page);
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-seg", { hasText: "Branches" }).click();
   await page.locator('.chg-branch-row[data-branch="feat/login"]').click();
   await page.locator(".chg-confirm").getByRole("button", { name: "Switch" }).click();

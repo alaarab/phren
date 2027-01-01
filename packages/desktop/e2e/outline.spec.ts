@@ -168,7 +168,7 @@ test("the rail is hidden in a narrow pane and in Console mode, and Alt+Arrow is 
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.locator(".ct-outline")).toBeVisible();
-  await page.locator(".session-bar .seg, .chat-header button", { hasText: "Console" }).first().click();
+  await page.locator(".chat-header .chat-mode").first().click();
   await expect(page.locator(".ct-outline")).toBeHidden();
 });
 
