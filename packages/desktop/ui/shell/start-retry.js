@@ -9,7 +9,7 @@
   let retrying = false;
   document.addEventListener("error", (event) => {
     const el = event.target;
-    if (retrying || started() || !(el?.matches?.('script[type="module"], link[rel="stylesheet"]'))) return;
+    if (retrying || started() || !(el?.matches?.('script[type="module"], script[src$="theme-boot.js"], link[rel="stylesheet"]'))) return;
     try {
       const last = JSON.parse(sessionStorage.getItem(KEY)) ?? { count: 0, since: 0 };
       const now = Date.now();

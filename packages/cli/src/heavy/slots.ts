@@ -1,3 +1,4 @@
+import { groupRemaining, processIdentity, processStart, type ProcessIdentity } from "../process-group.js";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
@@ -10,8 +11,7 @@ import { type Budget, type Pressure, pressureReason } from "./budget.js";
  * waiting or running job, ordered by priority and then arrival. Any shell on
  * the computer joins it through `phren heavy`, and `phren fanout run` through
  * its `workers` pool, so agents in different panes, harnesses and stores share
- * one count. A ticket whose process is gone is dropped by the next reader, so
- * a killed job never holds its slot.
+ * one count. Surviving children can retain it only for CHILD_LIMIT_MS.
  */
 export const PRIORITIES = { release: 2, normal: 1, low: 0 } as const;
 export type PriorityName = keyof typeof PRIORITIES;
@@ -58,14 +58,48 @@ export function slotsRoot(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  if (process.platform === "linux") {
+    try {
+      const row = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return row[row.lastIndexOf(") ") + 2] !== "Z";
+    } catch { /* Retain a holder we cannot inspect. */ }
+  }
+  return true;
 }
 
 export function priorityName(priority: number): PriorityName {
   return (Object.keys(PRIORITIES) as PriorityName[]).find(name => PRIORITIES[name] === priority) ?? "normal";
 }
 
-type QueueTicket = Ticket & { lease?: { token: string; until: number; budget: Budget; pool: string } };
+const CHILD_LIMIT_MS = 10 * 60_000;
+let self: ProcessIdentity | undefined;
+function identity(pid: number) {
+  if (pid !== process.pid) return processIdentity(pid);
+  return self ??= processIdentity(pid);
+}
+type QueueTicket = Ticket & ProcessIdentity & { pgid?: number; groupStart?: string; endedAt?: number; groupOnly?: boolean; lease?: { token: string; until: number; budget: Budget; pool: string } };
+
+function heldByOwner(ticket: QueueTicket, file: string, isAlive: (pid: number) => boolean): boolean {
+  if (!Number.isSafeInteger(ticket.pid) || ticket.pid <= 0) return false;
+  const present = isAlive(ticket.pid);
+  const owner = identity(present ? ticket.pid : process.pid);
+  if (ticket.boot && owner.boot && ticket.boot !== owner.boot) return false;
+  // A reused wrapper PID leaves the original command group orphaned.
+  const live = present && !(ticket.start && owner.start && ticket.start !== owner.start);
+  if (live && !ticket.groupOnly && ticket.start && owner.start && ticket.boot && owner.boot) return true;
+
+  // A killed wrapper cannot record exit. Its last heartbeat bounds both
+  // orphaned work and legacy tickets whose identity cannot be verified.
+  if ((!live || ticket.groupOnly) && (ticket.state !== "running" || !ticket.pgid)) return false;
+  const since = ticket.endedAt ?? fs.statSync(file).mtimeMs;
+  if (Date.now() - since >= CHILD_LIMIT_MS) {
+    console.error(`phren heavy: released ${ticket.label} (pid ${ticket.pid}) after 10 minutes without a verified wrapper`);
+    return false;
+  }
+  if (live && !ticket.groupOnly) return true;
+  return groupRemaining(ticket.pgid!, !ticket.groupOnly, ticket.groupStart) !== false;
+}
 
 /** Tickets of a pool, with dead holders' and waiters' tickets removed. */
 export function readTickets(dir: string, isAlive: (pid: number) => boolean = alive): QueueTicket[] {
@@ -76,7 +110,10 @@ export function readTickets(dir: string, isAlive: (pid: number) => boolean = ali
     const file = path.join(dir, name);
     try {
       const ticket = JSON.parse(fs.readFileSync(file, "utf8")) as QueueTicket;
-      if ((ticket.lease && ticket.lease.until <= Date.now()) || !Number.isInteger(ticket.pid) || !isAlive(ticket.pid)) { fs.rmSync(file, { force: true }); continue; }
+      if ((ticket.lease && ticket.lease.until <= Date.now()) || !heldByOwner(ticket, file, isAlive)) {
+        fs.rmSync(file, { force: true });
+        continue;
+      }
       tickets.push(ticket);
     } catch { /* Partly written or removed meanwhile. */ }
   }
@@ -137,7 +174,7 @@ export interface AcquireOptions {
   worker?: WorkerTag;
 }
 
-export interface Held { setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
+export interface Held { setGroup: (pid: number) => () => void; setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
 
 /** Waits for a slot. Throws `QueueTimeout` after `timeoutMs`; the ticket is removed either way. */
 export async function acquire(options: AcquireOptions): Promise<Held> {
@@ -146,24 +183,49 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   const dir = path.join(options.root ?? slotsRoot(), options.pool), now = options.now ?? Date.now;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = `${now()}-${randomBytes(6).toString("hex")}`, file = path.join(dir, `${id}.json`), began = now();
-  const ticket: QueueTicket = { id, pid: options.pid ?? process.pid, priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting", slots: options.slots,
+  const pid = options.pid ?? process.pid;
+  const ticket: QueueTicket = { id, pid, ...identity(pid), priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting", slots: options.slots,
     ...(options.worker ? { worker: options.worker } : {}) };
   const workers = path.join(options.root ?? slotsRoot(), "workers");
   const paired = (options.fleet || options.redeem) && options.pool === "heavy";
   const mirror = path.join(workers, path.basename(file));
   if (paired) fs.mkdirSync(workers, { recursive: true, mode: 0o700 });
+  const targets = () => paired && ticket.state === "running" ? [file, mirror] : [file];
   const write = () => {
-    for (const target of paired && ticket.state === "running" ? [file, mirror] : [file]) {
+    for (const target of targets()) {
       const tmp = target + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(ticket), { mode: 0o600 });
       fs.renameSync(tmp, target);
     }
   };
-  const release = () => {
-    fs.rmSync(file, { force: true });
-    if (paired) fs.rmSync(mirror, { force: true });
+  const heartbeat = options.reserve ? undefined : setInterval(() => {
+    const stamp = new Date();
+    for (const target of targets()) {
+      try { fs.utimesSync(target, stamp, stamp); } catch { /* Never recreate a removed ticket. */ }
+    }
+  }, 60_000).unref();
+  const exited = () => {
+    clearInterval(heartbeat);
+    ticket.groupOnly = true;
+    ticket.endedAt ??= Date.now();
+    write();
   };
-  if (!options.redeem) write();
+  const setGroup = (pid: number) => {
+    ticket.pgid = pid;
+    // Persist the PID before a slow process lookup can race a wrapper kill.
+    write();
+    ticket.groupStart = processStart(pid);
+    if (ticket.groupStart) write();
+    return exited;
+  };
+  const release = () => {
+    clearInterval(heartbeat);
+    if (ticket.pgid && groupRemaining(ticket.pgid, false, ticket.groupStart) !== false) {
+      if (!ticket.groupOnly) exited();
+      return;
+    }
+    for (const target of targets()) fs.rmSync(target, { force: true });
+  };
   const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   // Others kept the lock for the whole wait: not an error, this job asks again with the same ticket.
   type Busy = { lockFile: string };
@@ -174,12 +236,22 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
       throw error;
     }
   };
+  const deadline = began + (options.timeoutMs ?? Infinity);
+  const remaining = () => {
+    const left = deadline - now();
+    if (left <= 0) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said || "the queue is busy"}`);
+    return left;
+  };
+  let queued = false;
   let said = "", busySaid = false, longSaid = false, busySince: number | undefined;
   try {
+    if (!options.redeem) write();
     for (;;) {
+      if (queued) remaining();
       const pressure = await options.pressure().catch(() => undefined);
       Object.assign(options, options.limits?.());
       const attempt = (): Decision => {
+        if (queued) remaining();
         // Other waiters read this ticket's limit to decide whether they may pass it.
         if (ticket.slots !== options.slots) { ticket.slots = options.slots; if (!options.redeem) write(); }
         const tickets = readTickets(dir);
@@ -208,6 +280,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
           if (options.reserve) ticket.lease = { token: options.reserve, until: now() + 300_000, budget, pool: options.pool };
           ticket.state = "running";
           ticket.startedAt = now();
+          if (queued) remaining();
           write();
           if (prior) {
             const old = path.basename(prior.id) + ".json";
@@ -237,12 +310,12 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
         if (decision.start) {
           const waited = now() - began;
           options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
-          return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
+          return { id, release, setGroup, waitedMs: waited, setIdle(idle) { if (ticket.groupOnly) return; ticket.idle = idle || undefined; write(); } };
         }
         if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       }
-      if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said || "the queue is busy"}`);
-      await sleep(options.pollMs ?? 5_000);
+      queued = true;
+      await sleep(Math.min(options.pollMs ?? 5_000, remaining()));
     }
   } catch (error) { release(); throw error; }
 }

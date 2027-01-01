@@ -29,7 +29,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   for (const source of [ipc, app, win, win.webContents, child, child.stdout, child.stderr]) source.removeAllListeners();
   vi.doMock("electron", () => ({
-    app, dialog, ipcMain: Object.assign(ipc, { handle() {} }),
+    app, dialog, nativeTheme: { shouldUseDarkColors: true }, ipcMain: Object.assign(ipc, { handle() {} }),
     BrowserWindow: class { constructor() { return win; } },
     Menu: { buildFromTemplate: buildMenu, setApplicationMenu() {} },
     screen: { getAllDisplays: () => [] },

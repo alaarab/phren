@@ -1,5 +1,5 @@
 // Settings › Appearance: theme, transcript size and sidebar rows.
-import { applyTheme, currentTheme, themes as themeList } from "../../shell/theme.js";
+import { applyTheme, currentTheme, followSystem, followsSystem, themes as themeList } from "../../shell/theme.js";
 import { el, heading, toggleRow } from "./ui.js";
 import { SIDEBAR_ROWS_KEY, SIZES, TITLE_CHAT_KEY, titleChatEnabled, writeFlag, TRANSCRIPT_KEY, applyTranscriptSize, readSidebarRows, readTranscriptSize } from "./prefs.js";
 
@@ -13,6 +13,7 @@ export function buildAppearance(page) {
   themes.setAttribute("role", "radiogroup");
   themes.setAttribute("aria-label", "Theme");
   const paint = () => {
+    follow.querySelector("input").checked = followsSystem();
     for (const b of themes.children) {
       const on = b.dataset.theme === currentTheme();
       b.classList.toggle("selected", on);
@@ -23,11 +24,14 @@ export function buildAppearance(page) {
     const b = el("button", "settings-theme", t.name);
     b.dataset.theme = t.id;
     b.setAttribute("role", "radio");
-    b.addEventListener("click", async () => { await applyTheme(t.id); paint(); });
+    // A theme picked by hand is meant to stay.
+    b.addEventListener("click", () => { void applyTheme(t.id); });
     themes.append(b);
   }
+  const follow = toggleRow("Follow the computer: Daylight while it is light, your dark theme while it is dark", followsSystem(), (on) => { void followSystem(on); });
+  document.addEventListener("phren:theme", paint);
   paint();
-  page.append(themes);
+  page.append(themes, follow);
   page.append(el("div", "settings-group-label", "TRANSCRIPT TEXT"));
   const field = el("div", "settings-field");
   field.append(el("label", "settings-field-label", "Font size"));

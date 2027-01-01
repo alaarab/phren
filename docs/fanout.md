@@ -113,8 +113,22 @@ place of a single shared `flock` (which made jobs wait over an hour). Up to
 `heavySlots` jobs run at once; waiting jobs start release work first, then in
 arrival order, and hold while memory or load is over budget and another job
 runs. The command's exit code is returned (75 when `--timeout <minutes>`
-passed before it started); messages go to stderr. A killed job's slot frees
-itself: tickets of processes that are gone are dropped by the next reader.
+passed before it started); messages go to stderr. Readers check the wrapper PID,
+process start time and boot identity. A reboot frees the slot immediately.
+If the wrapper PID was reused, readers check the original command group.
+Surviving children can hold the slot for up to 10 minutes after command exit. If the
+wrapper dies or its identity is unreadable, readers use the last ticket update
+for that limit. The reader reports expiry on stderr. On Windows only immediate
+children count. A grandchild can keep running after its parent exits without
+holding a slot.
+
+After a heavy command or fanout provider exits, the launcher drains stdout
+and stderr for up to 10 seconds, then closes any remaining pipes. Fanout
+records the provider's exit code in `exit.txt`. The manifest flags
+`survivingDescendants` when a descendant remains or a pipe stays open
+past the deadline. The job leaves the fanout concurrency count even if a
+child still holds a computer slot.
+
 State lives in `~/.local/state/phren/slots/<pool>/` (`PHREN_SLOTS_DIR`).
 
 ### Heavy runs on another computer

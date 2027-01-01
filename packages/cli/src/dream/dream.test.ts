@@ -79,6 +79,15 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); tmp.cleanup(); });
 
 describe("collect", () => {
+  it("counts only this project's sessions toward the file limit", async () => {
+    const at = new Date(NOW.getTime() - 60_000);
+    claudeSession("mine", at.toISOString(), [["question", "answer"]]);
+    fs.utimesSync(path.join(claudeRoot, "-repo", "mine.jsonl"), at, at);
+    for (let i = 0; i < 400; i++) claudeSession(`other-${i}`, NOW.toISOString(), [["other", "ignored"]], path.join(tmp.path, "other"));
+    const inputs = await collect(store, PROJECT, { from: new Date(NOW.getTime() - 86_400_000), to: NOW, roots, projectDirs: [repo], gitLog: false });
+    expect(inputs.transcripts.map(t => t.session)).toEqual(["mine"]);
+  });
+
   it("keeps user/assistant text and tool names, drops tool bodies, and stays inside the budget newest first", async () => {
     const big = "x".repeat(3_000);
     claudeSession("old", "2026-11-06T08:00:00Z", [["old question", big], ["old again", big], ["old third", big]]);

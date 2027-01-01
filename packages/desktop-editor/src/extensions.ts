@@ -2,9 +2,8 @@
 // with VS Code's extension service. Web extensions run in the worker extension
 // host; Node-only ones contribute their themes, grammars and snippets but not
 // their code, unless a Node extension host (REH) is up to run them.
-import { getService, IExtensionService, IWorkbenchThemeService } from "@codingame/monaco-vscode-api";
+import { ConfigurationTarget, getService, IExtensionService, IWorkbenchThemeService } from "@codingame/monaco-vscode-api";
 import { ExtensionHostKind, registerExtension } from "@codingame/monaco-vscode-api/extensions";
-import { updateUserConfiguration } from "@codingame/monaco-vscode-configuration-service-override";
 
 interface InstalledExtension {
   id: string; version: string; enabled: boolean; kind: "web" | "declarative" | "node";
@@ -66,6 +65,7 @@ export async function reloadExtensions(): Promise<boolean> {
     registered.delete(id);
   }
   await loadInstalledExtensions(hasRemoteHost);
+  await syncTheme();
   return clean;
 }
 
@@ -83,9 +83,35 @@ export function savedTheme(): string | null {
   try { return localStorage.getItem(THEME_KEY); } catch { return null; }
 }
 
+export function appTheme(): string {
+  return document.documentElement.dataset.scheme === "light" ? "Phren Daylight" : "Phren Charcoal";
+}
+
+function rememberTheme(id: string): void {
+  try {
+    if (id) localStorage.setItem(THEME_KEY, id);
+    else localStorage.removeItem(THEME_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+/** Check overrides after the installed extensions have registered their themes. */
+export async function syncTheme(): Promise<void> {
+  const service = await getService(IWorkbenchThemeService);
+  const all = await service.getColorThemes();
+  const saved = savedTheme();
+  const find = (id: string) => all.find(t => (t.settingsId ?? t.label) === id);
+  const override = saved && find(saved);
+  if (saved && !override) rememberTheme("");
+  const target = override || find(appTheme());
+  // VS Code edits just workbench.colorTheme, preserving the rest of settings.json.
+  if (target) await service.setColorTheme(target, ConfigurationTarget.USER);
+  document.dispatchEvent(new Event("phren:editor-theme"));
+}
+
+/** An empty choice resumes following the desktop. */
 export async function setTheme(id: string): Promise<void> {
-  try { localStorage.setItem(THEME_KEY, id); } catch { /* private window: this session only */ }
-  await updateUserConfiguration(JSON.stringify({ "workbench.colorTheme": id }));
+  rememberTheme(id);
+  await syncTheme();
 }
 
 export async function currentTheme(): Promise<string> {

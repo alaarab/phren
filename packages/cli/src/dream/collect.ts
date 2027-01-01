@@ -279,7 +279,7 @@ function transcriptFiles(roots: DreamTranscriptRoot[], from: number): Array<{ so
     }
   };
   for (const root of roots) walk(root.source, root.root, root.maxDepth);
-  return found.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_FILES);
+  return found.sort((a, b) => b.mtime - a.mtime);
 }
 
 /** Fit transcripts into the budget, newest session first; the oldest turns of a session are trimmed before it is dropped. */
@@ -387,6 +387,7 @@ export async function collect(phrenPath: string, project: string, options: Colle
       const transcript = readTranscript(source, file, dirs, from, to, metadataCwd);
       if (source === "opencode" && !metadataCwd && !transcript) unresolvedTranscripts++;
       if (transcript) transcripts.push(transcript);
+      if (transcripts.length >= MAX_FILES) break;
     }
   }
   const fitted = budgetTranscripts(transcripts, options.budgetChars ?? DEFAULT_TRANSCRIPT_BUDGET_CHARS);

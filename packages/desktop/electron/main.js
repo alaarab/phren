@@ -2,7 +2,7 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -68,7 +68,8 @@ function baseWindowOptions() {
     height: 900,
     minWidth: 960,
     minHeight: 600,
-    backgroundColor: readShellState(shellStateFile()).background ?? "#1E1E1E",
+    backgroundColor: pageState?.initialBackground(nativeTheme.shouldUseDarkColors)
+      ?? readShellState(shellStateFile()).background ?? "#1E1E1E",
     show: false,
     title: "Phren",
     // The app has its own title bar. On a Mac the window buttons sit inside it; elsewhere the menu

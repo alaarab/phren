@@ -6,6 +6,11 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
+- Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.
+
 ### Changed
 
 - New agent, Quick chat and Fix it use the project’s store. Projects with unique names still launch on older Hooks. Release rights keep the offline warning when an earlier request finishes.

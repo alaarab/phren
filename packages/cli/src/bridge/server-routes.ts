@@ -788,7 +788,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const id = z.string().min(1).max(64).optional().parse(url.searchParams.get("id") ?? undefined);
             const receipts = await dispatchStatus();
             const list = id
-              ? { dispatches: receipts.filter(receipt => receipt.id === id), total: receipts.length, truncated: false }
+              ? { computerId: info.computer.id, dispatches: receipts.filter(receipt => receipt.id === id), total: receipts.length, truncated: false }
               : recentDispatches(receipts, limit);
             // `phase` folds each receipt's worker and return states into one word.
             result = { ...list, dispatches: list.dispatches.map(receipt => ({ ...receipt, phase: dispatchPhase(receipt) })) };

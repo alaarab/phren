@@ -2,7 +2,7 @@ import { peekReturns } from "./dispatch-peek.js";
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
 import { workingAfterReturn } from "./dispatch.js";
-import { watched, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
+import { watched, workerTurnKey, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
 import type { Json } from "./protocol.js";
 
 /**
@@ -22,7 +22,7 @@ export const WAIT_UNAVAILABLE_MS = 5 * 60_000;
 export const WAIT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface DispatchWaitOptions {
-  /** No timeout by default. Capped at seven days. */
+  /** Defaults to seven days, also the maximum. */
   timeoutMs?: number;
   request?: typeof hookRequest;
   out?: (line: Json) => void;
@@ -40,6 +40,13 @@ function objects(value: unknown): Json[] {
 }
 function object(value: unknown): Json {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
+}
+function completedTurn(worker: Json | undefined): string | undefined {
+  if (!worker) return;
+  if (worker.state !== "done" && !(worker.state === "idle" && worker.completed === true)) return;
+  return workerTurnKey({ endedAt: typeof worker.endedAt === "string" ? worker.endedAt : undefined,
+    reply: typeof worker.reply === "string" ? worker.reply : undefined, stopSeq: typeof worker.stopSeq === "number" ? worker.stopSeq : undefined },
+    typeof worker.error === "string" ? worker.error : undefined);
 }
 function reason(error: unknown): string {
   const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -67,9 +74,9 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   const jitter = options.jitter ?? true;
   const grace = options.graceMs ?? WAIT_GRACE_MS;
   const unavailableLimit = options.unavailableMs ?? WAIT_UNAVAILABLE_MS;
-  const timeoutMs = options.timeoutMs === undefined ? undefined : Math.min(Math.max(0, options.timeoutMs), WAIT_MAX_MS);
+  const timeoutMs = Math.min(Math.max(0, options.timeoutMs ?? WAIT_MAX_MS), WAIT_MAX_MS);
   const started = now();
-  const deadline = started + (timeoutMs ?? Infinity);
+  const deadline = started + timeoutMs;
   const remaining = () => Math.max(0, deadline - now());
   const request = async (route: string, data?: Json) => {
     const budget = remaining();
@@ -80,6 +87,8 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   let unknownSince: number | undefined;
   let failingSince: number | undefined;
   let lastWorkingAt: number | undefined;
+  let unmatchedSince: number | undefined;
+  let displaced: { at: string; turn?: string; since?: string } | undefined;
   let attempt = 0;
 
   const emit = (state: string, extra: Json = {}) => {
@@ -91,11 +100,13 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
 
   while (remaining() > 0) {
     let receipt: Json | undefined, returned: Json | undefined, worker: Json | undefined, peeked: Json | undefined;
+    let localId: unknown;
     let listError: unknown, peekError: unknown, workerError: unknown;
     try {
       // The list is bounded to the newest activity; ask for this receipt by
       // id. A Hook that predates `id` answers with every receipt.
       const list = await request(`/v1/dispatch?id=${encodeURIComponent(id)}`);
+      localId = list.computerId;
       receipt = objects(list.dispatches).find(row => row.id === id);
     } catch (error) { listError = error; }
     try {
@@ -109,11 +120,20 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     // A return the conductor already read is still this dispatch's latest;
     // use whichever of the peek and the receipt names the newer one.
     returned = fromReceipt && String(fromReceipt.at ?? "") > String(peeked?.at ?? "") ? fromReceipt : peeked ?? fromReceipt;
-    // Live state is read on every poll, even when a return exists: a historical
-    // needs-you return must not mask a worker that has resumed.
-    if (receipt?.target && !receipt.closedAt) {
+    // The workers route sees local panes only. For peers use the returns loop's
+    // observation on the receipt. A historical needs-you return must not mask
+    // a worker that has resumed.
+    const probe = receipt?.target && !receipt.closedAt;
+    if (probe && receipt?.computerId && !localId) {
       try {
-        const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt.target), dispatch: id }] });
+        localId = object((await request("/v1/health")).computer).id;
+        if (!localId) throw new Error("Missing Hook computer identity.");
+      } catch (error) { workerError = error; }
+    }
+    const local = !receipt?.computerId || receipt.computerId === localId;
+    if (probe && local) {
+      try {
+        const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt?.target), dispatch: id }] });
         worker = objects(answer.workers)[0];
       } catch (error) { workerError = error; }
     }
@@ -136,7 +156,26 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     }
     const state = typeof returned?.state === "string" ? returned.state : undefined;
     const terminal = state === "done" || state === "failed" || state === "gone";
-    if (terminal && !workingAfterReturn(object(receipt?.worker), returned?.at)) {
+    // A live turn can start and finish before its return reaches the ledger.
+    // Remember the displaced timestamp even when the next probe sees idle.
+    const returnedAt = Date.parse(String(returned?.at ?? ""));
+    const liveSince = typeof worker?.since === "string" ? Date.parse(worker.since) : lastWorkingAt;
+    const observed = object(receipt?.worker);
+    const resumed = workingAfterReturn(observed, returned?.at)
+      || (worker?.state === "working" && (liveSince === undefined || returnedAt < liveSince));
+    // Peek rows omit the turn key. A repeated Stop updates only the worker
+    // row on the peer, while a local probe can identify the Stop directly.
+    const turn = returned?.turn ?? (fromReceipt?.at === returned?.at ? fromReceipt?.turn : undefined);
+    if (terminal && resumed && typeof returned?.at === "string") {
+      displaced = { at: returned.at, turn: typeof turn === "string" ? turn : undefined,
+        since: typeof observed.since === "string" ? observed.since : undefined };
+    }
+    // A peek can beat the receipt. Fill in its missing key only for that timestamp.
+    if (displaced && displaced.at === returned?.at && typeof turn === "string") displaced.turn ??= turn;
+    const reread = displaced?.turn && displaced.at === returned?.at && displaced.turn === turn
+      && (local ? completedTurn(worker) === turn
+        : observed.state === state && displaced.since && typeof observed.since === "string" && observed.since > displaced.since);
+    if (terminal && !workerError && !resumed && (!displaced || String(returned?.at) > displaced.at || reread)) {
       // An older Hook may refuse the timestamp. An id-only retry could read a different turn.
       if ((peeked || fromReceipt?.read === false) && typeof returned?.at === "string") {
         await request("/v1/dispatch/returns/ack", { dispatch: id, at: returned.at }).catch(() => undefined);
@@ -154,6 +193,15 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       final("gone");
       return 1;
     }
+    // Allow the collector a grace period to publish the next turn. Never
+    // acknowledge a displaced result we cannot tie to the completed worker.
+    if (terminal && displaced && workerState !== "working" && !workerError) {
+      unmatchedSince ??= now();
+      if (now() - unmatchedSince >= grace) {
+        final("failed", { error: "Could not match the worker to its last return.", lastReturn: { state, at: returned?.at }, workerState });
+        return 1;
+      }
+    } else unmatchedSince = undefined;
     // A live read can see the worker resume after the Hook stops collecting its returns.
     const legacyWait = state === "needs-you" && questionOf(returned)?.startsWith(WAIT_UNFINISHED_PREFIX);
     if ((state === "waiting" || legacyWait) && typeof receipt?.createdAt === "string" && !watched(receipt, now())) {
@@ -161,7 +209,6 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       return 1;
     }
     if (workerState === "working") lastWorkingAt = now();
-    const returnedAt = Date.parse(String(returned?.at ?? ""));
     // A needs-you return from before the worker was last seen working is historical.
     const needsYou = (state === "needs-you" || state === "blocked")
       && (lastWorkingAt === undefined || !Number.isFinite(returnedAt) || returnedAt >= lastWorkingAt);
