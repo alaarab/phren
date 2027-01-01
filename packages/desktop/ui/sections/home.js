@@ -11,6 +11,7 @@ import { createNeeds } from "./home/needs-you.js";
 import { createRunningLow } from "./home/running-low.js";
 import { createWorking } from "./home/working.js";
 import { createFinished } from "./home/finished.js";
+import { homeHosts } from "./home/hosts.js";
 import { createChecks } from "./home/checks.js";
 import { createPulls } from "./home/pulls.js";
 import { computerReady } from "../shell/transcript-prefetch.js";
@@ -68,11 +69,15 @@ export function mountHome(root, { openSession, openPulls } = {}) {
             <div class="home-list"></div>
           </section>
           <section class="home-block" data-block="checks" hidden>
-            <h2 class="section-label">Checks <span class="count"></span></h2>
+            <h2 class="section-label"><span class="checks-title">Checks</span> <span class="count"></span></h2>
             <div class="home-checks"></div>
           </section>
           <section class="home-block" data-block="pulls" hidden>
             <h2 class="section-label"><span class="pulls-title">Pull requests</span> <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+          <section class="home-block" data-block="issues" hidden>
+            <h2 class="section-label">Issues <span class="count"></span></h2>
             <div class="home-list"></div>
           </section>
           <section class="home-block" data-block="upnext" hidden>
@@ -105,7 +110,8 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const needs = createNeeds({ ...shared, isVisible: () => visible });
   const low = createRunningLow(shared);
   const finished = createFinished({ ...shared, openPrs, receipts, runs, isVisible: () => visible });
-  const checks = createChecks({ block, openPrs });
+  const hosts = homeHosts(block, () => { if (visible) pulls.render(); });
+  const checks = createChecks({ block, openPrs, hosts });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
   const paint = createPaint(paintWork);
@@ -116,6 +122,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     pulls.render();
   }, 1500);
   const pulls = createPulls({
+    hosts, renderChecks: checks.render,
     changed: (loading) => {
       slowPaint.schedule();
       // With the rows above it, or the card would move when those settle.
@@ -181,7 +188,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     refreshBtn.setAttribute("aria-busy", "true");
     let ok = true;
     try {
-      const results = await Promise.all([pollReceipts(true), pulls.reload()]);
+      const results = await Promise.all([pollReceipts(true), pulls.reload(), hosts.load(onlineNames(), true)]);
       ok = results[0] !== false;
     } catch { ok = false; }
     loading = false;
@@ -204,6 +211,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   let polledAt = 0;
   function poll() {
     polledAt = Date.now();
+    void hosts.load(onlineNames());
     void pollReceipts().then((ok) => { if (ok && visible) markUpdated(); });
   }
   // Nothing is read while the window is hidden; coming back reads at once when a poll was missed.
@@ -220,7 +228,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     finished.renderAway();
     low.render();
     working.render();
-    checks.render();
     pulls.render();
     finished.renderReturns();
     renderUpNext();
@@ -237,7 +244,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     if (left) return; // drawn again by show()
     render();
     const online = (value?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
-    if (visible && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
+    if (visible && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); void hosts.load(onlineNames()); }
   });
   const unsubscribeApprovals = approvals.subscribe(() => { if (!left) needs.render(); });
 
