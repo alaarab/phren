@@ -11,6 +11,7 @@ import { questionSet } from "./questions.js";
 import { logger } from "../logger.js";
 import { homeDir } from "../home-paths.js";
 import { getMachineName } from "../machine-identity.js";
+import { registeredProjectStore } from "./store-directory.js";
 import { getProjectSourcePath } from "../project-config.js";
 import { computerName } from "./computers.js";
 import { dispatchParentSchema, validateDispatchParent } from "./dispatch-tree.js";
@@ -191,6 +192,15 @@ export async function dispatchProjectDirectory(project: unknown, home = homeDir(
     if (checkout && await stat(path.join(checkout, ".git")).catch(() => undefined)) return checkout;
   }
   throw new BridgeError(404, `Project ${name} is not on this computer: the store names no folder for ${getMachineName()} that exists here, and there is no ~/Projects/${name} checkout.`);
+}
+
+/** Explicit store launches must never guess a checkout by name. */
+export async function registeredLaunch(base: string, store: unknown, project: unknown) {
+  const name = projectName.parse(project);
+  const storeRoot = registeredProjectStore(base, store, name);
+  const cwd = await directoryAt(getProjectSourcePath(storeRoot, name));
+  if (!cwd) throw new BridgeError(404, `Project ${name} has no available folder in that store on this computer.`);
+  return { storeRoot, cwd };
 }
 
 function save(receipt: Receipt, originWindow: DispatchOriginWindow): Promise<void> {

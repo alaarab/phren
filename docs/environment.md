@@ -66,6 +66,7 @@ selection is not labeled assumed. `PHREN_QUIET=1` suppresses the warning.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `PHREN_PATH` | string | `~/.phren` | Override the phren directory location. |
+| `PHREN_LAUNCH_STORE` | string | unset | The Hook sets this local path for an explicit store launch so managed hook commands that set `PHREN_PATH` still use the selected store. |
 | `PHREN_PROFILE` | string | (empty) | Active profile name. Filters which projects are indexed. When empty, all projects are indexed. |
 | `PHREN_DEBUG` | `0` or `1` | `0` | Set to `1` to enable debug logging to `~/.phren/debug.log`. |
 | `PHREN_ACTOR` | string | `$USER` or `$USERNAME` | Identifies who performed a governance action. Used in audit logs and access control checks. |

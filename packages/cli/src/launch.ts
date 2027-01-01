@@ -15,6 +15,11 @@ const SHORT_LIVED = new Set([
 
 // Version probes need only package metadata, even before the compile cache is warm.
 const command = process.argv[2] ?? "";
+// Installed hook commands can set PHREN_PATH back to the install's default.
+// Restore the pane's selected store before loading the command modules.
+if (process.env.PHREN_LAUNCH_STORE && (command.startsWith("hook-") || command === "mcp" || command === "agent")) {
+  process.env.PHREN_PATH = process.env.PHREN_LAUNCH_STORE;
+}
 if (process.argv.length === 3 && ["--version", "-v", "version"].includes(command)) {
   const { VERSION } = await import("./package-metadata.js");
   console.log(`phren v${VERSION}`);

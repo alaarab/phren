@@ -592,6 +592,12 @@ peer known to be off and take `refresh=1` to dial every peer again (see
 
 ### Hook workspace launch fields
 
+For a project agent, `store?: string` selects the portable ID from
+`/v1/store/directory`. Require `capabilities.launchStore === true` before
+sending it. The Hook resolves `project` only in that store and requires its
+registered checkout to exist locally. Omit the field for the default lookup.
+The same selection applies to `GET /v1/projects/locate?project=<name>&store=<id>`.
+
 `POST /v1/workspaces/launch` accepts `role: "agent" | "conductor"` (default
 `agent`) and `effort: "low" | "medium" | "high"` (default `medium`). Workers
 also take an optional `permissionMode` (`supervised`, `auto-edits`, `auto` or
@@ -612,7 +618,7 @@ replaced them) is 400 with `code: "chat-has-tools"`: a request with no tools
 may not carry them. Resume such a session with `mode: "agent"`.
 Health advertises `capabilities.quickChat`. Any launch may carry a
 `launchId` (a UUID the caller keeps for one intended launch): the same
-`launchId` again within 10 minutes joins the launch in flight, or returns its
+`launchId` again for the same store within 10 minutes joins the launch in flight, or returns its
 pane with `reused: true` while that tab is listed, instead of starting a second
 agent. A double tap or a retry after a lost reply opens one pane. The reply repeats `permissionMode` when it was applied,
 so a caller can tell an older Hook that ignored it. A

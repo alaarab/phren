@@ -573,12 +573,22 @@ that agent writes its transcript; usage numbers are never estimated. In Codex,
 review the installed Phren callbacks in `/hooks`. Resume existing sessions if
 needed to load new callbacks. Ambiguous conversation identities disable sending.
 
+With capability `launchStore: true`, a project launch can send `store` alongside
+`project`. Use the store's portable `id` from `GET /v1/store/directory`.
+The Hook resolves that ID locally and uses only the project's registered folder
+on this computer. An unknown, unavailable or ambiguous store, a missing project
+or a missing folder stops the launch. The pane gets the selected store as
+`PHREN_PATH`. Reusing a `launchId` across stores starts separate sessions.
+Omit `store` for the usual main-store lookup. Clients must require the capability
+before sending a second store because older Hooks ignore the field.
+
 `GET /v1/projects/locate?project=<name>` says where a project lives on that
 computer, existing folders only: the activity journal (every folder an agent
 session ran in, newest first), Herdr's saved workspaces, phren's registered
 path, then the usual project roots. The phone's "Open on a computer" fills its
 folder from this rather than from the store's `sourcePath`, which belongs to
-whichever machine added the project.
+whichever machine added the project. With `launchStore`, adding `&store=<id>`
+limits the answer to the same registered folder used by launch.
 
 `GET /v1/projects/repos` lists the git checkouts on that computer for the
 phone's "Add project": where agents have worked, Herdr's saved workspaces,

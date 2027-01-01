@@ -59,7 +59,7 @@ import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
 import type { WorkspaceContextUsage } from "./context.js";
-import { type DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, originPaneSchema, recentDispatches, reconcileSettledDispatches } from "./dispatch.js";
+import { type DispatchService, dispatchPhase, dispatchProjectDirectory, registeredLaunch, dispatchStatus, originPaneSchema, recentDispatches, reconcileSettledDispatches } from "./dispatch.js";
 import { type DispatchReturns, hookWorkers } from "./dispatch-returns.js";
 import { remoteChildren } from "./dispatch-tree.js";
 import { briefArrival, briefId, briefRoot, launchesWithBrief, readLaunchBrief } from "./launch-brief.js";
@@ -254,7 +254,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, ownerBrowser: 1, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, shellClose: 1, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -1091,7 +1091,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           case "/v1/secrets": result = { requests: agentHooks.secrets.list() }; break;
           case "/v1/owner-confirms": result = { requests: agentHooks.ownerConfirms.list() }; break;
           case "/v1/projects/locate": {
-            const candidates = await locateProject(String(url.searchParams.get("project") ?? ""), await journal.recent());
+            const project = url.searchParams.get("project") ?? "";
+            const store = url.searchParams.get("store");
+            const candidates = store === null ? await locateProject(project, await journal.recent())
+              : [{ directory: (await registeredLaunch(modules.store, store, project)).cwd, source: "phren" }];
             for (const candidate of candidates) {
               locatedDirectories.delete(candidate.directory); locatedDirectories.add(candidate.directory);
               if (locatedDirectories.size > 128) locatedDirectories.delete(locatedDirectories.values().next().value!);
@@ -1585,8 +1588,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             // A conductor belongs to no one project: without a folder it starts in
             // this computer's phren store and dispatches into any project from there.
             const storeRooted = data.role === "conductor" && data.project === undefined && (data.cwd === undefined || data.cwd === "");
+            if (data.store !== undefined && (data.project === undefined || data.role === "conductor")) throw new BridgeError(400, "A store requires a project agent.");
+            const selected = data.store === undefined ? undefined : await registeredLaunch(modules.store, data.store, data.project);
             const cwd = data.agentFolder === true ? undefined : storeRooted ? await launchDirectory(defaultPhrenPath(), [], [defaultPhrenPath()])
-              : data.project !== undefined ? await dispatchProjectDirectory(data.project)
+              : data.project !== undefined ? selected?.cwd ?? await dispatchProjectDirectory(data.project)
               : await launchDirectory(data.cwd, await journal.recent(), locatedDirectories);
             // Enrolled peers can dispatch into a project the Hook resolves.
             // An explicit cwd needs the owner gateway's authority.
@@ -1594,7 +1599,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               && (owner || (data.origin === undefined && request.headers["x-phren-origin"] === "peer"));
             const phoneFolder = owner && typeof data.cwd === "string" && data.cwd !== ""
               && (data.kind === "claude" || data.kind === "codex");
-            return launchSession(selectedServer(url), { ...data, cwd }, { trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
+            return launchSession(selectedServer(url), { ...data, cwd }, { storeRoot: selected?.storeRoot, trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
           });
         } else if (url.pathname.startsWith("/v1/workspaces/")) {
           const operation = url.pathname.split("/").at(-1)!;

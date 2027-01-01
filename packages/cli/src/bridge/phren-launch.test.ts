@@ -1,3 +1,5 @@
+import { registerStoreIdentity } from "../store-registry.js";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -170,6 +172,33 @@ describe("launching phren's own agent", () => {
     expect(statSync(String(retried.cwd)).isDirectory()).toBe(true);
     expect(existsSync(path.join(retained, "keep.txt"))).toBe(true);
     expect(starts).toHaveLength(1);
+  });
+
+  it("pins a quick chat or agent prompt to its store even when installed hooks set the main path", () => {
+    const main = path.join(home, "main"), team = path.join(home, "team");
+    for (const store of [main, team]) {
+      mkdirSync(path.join(store, "shop"), { recursive: true });
+      if (store === main) mkdirSync(path.join(store, "global"));
+      else registerStoreIdentity(store);
+      writeFileSync(path.join(store, "shop/phren.project.yaml"), JSON.stringify({ sourcePath: store === team ? cwd : home }));
+      writeFileSync(path.join(store, "shop/FINDINGS.md"), `# shop Findings\n\n- [pitfall] Deploying shop requires the ${path.basename(store)}-deploy script for packaging and uploading releases.\n`);
+    }
+    const result = spawnSync(process.execPath, [path.resolve("packages/cli/dist/index.js"), "hook-prompt"], {
+      cwd, input: JSON.stringify({ prompt: "how do I deploy shop releases", cwd, session_id: "launch-store" }),
+      env: { ...process.env, PHREN_PATH: main, PHREN_LAUNCH_STORE: team, PHREN_PROFILE: "", PHREN_FEATURE_AUTO_EXTRACT: "0" },
+      encoding: "utf8", timeout: 10_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("team-deploy");
+    expect(result.stdout).not.toContain("main-deploy");
+  }, 15_000);
+
+  it("pins a quick chat to the resolved store and project even in a differently named folder", async () => {
+    const storeRoot = path.join(home, "team");
+    await launchSession("default", { cwd, project: "shop", label: "shop", kind: "phren", mode: "chat" }, { storeRoot });
+    expect(starts[0].env).toMatchObject({ PHREN_PATH: storeRoot, PHREN_LAUNCH_STORE: storeRoot });
+    expect(starts[0].args).toContain("--project");
+    expect(starts[0].args[starts[0].args.indexOf("--project") + 1]).toBe("shop");
   });
 
   it("starts one quick chat for one launchId: a double tap or a retry gets the same pane", async () => {
