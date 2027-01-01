@@ -288,3 +288,22 @@ it("stops when automatic compaction spends the remaining budget", async () => {
   expect(calls).toBe(1);
   expect(result.stopReason).toBe("budget");
 });
+
+it("stops before retrying a stream that spent the budget", async () => {
+  const { createCostTracker } = await import("../cost.js");
+  const { IncompleteStreamError, withPartialUsage } = await import("../providers/types.js");
+  const costTracker = createCostTracker("gpt-4o", 0.01);
+  let calls = 0;
+  const provider: LlmProvider = {
+    name: "mock",
+    async chat() { throw new Error("unused"); },
+    async *chatStream(): AsyncIterable<StreamDelta> {
+      if (++calls === 1) throw withPartialUsage(new IncompleteStreamError("dropped"), { input_tokens: 100_000, output_tokens: 0 });
+      yield { type: "done", stop_reason: "end_turn" };
+    },
+  };
+  const result = await runTurn("go", createSession(), config(provider, { costTracker }), quiet);
+  expect(calls).toBe(1);
+  expect(costTracker.totalInputTokens).toBe(100_000);
+  expect(result.stopReason).toBe("budget");
+});

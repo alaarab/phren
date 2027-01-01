@@ -212,6 +212,9 @@ export async function runTurn(
     let invalidToolCalls: InvalidToolCall[] = [];
     let usage: TokenUsage | undefined;
 
+    const checkRetryBudget = (_attempt: number, error: unknown) => {
+      if (costTracker?.isOverBudget()) throw error;
+    };
     try {
       if (useStream) {
         // Streaming path — the whole request is retried, not just opening it:
@@ -226,7 +229,8 @@ export async function runTurn(
         // Text this attempt has shown, for UIs that cannot take it back.
         let shown = "";
         let retry = false;
-        const onRetry = () => {
+        const onRetry = (attempt: number, error: unknown) => {
+          checkRetryBudget(attempt, error);
           retry = true;
           if (hooks?.onStreamRetry) {
             hooks.onStreamRetry();
@@ -269,7 +273,7 @@ export async function runTurn(
         spinner.start("Thinking...");
         const response = await withRetry(
           () => provider.chat(systemPrompt, session.messages, turnTools, signal),
-          undefined,
+          { onRetry: checkRetryBudget },
           verbose,
           signal,
         );
@@ -300,6 +304,7 @@ export async function runTurn(
     } catch (err: unknown) {
       spinner.stop();
       preview?.clear();
+      if (costTracker?.isOverBudget()) continue; // A failed stream can still bill tokens.
       // The token estimate is approximate; when the provider itself says the
       // prompt is too long, compact harder (keep 2 turns) and retry once.
       if (!overflowRecovered && !signal?.aborted && isContextOverflowError(err)) {
