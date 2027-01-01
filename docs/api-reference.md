@@ -2569,6 +2569,10 @@ since, or a pane moved to another checkout, cannot merge a request with the same
 number and head in a different repository. Hooks that check `expectedRemote`
 advertise `capabilities.gitRemoteIdentity: true`; older ones ignore the field.
 `POST /v1/git/status` returns `defaultBranch`, the branch a push asks to confirm.
+It also returns `base`: `{branch, commits, additions, deletions}`, all work the
+checkout has beyond that branch, committed or not, counted from where the two
+parted. The remote's copy of the branch is used when there is one. `base` is
+`null` without a base or a common history, and absent from older Hooks.
 
 ### Terminal sources and independent overviews
 

@@ -122,6 +122,8 @@ export interface GitStatus {
   staged: number; unstaged: number; untracked: number; additions: number; deletions: number; files: GitStatusFile[];
   /** The branch a push guards: the upstream remote's `HEAD`, else `main`/`master`. */
   defaultBranch: string | null;
+  /** Everything here that the base branch lacks, committed or not. Null without a base. */
+  base?: { branch: string; commits: number; additions: number; deletions: number } | null;
   host: Awaited<ReturnType<typeof detectHost>>;
 }
 
@@ -129,6 +131,29 @@ async function repository(cwd: string): Promise<string> {
   const root = await gitRoot(cwd);
   if (!root) throw new BridgeError(409, "This pane is not in a Git repository.", { code: "git-not-repository" });
   return root;
+}
+
+/** The branch's own work since it left its base, read against the working tree.
+ * The remote's copy of the base counts: a local one is often behind. */
+async function baseChanges(root: string, remote: string, base: string | null, untracked: number): Promise<GitStatus["base"]> {
+  if (!base) return null;
+  const refs = new Set((await git(root, "for-each-ref", "--format=%(refname)", `refs/remotes/${remote}/${base}`, `refs/heads/${base}`)).split("\n"));
+  const ref = [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`].find(name => refs.has(name));
+  if (!ref) return null;
+  try {
+    const fork = (await git(root, "merge-base", "HEAD", ref)).trim();
+    const [commits, out] = await Promise.all([
+      git(root, "rev-list", "--count", `${fork}..HEAD`),
+      git(root, ...NO_DIFF, "--numstat", "-z", fork, "--"),
+    ]);
+    const counts = [...parseNumstat(out).values()];
+    return { branch: base, commits: Number(commits), additions: untracked + counts.reduce((total, file) => total + file.additions, 0),
+      deletions: counts.reduce((total, file) => total + file.deletions, 0) };
+  } catch (error) {
+    // No commit yet, or no common history: there is nothing to compare with.
+    if (error instanceof BridgeError && ["1", "128"].includes(String(error.details?.exitCode))) return null;
+    throw error;
+  }
 }
 
 /** Working-tree status, one record per section: a file edited in both the index
@@ -141,7 +166,8 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
   const root = await repository(cwd);
   treeCache.delete(root);
   const { data, indexTree } = await withReviewIndex(root, () => collect(root));
-  const fallback = await defaultBranch(root, data.upstream?.split("/")[0] || "origin");
+  const remote = data.upstream?.split("/")[0] || "origin";
+  const fallback = await defaultBranch(root, remote);
   const host = await detectHost(root, data.branch);
   const { apiHost } = await tokenDestination(root, host);
   host.apiHost = apiHost;
@@ -182,13 +208,15 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
   }
   const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
+  const base = untrackedPath === undefined
+    ? await baseChanges(root, remote, fallback, files.reduce((total, file) => total + (file.status === "?" ? file.additions : 0), 0)) : undefined;
   return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated,
     countsComplete: !truncated && files.every(file => file.countsComplete === true),
     totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
     branch: data.branch, upstream: data.upstream ?? null, ahead: data.ahead, behind: data.behind,
     staged: data.staged.size, unstaged: data.unstaged.size, untracked: data.untracked.length,
     additions: files.reduce((total, file) => total + file.additions, 0), deletions: files.reduce((total, file) => total + file.deletions, 0), files,
-    defaultBranch: fallback, host };
+    defaultBranch: fallback, ...(base === undefined ? {} : { base }), host };
 }
 
 /** The repository's remotes, so a branch ref can be told from a remote-tracking
