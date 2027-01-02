@@ -9,6 +9,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Fixed
 
 - A chat, its changes and Home no longer wait at the start until every Git host has answered for pull requests and checks.
+- Result and History are there at once when you switch between them, also the first time.
 
 ## [0.3.1] - 2027-01-01
 
