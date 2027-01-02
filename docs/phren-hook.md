@@ -1349,6 +1349,100 @@ compiled CLI). Their commands and exit codes:
   screen; it exits 10 when the person presses Stop, and on SIGTERM, stdin EOF
   or after four hours.
 
+### The whole screen of a Mac
+
+The paired phone can watch the whole screen of a Mac live, one monitor at a time.
+View only: there is no route and no message for a mouse or a keyboard. It is off
+until the owner switches it on at that Mac.
+
+```bash
+phren screen on       # macOS asks for the login password in its own window
+phren screen on --phone 1a2b3c4d="Sample phone"   # with several paired phones, or to name one
+phren screen status
+phren screen off      # at once; the password is only asked to remove the file too
+```
+
+Nothing else in Phren switches it on: no route, no MCP tool, not the phone's
+screen. Writing the setting takes root, so whoever can use `sudo` can write it
+too, also with a [sudo that was answered from the phone](#sudo-from-the-phone).
+`on` refuses over SSH because macOS shows its window on the computer's own
+screen; that is a convenience, not a barrier. It needs macOS 14 or later and Xcode's command line tools.
+Phones registered for alerts get a notice when it was switched on.
+
+`phren unpair` of a phone that may view switches viewing off for all phones, so
+pairing the same key again does not bring it back; run `on` again for the ones
+that stay. `phren bridge uninstall` switches it off as well and leaves the
+protected setting for `phren screen off` to remove. Taking a key out of
+`authorized_keys` by hand only ends viewing while it is gone.
+
+**macOS permission.** The `screenview` helper needs Screen Recording. Phren never
+asks macOS for it, neither from the Hook nor from the command. The owner adds the
+helper in System Settings, Privacy & Security, Screen & System Audio Recording:
+press +, then Shift-Command-G, and enter
+`~/.local/share/phren/bridge/native/screenview` (with `PHREN_BRIDGE_HOME` set,
+`native/screenview` there; the phone and the command name the real place). It is a helper of its own so
+that Macs which already allowed `wincap` are not asked for that one again. A
+rebuilt helper needs the permission again.
+
+**The sign.** While somebody watches, every monitor shows a red sign above other
+windows with the phone's name and Stop, and the menu bar has the same Stop. The
+sign can be moved, but not off its monitor, and a long name is shortened so that
+Stop stays visible. The
+sign and the capture are one process: if the sign cannot be shown, disappears,
+no longer reacts or its process ends, so does the picture. After Stop, or when
+somebody ends that process, nobody can start again for five minutes, also after
+a Hook restart.
+
+**When it ends.** One phone watches at a time. It ends when the phone leaves,
+after ten minutes without a touch (acknowledging pictures is no touch), when the
+Mac is locked, a screen saver starts or the login session changes, when it is
+switched off or the phone is unpaired. A locked Mac, or one with a screen saver
+running, shows nothing, and the phone cannot unlock it.
+
+**What is kept.** `<bridge>/screen/log.jsonl` (folder 0700, file 0600) gets one
+line at the start and one at the end: time, phone, `view`. No picture is written
+anywhere, and no monitor or window is named. Without its line in the log nothing
+is shown.
+
+**Routes.** `POST /v1/screen/status` (body `{}`) answers `state`, the reason when
+it is not `ready`, and the monitors; 503 `screen-helper` means the helper did not
+answer and may be asked again. `WS /v1/screen/view/<display id>` is the
+picture: H.264 in the binary layout of the Mac window stream with the magic
+`SCV1`, at most 262,144 bytes per message, the next one only after the phone's
+`ack`. The phone may send `ack`, `keyframe`, `set` (quality 0 to 3) and `use`;
+anything else ends the view. The capability is `screenView: 1`, on every system,
+so the phone can also show `unsupported`. Every request, the first included,
+needs a signature of the paired phone. The monitor and `view` are part of the
+signed path, a query is refused, and a signature works once.
+
+**What this protects against, and what not.** The switch and the keys of the
+allowed phones are in `/Library/Application Support/Phren/screen-<uid>.json`.
+That file and the folders above it must belong to root and have modes that let
+only root write, otherwise the setting counts as off. (Access control lists are
+not read; `phren screen on` removes them from the folder and the file.) A program
+running as the same user can therefore not switch viewing on or add a phone there
+without root, and a phone added to `authorized_keys` later is refused. The rest is not protected from such a
+program: the Hook, its helpers and `authorized_keys` belong to that user, so it
+could replace the Hook, remove the note that `phren screen off` leaves when the
+password was not entered, or use a permission macOS gave to another program. The
+prompt also shows only what `phren` tells it. While viewing is on, such a program
+can start `screenview` itself: the sign, the switch, the lock and the screen saver
+are checked in the helper too, but the line in the log and the five minutes after
+Stop are the Hook's and are missing then. A program of the same user can also load
+its own code into the helper. It is protection against mistakes,
+not a lock, and the phone and the command say so.
+
+`screenview status` prints one JSON line (grant, locked, monitors).
+`screenview view <display>` shows the sign, then takes `PULL <tier> <reset>` and
+`STOP` on stdin; it exits 2 on bad usage, 3 without the grant, 4 on another
+failure, 5 when the monitor is gone, 6 when viewing is not switched on, 9 without its sign, 10 on Stop and 11 when
+the Mac is locked.
+
+The tests run the Hook against a stand-in for `screenview`, and on macOS the
+compiler checks its types. They do not show that the sign, the switch and lock
+checks in the helper, the encoder and its restart after a change of the monitor
+work: that takes a Mac.
+
 ### sudo from the phone
 
 A `sudo` with no terminal, such as a Claude Code `!` command or an agent's
