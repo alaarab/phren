@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { execProbe as exec } from "./probe-processes.js";
 import { z } from "zod";
 import type { ChangedFile } from "./changes.js";
@@ -284,12 +283,7 @@ export async function livenessGone(jobRoot: string, manifest: FanoutManifest, en
   // Detached providers lead their group. Older launchers recorded only
   // the leader PID, which can disappear before its descendants.
   const group = sidecar.pgid ?? sidecar.childPid;
-  if (process.platform !== "win32" && group > 1) {
-    let remaining = groupRemaining(group);
-    // A Mac can refuse the question for the moment in which the last member leaves. Only an unknown is asked again.
-    for (let look = 0; look < 5 && remaining === undefined; look++) { await pause(20); remaining = groupRemaining(group); }
-    if (remaining !== false) return false;
-  }
+  if (process.platform !== "win32" && group > 1 && groupRemaining(group) !== false) return false;
   return !sidecar.nativePid || !sidecar.nativeStart || processGone(sidecar.nativePid, sidecar.nativeStart);
 }
 

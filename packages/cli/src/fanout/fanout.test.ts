@@ -155,7 +155,8 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
 
 it.skipIf(process.platform === "win32")("counts a process that ends while it is looked up as gone", async () => {
   temp = makeTempDir("fanout-vanish-");
-  const store = temp.path, bin = path.join(store, "bin");
+  // Jobs are looked up by their real path, and a Mac's temp folder is a link.
+  const store = fs.realpathSync(temp.path), bin = path.join(store, "bin");
   const child = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
   const ended = new Promise(resolve => child.once("exit", resolve));
   try {
@@ -169,23 +170,6 @@ it.skipIf(process.platform === "win32")("counts a process that ends while it is 
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     expect(await livenessGone(job, manifest, { PHREN_BRIDGE_HOME: store })).toBe(true);
   } finally { vi.unstubAllEnvs(); child.kill("SIGKILL"); await ended; }
-});
-
-it.skipIf(process.platform === "win32")("asks again when a group's last member is just leaving, and keeps an answer that stays unknown", async () => {
-  temp = makeTempDir("fanout-leaving-");
-  const store = temp.path, gone = 999_999_999, start = "Fri Jan 1 00:00:00 2027";
-  fs.writeFileSync(path.join(store, "computer-id"), "sample-computer");
-  const { job, manifest } = createJob({ store, provider: "codex", model: "test", label: "worker", worktree: store, prompt: "brief", reason: "test" });
-  fs.writeFileSync(path.join(job, "liveness.json"), JSON.stringify({ v: 1, computer: "sample-computer", wrapperPid: gone, wrapperStart: start, childPid: gone, childStart: start, round: manifest.startedAt }));
-  let refusals = 1;
-  const kill = vi.spyOn(process, "kill").mockImplementation(pid => {
-    throw Object.assign(new Error("no"), { code: pid < 0 && refusals-- > 0 ? "EPERM" : "ESRCH" });
-  });
-  try {
-    expect(await livenessGone(job, manifest, { PHREN_BRIDGE_HOME: store })).toBe(true);
-    refusals = Infinity;
-    expect(await livenessGone(job, manifest, { PHREN_BRIDGE_HOME: store })).toBe(false);
-  } finally { kill.mockRestore(); }
 });
 
 it.skipIf(process.platform === "win32")("cancels a worker whose provider ignores SIGTERM", async () => {
