@@ -646,9 +646,10 @@ test("an image in a transcript shows as a thumbnail that opens full size", async
 test("right-click on a picture opens, copies or saves it as the file it is", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  // Before the click: a quick answer is there before the picture is looked at.
+  const sent = page.waitForResponse((r) => r.url().includes("/v1/transcripts/blob"));
   await page.locator(".sb-row", { hasText: "Fix login" }).first().click();
   const thumb = page.locator(".ct-image.loaded img"), menu = page.getByRole("menu", { name: "Picture menu" });
-  const sent = page.waitForResponse((r) => r.url().includes("/v1/transcripts/blob"));
   await expect(thumb).toBeVisible();
   const original = await (await page.request.get((await sent).url())).body();
   expect(original.length).toBeGreaterThan(0);
