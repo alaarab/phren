@@ -77,6 +77,7 @@ export function openTabMenu({ items, x = 0, y = 0, label = "Tab menu", returnTo 
   function onFocusIn(ev) { if (!menu.contains(ev.target)) close(false); }
 
   menu.style.position = "fixed";
+  menu.style.zIndex = "130"; // above the large picture and dialogs
   menu.style.left = "0px";
   menu.style.top = "0px";
   document.body.append(menu);

@@ -6,6 +6,14 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- Right-click any picture, in a chat, before you send it, in the large view or in Studio, for **Open**, **Copy picture** and **Save as**. Saving keeps the original file.
+
+### Fixed
+
+- The menu of a picture in the large view opened behind it.
+
 ## [0.3.2] - 2027-01-01
 
 ### Added

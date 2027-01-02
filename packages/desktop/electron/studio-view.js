@@ -17,6 +17,13 @@ function whole(value) {
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : 0;
 }
 
+/** Studio's list shows small versions: the address of the whole file behind one, or the picture's own. */
+export function studioWholeFile(url) {
+  const whole = new URL(url);
+  whole.pathname = whole.pathname.replace(/\/small\/([^/]+)$/, "/results/$1");
+  return whole.href;
+}
+
 /** Page pixels to window pixels at the page's zoom factor, whole and non-negative. */
 export function scaleBounds(bounds, zoom) {
   const factor = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
