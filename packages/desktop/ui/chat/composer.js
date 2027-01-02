@@ -23,6 +23,7 @@ import { hookPost, hookGet } from "../api.js";
 import { pasteBecomesAttachment, PASTE_ATTACHMENT_NAME } from "./send-behavior.js";
 import { createPendingQueue } from "./pending-queue.js";
 import { openTabMenu } from "../shell/tab-menu.js";
+import { offerPictureMenu } from "./copy-picture.js";
 import { createRecall } from "./recall.js";
 import { createPromptHistory, historyKey } from "./prompt-history.js";
 
@@ -572,7 +573,10 @@ export function createComposer({ computer, target, provider, branch, project, on
     for (const att of attachments) {
       const chip = node("div", `pc-attach${att.pastedText ? " pc-attach-document" : ""}`);
       if (att.pastedText) chip.append(node("span", "pc-attach-text", att.name));
-      else { const img = node("img"); img.src = att.url; img.alt = att.name; chip.append(img); }
+      else {
+        const img = node("img"); img.src = att.url; img.alt = att.name; chip.append(img);
+        offerPictureMenu(img, () => ({ img, name: att.name, blob: new Blob([Uint8Array.from(atob(att.base64), (c) => c.charCodeAt(0))]) }));
+      }
       if (att.pastedText) {
         const inline = node("button", "pc-queue-action", "Keep inline"); inline.type = "button";
         inline.setAttribute("aria-label", `Keep ${att.name} inline`);
