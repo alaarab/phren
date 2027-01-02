@@ -17,7 +17,7 @@ import { countOf } from "../text.js";
 import { parseWake } from "../pull-watch.js";
 import { buildWatchCard } from "./watch-card.js";
 import { phrenNotes, phrenNotesTitle } from "./phren-notes.js";
-import { copyPicture, offerCopyPicture } from "./copy-picture.js";
+import { copyPicture, offerPictureMenu } from "./copy-picture.js";
 import { openTabMenu } from "../shell/tab-menu.js";
 import { colorInto, commandInto, outputFamily } from "./code-color.js";
 
@@ -98,24 +98,25 @@ const isQueuedPrompt = (message) => message?.role === "user" && message.isQueued
 
 // One lightbox for the whole app, opened by clicking a loaded thumbnail.
 let lightboxEl = null;
-function lightboxKey(event) { if (event.key === "Escape") { event.preventDefault(); closeLightbox(); } }
+function lightboxKey(event) { if (event.key === "Escape" && !document.querySelector(".tab-menu")) { event.preventDefault(); closeLightbox(); } }
 function closeLightbox() {
   if (!lightboxEl) return;
   lightboxEl.remove();
   document.removeEventListener("keydown", lightboxKey, true);
 }
-function openLightbox(src, alt) {
+function openLightbox(src, alt, file) {
   if (!lightboxEl) {
     lightboxEl = h("div", "ct-lightbox");
     lightboxEl.setAttribute("role", "dialog");
     lightboxEl.addEventListener("click", closeLightbox);
     lightboxEl._img = h("img", "ct-lightbox-img");
-    offerCopyPicture(lightboxEl._img, lightboxEl._img);
+    offerPictureMenu(lightboxEl._img, () => ({ img: lightboxEl._img, ...lightboxEl._file }));
     const copy = h("button", "ct-lightbox-copy", "Copy picture");
     copy.type = "button";
     copy.addEventListener("click", (event) => { event.stopPropagation(); void copyPicture(lightboxEl._img); });
     lightboxEl.append(lightboxEl._img, copy);
   }
+  lightboxEl._file = file;
   lightboxEl._img.src = src;
   lightboxEl._img.alt = alt || "Image";
   document.body.append(lightboxEl);
@@ -438,8 +439,10 @@ export function createTimelineView(container, ctx = {}) {
         await img.decode();
         if (dropped) return;
         fillThumb(button, img, "loaded");
-        button.addEventListener("click", () => openLightbox(objectUrl, img.alt));
-        offerCopyPicture(button, img);
+        const file = { blob, name: ref.path };
+        const open = () => openLightbox(objectUrl, img.alt, file);
+        button.addEventListener("click", open);
+        offerPictureMenu(button, () => ({ img, ...file, open }));
       } catch {
         if (dropped) return;
         fillThumb(button, h("span", "ct-image-fail", "Image unavailable"), "failed");

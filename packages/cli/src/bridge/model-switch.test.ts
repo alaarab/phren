@@ -232,6 +232,8 @@ describe("model switch route transaction", () => {
 it("retains the app-server's default and supported reasoning efforts", () => {
   expect(codexModels({ data: [{ id: astra.id, displayName: astra.name, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "xhigh" }] }] })[0])
     .toMatchObject({ defaultReasoningEffort: "medium", supportedReasoningEfforts: ["medium", "xhigh"] });
+  expect(codexModels({ data: [{ id: "a", supportedReasoningEfforts: [] }, { id: "b" }] }))
+    .toEqual([{ id: "a", name: "a", supportedReasoningEfforts: [] }, { id: "b", name: "b" }]);
 });
 it("does not mistake history, a prefix model, or a draft for the Codex status line", () => {
   for (const text of ["gpt-6-astra\n›\ngpt-5.6-sol", "›\ngpt-6-astra-other medium", "› gpt-6-astra", "Changed to gpt-6-astra"]) expect(codexModelStatus(text, astra)).toBe(false);

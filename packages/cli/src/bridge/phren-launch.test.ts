@@ -333,6 +333,11 @@ describe("launching phren's own agent", () => {
     for (const model of ["openrouter/unknown", "openrouter/not-listed"]) expect(await args({ model })).toContain("--reasoning");
     expect(await args({ resumeSession: "7f9a5e3c-7f4b-4a0c-9e63-4b8d0f2a9c35" })).toContain("--reasoning");
     expect(await args({ model: "openai-compat/sample" }, { list: async () => { throw new Error("No list"); } })).toContain("--reasoning");
+    // A conductor, also one that moves here with the level saved for its last model.
+    const conductor = await args({ role: "conductor", model: "openai-compat/sample", effort: "high" });
+    expect(conductor).toContain("--append-system-prompt-file");
+    expect(conductor).not.toContain("--reasoning");
+    expect(await args({ role: "conductor", model: "anthropic/claude-sonnet-5", effort: "high" })).toContain("--reasoning");
   });
 
   it("preserves the phone's model-supported efforts", async () => {

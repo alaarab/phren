@@ -1,4 +1,4 @@
-import { existsSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, symlinkSync, unlinkSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -641,6 +641,36 @@ test("an image in a transcript shows as a thumbnail that opens full size", async
   await expect(page.locator(".ct-lightbox img")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".ct-lightbox")).toHaveCount(0);
+});
+
+test("right-click on a picture opens, copies or saves it as the file it is", async ({ page }) => {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="agents"]').click();
+  // Before the click: a quick answer is there before the picture is looked at.
+  const sent = page.waitForResponse((r) => r.url().includes("/v1/transcripts/blob"));
+  await page.locator(".sb-row", { hasText: "Fix login" }).first().click();
+  const thumb = page.locator(".ct-image.loaded img"), menu = page.getByRole("menu", { name: "Picture menu" });
+  await expect(thumb).toBeVisible();
+  const original = await (await page.request.get((await sent).url())).body();
+  expect(original.length).toBeGreaterThan(0);
+  await thumb.click({ button: "right" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Open", "Copy picture", "Save picture as\u2026"]);
+  const download = page.waitForEvent("download");
+  await menu.getByRole("menuitem", { name: "Save picture as" }).click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toBe("Picture.png");
+  expect(readFileSync(await saved.path()).equals(original)).toBe(true);
+  await thumb.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Open" }).click();
+  const large = page.locator(".ct-lightbox img");
+  await large.click({ button: "right" });
+  await expect.poll(() => menu.evaluate((m) => { const r = m.getBoundingClientRect(); return m.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Copy picture", "Save picture as\u2026"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(large).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
 });
 
 test("CI watch notifies once when the working session's pull request checks fail", async ({ page }) => {

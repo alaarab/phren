@@ -1,4 +1,5 @@
 import { STUDIO_ROUTES } from "../bridge/studio-config.js";
+import { PRIVATE_CHAT_ROUTES } from "../bridge/private-chat-protocol.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,6 +177,7 @@ describe("built-in registration declarations", () => {
     currentPosts.add("/v1/browser/host");
     // The studio, behind one /v1/studio/ prefix check.
     for (const route of STUDIO_ROUTES) currentPosts.add(`/v1/studio/${route}`);
+    for (const route of PRIVATE_CHAT_ROUTES) currentPosts.add(`/v1/private-chat/${route}`);
     currentPosts.add("/v1/browser/act");
     currentPosts.add("/v1/browser/tasks");
     currentPosts.add("/v1/browser/owner");

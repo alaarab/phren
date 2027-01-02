@@ -747,6 +747,26 @@ Refs (`e12`) come from the last `read` and fail once the element is gone. A clic
 
 ---
 
+## Private chat
+
+A chat with the owner's own model that is written nowhere. All routes are `POST` with a JSON body, for the owner's
+own screens only (a linked computer answers 403), on a Hook that lists `privateChat: 1` among its capabilities.
+`start` returns the key, and there is no other way to a chat: no route lists or counts them.
+
+| Route | Body | Answer |
+|-------|------|--------|
+| `/v1/private-chat/options` | `{}` | `{ available: true, computer, models: [{ id, name }], serverLog: "unchecked", idleMinutes }` or `{ available: false, code, reason, computer? }` |
+| `/v1/private-chat/start` | `{ model }` | `{ key, model, name, computer, serverLog, idleMinutes }` |
+| `/v1/private-chat/say` | `{ key, id, text, files? }` | the whole chat, as `read` gives it. `id` is a UUID, and a repeated one counts once; each file is `{ name, type, data }` with `data` in base64 |
+| `/v1/private-chat/read` | `{ key, after?, wait? }` | `{ revision, busy, messages }` with the messages changed since `after`; `wait` holds the answer up to 20 seconds for a change |
+| `/v1/private-chat/stop`, `/again` | `{ key }` | as `read` |
+| `/v1/private-chat/end` | `{ key }` | `{ ended: true }`, also for one that has ended |
+
+An ended chat answers 410 with `private-chat-ended`. Other codes: `private-chat-elsewhere` (the model is on the
+computer named in `computer`), `private-chat-full`, `private-chat-system` (this computer cannot rule out crash
+images) and `private-chat-<problem>` for a message that cannot be taken. See
+[own model server](own-model-server.md#private-chats) for what it keeps and what it cannot.
+
 ## Model catalogue
 
 `GET /v1/models?source=<codex|claude|opencode|phren>[&account=<id>][&modelServer=1]` on Phren Hook returns the

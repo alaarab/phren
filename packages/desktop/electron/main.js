@@ -2,7 +2,7 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, ClipboardItem, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -13,7 +13,7 @@ import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
 import { parseStudioAddress, studioProxy, studioRequestAllowed, tailscaleIsUp } from "./studio-address.js";
-import { askStudio, createStudioView, scaleBounds, STUDIO_OFF, studioRequestPasses } from "./studio-view.js";
+import { askStudio, createStudioView, scaleBounds, STUDIO_OFF, studioRequestPasses, studioWholeFile } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -485,6 +485,16 @@ function createStudioWebContentsView(origin) {
     if (!studioDocumentAllowed(details.url, origin, details.isMainFrame ?? true)) details.preventDefault();
   });
   const win = mainWindow;
+  wc.on("context-menu", (_event, at) => {
+    if (at.mediaType !== "image" || !at.srcURL || !win || win.isDestroyed()) return;
+    const whole = studioWholeFile(at.srcURL), small = whole !== at.srcURL;
+    const click = { x: at.x, y: at.y, button: "left", clickCount: 1 };
+    Menu.buildFromTemplate([
+      ...(small ? [{ label: "Open", click: () => { wc.sendInputEvent({ type: "mouseDown", ...click }); wc.sendInputEvent({ type: "mouseUp", ...click }); } }] : []),
+      { label: "Copy picture", click: () => void copyStudioPicture(wc, whole, at) },
+      { label: "Save as\u2026", click: () => wc.downloadURL(whole) },
+    ]).popup({ window: win });
+  });
   if (win && !win.isDestroyed()) win.contentView.addChildView(view);
   view.remove = () => {
     try {
@@ -492,6 +502,16 @@ function createStudioWebContentsView(origin) {
     } catch { /* the window or view is already gone */ }
   };
   return view;
+}
+
+/** The whole picture, not the small one of the list. What the clipboard cannot take as a file is copied as it is drawn. */
+async function copyStudioPicture(wc, url, at) {
+  const bytes = await getStudioSession().fetch(url).then(async (r) => (r.ok ? Buffer.from(await r.arrayBuffer()) : null)).catch(() => null);
+  const picture = bytes && nativeImage.createFromBuffer(bytes);
+  try {
+    if (!picture || picture.isEmpty()) throw new Error("Not a picture the clipboard takes");
+    await clipboard.write([new ClipboardItem({ "image/png": new Blob([picture.toPNG()], { type: "image/png" }) })]);
+  } catch { if (!wc.isDestroyed()) wc.copyImageAt(at.x, at.y); }
 }
 
 function emitStudioState(state) {
@@ -637,6 +657,13 @@ function registerIpc() {
   });
   ipcMain.on("phren:tray", (event, state) => {
     if (fromMainWindow(event)) updateTray(state);
+  });
+  // Before a private chat: a crash of any of the app's processes writes no image of its memory to disk.
+  ipcMain.handle("phren:private-chat", async (event) => {
+    if (!pageOrigin(event)) return false;
+    const { noCrashImageOf, ownProcesses } = await import("@phren/cli/bridge/crash-image");
+    // Those Electron does not list too: a window process that comes later is born from one of them.
+    return noCrashImageOf([...new Set([process.pid, ...await ownProcesses(), ...app.getAppMetrics().map((metric) => metric.pid)])]);
   });
   ipcMain.handle("phren:summon-key", (event, accel) => {
     if (!fromMainWindow(event) || typeof accel !== "string" || accel.length > 64) return false;

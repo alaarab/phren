@@ -61,6 +61,14 @@ describe.skipIf(process.platform === "win32")("Phren SSH gateway", () => {
     return output;
   }
 
+  it.skipIf(process.platform !== "linux")("lets no crash write down what the phone's pipe carries, and leaves other commands as they are", async () => {
+    const tell = `#!${process.execPath}\nconst { readFileSync } = require("node:fs");\nprocess.stdout.write(/Max core file size\\s+(\\S+)/.exec(readFileSync("/proc/self/limits", "utf8"))[1] + " " + parseInt(readFileSync("/proc/self/coredump_filter", "utf8"), 16));\n`;
+    await fake("socat", tell); await fake("node", tell);
+    expect(await run("socat", "phren-hook v1 pipe")).toBe("0 0");
+    expect(await run("node", "phren-hook v1 pipe")).toBe("0 0");
+    expect(await run("socat", "phren-hook v1 shell L3RtcA==")).not.toMatch(/ 0$/);
+  });
+
   it("detects socat first, then an nc that supports -U, then node", async () => {
     expect(await detectGateway({ PATH: bin })).toBe("node");
     await fake("nc", `#!${process.execPath}\nprocess.stdout.write("usage: nc -U\\n");\n`);

@@ -257,11 +257,8 @@ export async function listModelServer(deps: ModelServerDeps = {}): Promise<{ mod
   };
 }
 
-/** phren agent's arguments for a model of the owner's server and the reasoning
- * levels it takes, or undefined for any other model. Asked before a pane exists, so a server that is off is an
- * answer on the phone and not an error in a terminal. */
-export async function modelServerLaunch(model: string | undefined, deps: ModelServerDeps = {}): Promise<{ args: string[]; efforts: string[] } | undefined> {
-  if (!model?.startsWith(MODEL_SERVER_PREFIX)) return undefined;
+/** A model the owner's server serves now, and how to reach it. */
+export async function servedModel(model: string, deps: ModelServerDeps = {}): Promise<ServedModel & { url: string; computer: string; name: string; key?: string }> {
   const root = deps.root ?? bridgeRoot(), id = model.slice(MODEL_SERVER_PREFIX.length);
   const setting = await readModelServer(root);
   if (!setting) throw new BridgeError(409, "No model server is set. Set one with phren model-server set.", { code: "model_server_unset" });
@@ -274,6 +271,16 @@ export async function modelServerLaunch(model: string | undefined, deps: ModelSe
   const found = served.find(row => wireId(row.id) === model);
   if (!found) throw new BridgeError(409, `${servedName(id)} is not loaded on ${setting.computer} now. Choose a model it serves.`, { code: "model_server_model" });
   await atomicInPrivateDir(stateFile(root), JSON.stringify({ url: setting.url, models: served }), 0o600);
-  return { args: ["--provider", "openai-compat", "--base-url", setting.url, "--model", found.id, "--context-window", String(found.contextWindow ?? UNKNOWN_CONTEXT)],
+  const key = await readModelServerKey(setting.url, root);
+  return { ...found, url: setting.url, computer: setting.computer, name: servedName(found.id), ...(key ? { key } : {}) };
+}
+
+/** phren agent's arguments for a model of the owner's server and the reasoning
+ * levels it takes, or undefined for any other model. Asked before a pane exists, so a server that is off is an
+ * answer on the phone and not an error in a terminal. */
+export async function modelServerLaunch(model: string | undefined, deps: ModelServerDeps = {}): Promise<{ args: string[]; efforts: string[] } | undefined> {
+  if (!model?.startsWith(MODEL_SERVER_PREFIX)) return undefined;
+  const found = await servedModel(model, deps);
+  return { args: ["--provider", "openai-compat", "--base-url", found.url, "--model", found.id, "--context-window", String(found.contextWindow ?? UNKNOWN_CONTEXT)],
     efforts: found.efforts ?? [] };
 }

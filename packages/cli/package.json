@@ -1,6 +1,6 @@
 {
   "name": "@phren/cli",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "description": "Knowledge layer for AI agents - CLI, MCP server, and data layer",
   "type": "module",
   "bin": {
@@ -41,6 +41,10 @@
     "./skill/registry": {
       "types": "./dist/skill/registry.d.ts",
       "default": "./dist/skill/registry.js"
+    },
+    "./bridge/crash-image": {
+      "types": "./dist/bridge/crash-image.d.ts",
+      "default": "./dist/bridge/crash-image.js"
     },
     "./cli/extract": {
       "types": "./dist/cli/extract.d.ts",

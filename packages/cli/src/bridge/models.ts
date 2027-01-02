@@ -67,8 +67,9 @@ export function codexModels(result: Json): AgentModel[] {
     ...(typeof entry.description === "string" && entry.description ? { description: entry.description.slice(0, 300) } : {}),
     ...(entry.isDefault === true ? { isDefault: true } : {}),
     ...(typeof entry.defaultReasoningEffort === "string" ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}),
-    supportedReasoningEfforts: objects(entry.supportedReasoningEfforts).flatMap(value =>
-      typeof value.reasoningEffort === "string" ? [value.reasoningEffort] : []),
+    // An empty list says the model takes no level; a Codex that states none leaves it unknown.
+    ...(Array.isArray(entry.supportedReasoningEfforts) ? { supportedReasoningEfforts: objects(entry.supportedReasoningEfforts).flatMap(value =>
+      typeof value.reasoningEffort === "string" ? [value.reasoningEffort] : []) } : {}),
   }));
 }
 

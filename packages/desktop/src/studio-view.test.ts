@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
-import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "../electron/studio-view.js";
+import { askStudio, createStudioView, scaleBounds, studioRequestPasses, studioWholeFile } from "../electron/studio-view.js";
 
 const ORIGIN = "http://my-mac.tailnet.ts.net:8470";
 const OFF = "Tailscale is off on this computer.";
@@ -41,6 +41,11 @@ const settle = async () => {
 };
 
 afterEach(() => { vi.useRealTimers(); });
+
+it("finds the whole file behind a small picture of the list", () => {
+  expect(studioWholeFile(`${ORIGIN}/api/mine/small/a%20b.png?k=1`)).toBe(`${ORIGIN}/api/mine/results/a%20b.png?k=1`);
+  expect(studioWholeFile(`${ORIGIN}/api/mine/given/a.png?k=1`)).toBe(`${ORIGIN}/api/mine/given/a.png?k=1`);
+});
 
 describe("studio view", () => {
   it("asks the API before loading the page and only shows it once loaded", async () => {

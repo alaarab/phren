@@ -58,3 +58,24 @@ unavailable, and starting one says so instead of opening a chat that fails.
 | The model server on … does not answer | Start it, and check that this computer reaches the address |
 | The model server wants a key | `phren model-server key` on the computer that starts the chat |
 | … is not loaded on … now | The server runs another model; choose that one |
+
+## Private chats
+
+A private chat talks to your own model and leaves nothing on the computer: no
+transcript, no log, no memory, no copy of a file you send. The words pass
+through the Hook and stay in the memory of a small process, which ends when you
+end the chat, when the Hook stops, or after 30 minutes without a screen. The
+chat has no tools, appears in no list, and runs only on the computer the model
+server is on. The Hook also gives up its crash image before the first private
+chat and until it is restarted; programs it starts in that time inherit this.
+
+What phren cannot promise:
+
+- The model server may keep what it is asked. phren does not check its log or
+  its cache, and says "unchecked".
+- The system may move memory to disk, as swap or when the computer sleeps to
+  disk. An encrypted disk covers both.
+- A hostile program running as your own user can read the memory of your other
+  programs, or put its own model server in place of yours.
+
+There are no private chats on Windows.
