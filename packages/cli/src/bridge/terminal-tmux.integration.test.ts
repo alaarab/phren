@@ -259,7 +259,8 @@ describe.skipIf(!binary || process.platform === "win32")("tmux provider on a rea
     await refused(/paused/);
     expect(objects((await tmuxSnapshot(server)).panes).some(p => p.pane_id === pane)).toBe(true);
 
-    await type("kill -9 %1");
+    // The current job: it is number 2 when the shell had not yet reported the first one as ended.
+    await type("kill -9 %%");
     expect(await until(work, value => value === undefined)).toBeUndefined();
     await close();
     expect((await until(() => tmuxSnapshot(server), s => !objects(s.panes).some(p => p.pane_id === pane))).panes).not.toContainEqual(expect.objectContaining({ pane_id: pane }));
