@@ -53,6 +53,22 @@ it("records the Windows command pid and counts a surviving child by parent pid",
   } finally { Object.defineProperty(process, "platform", platform); }
 });
 
+it("does not count a Windows process that names an earlier holder of the number as its parent", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const since = Date.UTC(2027, 0, 2, 8, 15, 24), ticks = (ms: number) => String(BigInt(since + ms) * 10_000n + 621_355_968_000_000_000n);
+  try {
+    // One that came with the computer's start, whose parent's number the command got later.
+    vi.mocked(execFileSync).mockReturnValue(`720 712 ${ticks(-668_000)}\r\n`);
+    expect(groupRemaining(712, false, undefined, since)).toBe(false);
+    vi.mocked(execFileSync).mockReturnValue(`720 712 ${ticks(-668_000)}\r\n5480 712 ${ticks(300)}\r\n`);
+    expect(groupRemaining(712, false, undefined, since)).toBe(true);
+    // The clock may have been set a little meanwhile.
+    vi.mocked(execFileSync).mockReturnValue(`5480 712 ${ticks(-1_000)}\r\n`);
+    expect(groupRemaining(712, false, undefined, since)).toBe(true);
+  } finally { Object.defineProperty(process, "platform", platform); }
+});
+
 it("reads a Windows process and the boot in one call, keeps the boot, and asks again after no answer", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "win32" });

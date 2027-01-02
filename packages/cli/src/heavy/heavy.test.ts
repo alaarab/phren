@@ -568,6 +568,18 @@ it.each(["boot", "start"])("checks surviving work on wrapper %s mismatch", async
   } finally { probe.mockRestore(); held.release(); }
 }, 90_000);
 
+it("asks for the group of a command that was too short to be read only since its start", async () => {
+  const held = await pool().take("short", { fleet: true });
+  const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(false), start = vi.spyOn(groups, "processStart").mockReturnValue(undefined);
+  try {
+    held.setGroup(712)();
+    const startedAt = JSON.parse(fs.readFileSync(path.join(temp!.path, "heavy", held.id + ".json"), "utf8")).startedAt;
+    expect(startedAt).toBeGreaterThan(0);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+    expect(probe).toHaveBeenCalledWith(712, false, undefined, startedAt);
+  } finally { probe.mockRestore(); start.mockRestore(); held.release(); }
+});
+
 it.each(["released", "open pipes"])("expires a daemon in both pools ten minutes after exit (%s) and reports the release", async mode => {
   const held = await pool().take("daemon", { fleet: true });
   const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(true);

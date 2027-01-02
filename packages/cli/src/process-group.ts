@@ -96,16 +96,23 @@ function linuxGroup(pid: number, includeLeader: boolean) {
   return live || (unknown ? undefined : false);
 }
 
+/** A wall clock time as Windows writes a process's creation, two seconds earlier for a clock that is not exact. */
+const windowsTicks = (ms: number) => String(BigInt(Math.floor(ms) - 2_000) * 10_000n + 621_355_968_000_000_000n);
+
 /** Unknown is distinct from gone. Tickets can wait out an unreadable group,
- * but signal forwarding needs positive evidence. */
-export function groupRemaining(pid: number, includeLeader = false, start?: string): boolean | undefined {
+ * but signal forwarding needs positive evidence. `since` is when the group was
+ * started at the earliest: Windows gives a number out again while children of
+ * its last holder still name it as their parent, some of them as long as the
+ * computer runs. A leader that ended before its `start` was read has only that. */
+export function groupRemaining(pid: number, includeLeader = false, start?: string, since?: number): boolean | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 1) return false;
   if (process.platform === "win32") {
     try {
       const { rows } = windowsProcesses(pid);
       const leader = rows.find(row => row.pid === pid);
       if (leader) return includeLeader && (!start || start === leader.start);
-      return rows.some(row => row.parent === pid && (!start || row.start >= start));
+      const earliest = start ?? (since ? windowsTicks(since) : undefined);
+      return rows.some(row => row.parent === pid && (!earliest || row.start >= earliest));
     } catch { return undefined; }
   }
   try { process.kill(-pid, 0); } catch (error) {

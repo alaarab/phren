@@ -104,7 +104,7 @@ function heldByOwner(ticket: QueueTicket, file: string, isAlive: (pid: number) =
     return false;
   }
   if (live && !ticket.groupOnly) return true;
-  return groupRemaining(ticket.pgid!, !ticket.groupOnly, ticket.groupStart) !== false;
+  return groupRemaining(ticket.pgid!, !ticket.groupOnly, ticket.groupStart, ticket.startedAt) !== false;
 }
 
 /** Tickets of a pool, with dead holders' and waiters' tickets removed. */
@@ -226,7 +226,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   };
   const release = () => {
     clearInterval(heartbeat);
-    if (ticket.pgid && groupRemaining(ticket.pgid, false, ticket.groupStart) !== false) {
+    if (ticket.pgid && groupRemaining(ticket.pgid, false, ticket.groupStart, ticket.startedAt) !== false) {
       if (!ticket.groupOnly) exited();
       return;
     }
