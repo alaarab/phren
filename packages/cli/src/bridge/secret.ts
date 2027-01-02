@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { readdir, readlink } from "node:fs/promises";
-import { readlinkSync } from "node:fs";
+import { mkdtemp, open, readdir, readFile, readlink, rmdir, unlink } from "node:fs/promises";
+import { constants, readlinkSync, writeSync } from "node:fs";
 import { request, type IncomingMessage, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "./probe-processes.js";
 import { bridgeRoot, object, type Json } from "./protocol.js";
@@ -20,9 +21,10 @@ import {
  * A secret typed on the phone, handed to one command's stdin.
  *
  * `phren secret-exec [--prompt <text>] [--plist <key> [--field K=V]...] -- <command...>`
- * starts the command with a fresh pipe on its stdin, then runs the Hook's
- * askpass script (`<bridge>/askpass --secret-exec`) with its stdout on that
- * same pipe and closes its own copy. The askpass helper asks the Hook over
+ * has /bin/sh pipe the Hook's askpass script (`<bridge>/askpass
+ * --secret-exec`) into the command. The shell makes that pipe because node
+ * cannot: what node calls a pipe is a pair of sockets, and the Hook could not
+ * look up who reads it. The askpass helper asks the Hook over
  * agent.sock, as `sudo -A`'s does, and writes what the phone sends (one line,
  * or a plist with the secret under `<key>`) into the pipe. The agent that ran
  * secret-exec never holds the pipe, so the secret reaches the command and
@@ -45,6 +47,8 @@ import {
 export const SECRET_FLAG = "--secret-exec";
 export const MAX_SECRET_PENDING = 4;
 export const SECRET_SPEC_ENV = "PHREN_SECRET_SPEC";
+/** A named pipe the helper holds as fd 3: a byte on it says the command got its secret, its end says the helper is gone. */
+export const SECRET_TOLD_ENV = "PHREN_SECRET_TOLD";
 
 /** How the secret is written to the command's stdin. */
 export interface SecretSpec { prompt?: string; format: "line" | "plist"; key?: string; fields?: Record<string, string> }
@@ -246,7 +250,7 @@ export class SecretBroker {
     const spec = secretSpec(body.spec);
     if (!spec) { respond({ status: 400, error: "phren secret-exec sent an invalid request." }); return none; }
     // Push is not used: an app that predates secrets would show this as sudo.
-    if (this.watchers === 0) { respond({ status: 503, error: "No phone can answer right now. Open Phren on your phone (an app that supports secret-exec)." }); return none; }
+    if (this.watchers === 0) { respond({ status: 503, error: "No phone can answer right now. The request shows only in a Phren app that is connected to this computer: open it there, then run this again." }); return none; }
     if (this.pending.size >= MAX_SECRET_PENDING) { respond({ status: 429, error: "Too many secret requests are waiting for the phone." }); return none; }
     const verified = await (this.options.verify ?? defaultVerify)(Number(body.pid), hookFd, deliveryFrom(body.delivery));
     if ("refused" in verified) { respond({ status: 400, error: verified.refused }); return none; }
@@ -271,7 +275,7 @@ export class SecretBroker {
       clearTimeout(entry.timer); this.pending.delete(view.id); this.changed();
       void Promise.resolve(reply).catch(() => ({ status: 410, error: "askpass went away." })).then(respond);
     };
-    const timer = setTimeout(() => finish({ status: 408, error: "No answer from the phone in time." }), hold);
+    const timer = setTimeout(() => finish({ status: 408, error: "No answer from the phone in time. The request showed only in a Phren app that is connected to this computer." }), hold);
     this.pending.set(view.id, { view, respond: finish, deliver: verified.deliver, timer });
     this.changed();
     return { cancel: () => { const entry = this.pending.get(view.id); if (!entry) return; clearTimeout(entry.timer); this.pending.delete(view.id); this.changed(); } };
@@ -354,6 +358,7 @@ export async function secretAskpass(env: NodeJS.ProcessEnv = process.env): Promi
     try {
       await new Promise<void>((resolve, reject) => process.stdout.write(payload, error => error ? reject(error) : resolve()));
     } catch { process.stderr.write("phren secret-exec: the command closed its input.\n"); return 1; } finally { payload.fill(0); }
+    if (env[SECRET_TOLD_ENV]) try { writeSync(3, "1"); } catch { return 1; }
     return 0;
   } finally { listener?.close(); }
 }
@@ -389,6 +394,12 @@ export function secretExecArgs(args: string[]): { spec: SecretSpec; command: str
 const signalCode = (code: number | null, signal: NodeJS.Signals | null) =>
   code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGHUP: 1 } as Record<string, number>)[signal] ?? 1) : 1);
 
+/** The helper's stdout is the command's stdin, as one real pipe, and each
+ * replaces its shell, so both are children of this one alone. $0 is the script. */
+const SECRET_PIPELINE = "{ unset NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH; "
+  + `exec /bin/sh "$0" ${SECRET_FLAG} </dev/null 3>"$${SECRET_TOLD_ENV}"; } `
+  + `| { unset ${SECRET_SPEC_ENV} ${SECRET_TOLD_ENV}; exec "$@"; }; exit $?`;
+
 /** `phren secret-exec`. Exits with the command's status, or 1 when the
  * secret was not given (the command is stopped then). */
 export async function runSecretExec(args: string[], options: { script?: string } = {}): Promise<number> {
@@ -397,24 +408,27 @@ export async function runSecretExec(args: string[], options: { script?: string }
   const { spec, command } = secretExecArgs(args);
   const script = options.script ?? askpassPath();
   if (!options.script && !askpassInstalled()) throw new Error("Phren Hook's askpass helper is missing. Run phren bridge install.");
-  const child = spawn(command[0], command.slice(1), { stdio: ["pipe", "inherit", "inherit"] });
-  const exited = new Promise<number>(resolve => {
-    child.on("error", error => { process.stderr.write(`phren secret-exec: ${error.message}\n`); resolve(127); });
-    child.on("exit", (code, signal) => resolve(signalCode(code, signal)));
-  });
-  child.stdin!.on("error", () => {});
-  // The helper writes straight into the command's stdin; this process keeps no copy of that pipe.
-  const env: NodeJS.ProcessEnv = { ...process.env, [SECRET_SPEC_ENV]: JSON.stringify(spec) };
-  for (const name of ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"]) delete env[name];
-  const helper = spawn("/bin/sh", [script, SECRET_FLAG], { stdio: ["ignore", child.stdin!, "inherit"], env });
-  child.stdin!.destroy();
-  const helped = await new Promise<number>(resolve => {
-    helper.on("error", () => resolve(1));
-    helper.on("exit", (code, signal) => resolve(signalCode(code, signal)));
-  });
-  if (helped !== 0 && child.exitCode === null && child.signalCode === null) await stopTree(child.pid);
-  const code = await exited;
-  return helped !== 0 ? 1 : code;
+  const folder = await mkdtemp(path.join(tmpdir(), "phren-secret-")), told = path.join(folder, "told");
+  try {
+    await exec("mkfifo", ["-m", "600", told], { timeout: 5_000 });
+    // Waits until the helper opens it, and answers once the helper has let go.
+    const helped = readFile(told, "utf8").then(said => said === "1", () => false);
+    const child = spawn("/bin/sh", ["-c", SECRET_PIPELINE, script, ...command], { stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, [SECRET_SPEC_ENV]: JSON.stringify(spec), [SECRET_TOLD_ENV]: told } });
+    const exited = new Promise<number>(resolve => {
+      child.on("error", error => { process.stderr.write(`phren secret-exec: ${error.message}\n`); resolve(1); });
+      child.on("exit", (code, signal) => resolve(signalCode(code, signal)));
+    });
+    // A shell that ended before the helper opened the named pipe would leave that read waiting for good.
+    void exited.then(() => open(told, constants.O_RDWR | constants.O_NONBLOCK)).then(file => file.close()).catch(() => undefined);
+    const given = await helped;
+    if (!given && child.exitCode === null && child.signalCode === null) await stopTree(child.pid);
+    const code = await exited;
+    return given ? code : 1;
+  } finally {
+    await unlink(told).catch(() => undefined);
+    await rmdir(folder).catch(() => undefined);
+  }
 }
 
 const sendSignal = (pid: number, signal: NodeJS.Signals | 0): boolean => {
