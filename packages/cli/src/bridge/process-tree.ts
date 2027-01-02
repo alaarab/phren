@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { execProbe } from "./probe-processes.js";
 
-interface Row { parent: number; start: string; command: string }
+interface Row { parent: number; start: string; command: string; /** On a processor, or next in line for one: a shell at its prompt sleeps. */ computing?: boolean }
 
 /** One snapshot keeps parentage even if TERM immediately orphans a child. */
 export async function processTable(): Promise<Map<number, Row>> {
@@ -11,7 +11,7 @@ export async function processTable(): Promise<Map<number, Row>> {
   for (const line of stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+((?:\S+\s+){4}\S+)\s+(.+)$/.exec(line);
     if (m && !m[3].startsWith("Z")) table.set(Number(m[1]), {
-      parent: Number(m[2]), start: m[4].replace(/\s+/g, " "), command: m[5].split("/").pop()!,
+      parent: Number(m[2]), start: m[4].replace(/\s+/g, " "), command: m[5].split("/").pop()!, computing: m[3].startsWith("R"),
     });
   }
   if (!table.has(process.pid)) throw new Error("Could not inspect the process tree.");
