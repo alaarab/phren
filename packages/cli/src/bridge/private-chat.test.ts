@@ -133,8 +133,10 @@ describe.skipIf(process.platform === "win32" || !existsSync(bundle))("a private 
   });
   const chat = (route: string, data: Json = {}) => api(`/v1/private-chat/${route}`, data);
   async function startHook() {
-    // As on a computer that keeps crash images: the Hook may write one until it gives that up itself.
-    hook = spawn("/bin/sh", ["-c", 'ulimit -S -c "$(ulimit -H -c)"; exec "$@"', "sh", process.execPath, bundle, "serve"], { env: { PATH: process.env.PATH, HOME: root, TMPDIR: path.join(root, "tmp"), XDG_CONFIG_HOME: path.join(root, ".config"), XDG_STATE_HOME: path.join(root, ".state"),
+    // On Linux as on a computer that keeps crash images: the Hook may write one until it gives that up itself.
+    // Elsewhere a running program cannot give it up, so there it starts as the system does, without.
+    const images = process.platform === "linux" ? '"$(ulimit -H -c)"' : "0";
+    hook = spawn("/bin/sh", ["-c", `ulimit -S -c ${images}; exec "$@"`, "sh", process.execPath, bundle, "serve"], { env: { PATH: process.env.PATH, HOME: root, TMPDIR: path.join(root, "tmp"), XDG_CONFIG_HOME: path.join(root, ".config"), XDG_STATE_HOME: path.join(root, ".state"),
       XDG_CACHE_HOME: path.join(root, ".cache"), PHREN_PATH: path.join(root, ".phren"), PHREN_BRIDGE_HOME: home(), PHREN_HERDR_HOME: path.join(root, "herdr"), NODE_ENV: "test" }, stdio: ["ignore", "pipe", "pipe"] });
     for (const stream of [hook.stdout!, hook.stderr!]) stream.on("data", bytes => log += bytes);
     await until(() => api("/v1/health").then(answer => answer.status === 200, () => false), 30_000);
