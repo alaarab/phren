@@ -146,3 +146,10 @@ test("leaving the page ends it, and the page comes back without it", async ({ pa
   await expect(page.locator("#list-new")).toBeVisible();
   clean(await page.content()); clean(await kept(page));
 });
+
+test("an open chat without a message waits for news instead of asking on and on", async ({ page }) => {
+  await start(page);
+  await page.waitForTimeout(900);
+  expect(count("read")).toBeGreaterThan(0);
+  expect(count("read")).toBeLessThanOrEqual(2);
+});

@@ -11,8 +11,9 @@ import { timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
-import type { HookRequest, MergedOverview, StartServer, TerminalSession } from "./contract.js";
+import type { Computer, HookRequest, MergedOverview, StartServer, TerminalSession } from "./contract.js";
 import { ACTIONS, loadKeyConfig } from "./keys-config.js";
+import { masterPids } from "./hosts.js";
 import { linkComputer, revokeComputer } from "./keys.js";
 import { nodeExtensionsEnabled, rehStatus, setNodeExtensionsEnabled, stopReh } from "./reh.js";
 import { isolation } from "./reh-sandbox.js";
@@ -335,8 +336,10 @@ async function listenPreferred(v4: Server, v6: Server, port: number, prefer?: nu
   return listenLoopback(v4, v6, port);
 }
 
-async function keepsNoCrashImage(): Promise<boolean> {
-  return await noCrashImage() && noCrashImageOf(await childrenOf(["ssh", "socat", "nc"]));
+/** This process first, so that what it starts from now on inherits it; then the connections that are opening, then the open ones. */
+async function keepsNoCrashImage(computer: Computer): Promise<boolean> {
+  return await noCrashImage() && await noCrashImageOf(await childrenOf(["ssh"]))
+    && await masterPids(computer).then((pids) => noCrashImageOf(pids), () => false);
 }
 
 export const startServer: StartServer = async (o) => {
@@ -1004,11 +1007,12 @@ export const startServer: StartServer = async (o) => {
         }
         try {
           // The words of a private chat pass through here and the connection to its computer.
-          if (parsed.hookPath === "/v1/private-chat/start" && !await keepsNoCrashImage()) {
+          if (parsed.hookPath === "/v1/private-chat/start" && !await keepsNoCrashImage(computer)) {
             sendJson(res, { error: "This app cannot promise that a crash writes nothing of the chat to disk, so there are no private chats in it.", code: "private-chat-system" }, 409);
             return;
           }
           const hookRes = await proxyRequest(computer, req.method ?? "GET", parsed.hookPath + url.search, body, controller.signal);
+          if (parsed.hookPath.startsWith("/v1/private-chat/")) rememberPrivateChat(computer, parsed.hookPath, body, hookRes);
           if (controller.signal.aborted) return;
           res.writeHead(hookRes.status, {
             "Content-Type": headerValue(hookRes.headers, "content-type") ?? "application/json; charset=utf-8",
@@ -1100,7 +1104,18 @@ export const startServer: StartServer = async (o) => {
   // (on {{uuid}}.localhost) may load its worker from this origin.
   const url = `http://localhost:${boundPort}/?token=${encodeURIComponent(o.token)}`;
 
+  /** Private chats started through here, by key: they end with the app, also when the page's own last call is lost. */
+  const privateChats = new Map<string, Computer>();
+  const rememberPrivateChat = (computer: Computer, route: string, body: unknown, answer: { status: number; body: Buffer }) => {
+    const key = (value: unknown) => String((value as { key?: unknown } | undefined)?.key ?? "");
+    if (route === "/v1/private-chat/start" && answer.status === 200) privateChats.set(key(JSON.parse(answer.body.toString("utf8"))), computer);
+    else if (answer.status === 410 || (route === "/v1/private-chat/end" && answer.status === 200)) privateChats.delete(key(body));
+  };
+  const endPrivateChats = () => Promise.all([...privateChats].map(([key, computer]) =>
+    o.hookRequest(computer, "POST", "/v1/private-chat/end", { key }, AbortSignal.timeout(1_500)).catch(() => undefined)));
+
   const close = async () => {
+    await endPrivateChats();
     for (const ws of liveSockets) ws.terminate();
     liveSockets.clear();
     overviewSockets.clear();

@@ -70,7 +70,7 @@ export function createPrivateTalk({ computer, started, post = hookPost, onChange
 
   async function follow(mine) {
     while (following === mine && !talk.ended) {
-      try { take(await call("read", { after: revision, wait: revision > 0 }, { signal: mine.signal })); }
+      try { take(await call("read", { after: revision, wait: true }, { signal: mine.signal })); }
       catch (error) {
         if (following !== mine) return;
         if (isOver(error)) return over();

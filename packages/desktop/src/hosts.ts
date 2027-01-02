@@ -230,6 +230,23 @@ export async function closeMasters(c: Computer): Promise<void> {
   }
 }
 
+/** The processes that hold the open shared connections to `c`. OpenSSH puts a master in the background, out of this
+ * process's children, so each open slot is asked for its own. Throws when a slot that answers does not say. */
+export async function masterPids(c: Computer): Promise<number[]> {
+  if (c.local || c.wsl || WINDOWS) return [];
+  const pids = await Promise.all([0, 1, 2, 3].map(async slot => {
+    if (!existsSync(controlPath(c, slot))) return [];
+    const argv = masterExitArgs(c, slot);
+    const said = await exec("ssh", [...argv.slice(0, -1), "check"], { timeout: 5_000 }).then(result => result.stderr + result.stdout, error => String(error.stderr ?? ""));
+    const pid = /\(pid=(\d+)\)/.exec(said);
+    if (pid) return [Number(pid[1])];
+    // What a master that has just gone leaves behind.
+    if (/Connection refused|No such file/i.test(said)) return [];
+    throw new Error("An open connection did not say which process holds it.");
+  }));
+  return pids.flat();
+}
+
 /** What one set of ControlMaster slots is shared by: the identity and the
  * destination, not the display name, so two names for one host and key share
  * a channel pool just as they share masters. */

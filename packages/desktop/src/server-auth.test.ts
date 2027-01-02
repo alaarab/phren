@@ -125,6 +125,24 @@ afterEach(async () => {
 });
 
 describe("server host and auth", () => {
+  it.skipIf(process.platform === "win32")("ends the private chats it started when it closes, and no others", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    let started = 0;
+    const h = await startHarness(false, async (_c, _method, path, body) => {
+      calls.push({ path, body });
+      const answer = path.endsWith("/start") ? { key: `key-${++started}` } : {};
+      return { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(answer)) };
+    });
+    const post = (route: string, body: unknown) => fetch(`http://127.0.0.1:${h.port}/hosts/This%20computer/v1/private-chat/${route}`, {
+      method: "POST", headers: cookieHeaders({ "Content-Type": "application/json", "X-Phren-Desktop": "1", Origin: `http://localhost:${h.port}` }), body: JSON.stringify(body) });
+    expect((await post("start", {})).status).toBe(200);
+    expect((await post("start", {})).status).toBe(200);
+    expect((await post("end", { key: "key-1" })).status).toBe(200);
+    calls.length = 0;
+    await h.close();
+    expect(calls).toEqual([{ path: "/v1/private-chat/end", body: { key: "key-2" } }]);
+  });
+
   it("rejects a foreign Host with 421 and serves a loopback Host", async () => {
     const h = await startHarness();
     const bad = await rawRequest({
