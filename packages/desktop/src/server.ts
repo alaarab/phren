@@ -1,5 +1,5 @@
 // HTTP + WebSocket server for the Phren desktop phase 0 spike.
-import { childrenCalled, noCrashImage, noCrashImageOf } from "@phren/cli/bridge/crash-image";
+import { childrenOf, noCrashImage, noCrashImageOf } from "@phren/cli/bridge/crash-image";
 import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
@@ -336,7 +336,7 @@ async function listenPreferred(v4: Server, v6: Server, port: number, prefer?: nu
 }
 
 async function keepsNoCrashImage(): Promise<boolean> {
-  return await noCrashImage() && noCrashImageOf(await childrenCalled(["ssh", "socat", "nc"]));
+  return await noCrashImage() && noCrashImageOf(await childrenOf(["ssh", "socat", "nc"]));
 }
 
 export const startServer: StartServer = async (o) => {
