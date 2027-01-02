@@ -18,4 +18,5 @@ jobs:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - run: pnpm exec vitest run packages/cli/src/bridge/screenview-windows.test.ts --maxWorkers=2
