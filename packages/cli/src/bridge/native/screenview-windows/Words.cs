@@ -62,6 +62,7 @@ static class Words
             {
                 // A line break is Return and a tab is Tab; other control characters have no key.
                 if (char.IsControl(text[i]) && text[i] != '\n' && text[i] != '\t') throw new Broken("words");
+                // The JSON reader of Windows leaves no half letter; this holds should another one do.
                 if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) i++;
                 else if (char.IsSurrogate(text[i])) throw new Broken("words");
             }
