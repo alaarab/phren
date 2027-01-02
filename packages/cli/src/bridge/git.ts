@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
-import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
+import { fingerprint, git, gitHead, gitRoot, readEach, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
 import { questionShown, discoverHost } from "./git-discovery.js";
@@ -230,13 +230,41 @@ export function gitStatus(cwd: string, untrackedPath?: string): Promise<GitStatu
   return withGitReadDeadline(() => readGitStatus(cwd, untrackedPath));
 }
 
+/** The rows of a status with their line counts, and what they add up to. */
+async function statusRows(root: string, data: Awaited<ReturnType<typeof collect>>) {
+  const files: GitStatusFile[] = [];
+  for (const [file, status] of data.staged) {
+    if (files.length >= MAX_STATUS_ROWS) break;
+    files.push({ path: file, status: statusLetter(status), staged: true, ...(data.stagedStats.get(file) ?? UNKNOWN_COUNTS) });
+  }
+  for (const [file, status] of data.unstaged) {
+    if (files.length >= MAX_STATUS_ROWS) break;
+    files.push({ path: file, status: statusLetter(status), staged: false, ...(data.unstagedStats.get(file) ?? UNKNOWN_COUNTS) });
+  }
+  files.push(...await readEach(data.untracked.slice(0, MAX_STATUS_ROWS - files.length), async (file): Promise<GitStatusFile> => ({
+    path: file, status: "?", staged: false, ...(file.endsWith("/") ? { ...UNKNOWN_COUNTS, directory: true } : await untrackedCounts(root, file)),
+  })));
+  const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
+  return { files, truncated, countsComplete: !truncated && files.every(file => file.countsComplete === true),
+    totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
+    additions: files.reduce((total, file) => total + file.additions, 0), deletions: files.reduce((total, file) => total + file.deletions, 0) };
+}
+
+/** What is not committed yet, counted as a status counts it, without the Git host and the base branch. */
+function uncommittedWork(root: string): Promise<Json> {
+  return withGitReadDeadline(async () => {
+    const { data } = await withReviewIndex(root, () => collect(root));
+    const { totalFiles, additions, deletions, truncated, countsComplete } = await statusRows(root, data);
+    return { files: totalFiles, additions, deletions, truncated, countsComplete };
+  });
+}
+
 async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitStatus> {
   const root = await repository(cwd);
   treeCache.delete(root);
   const { data, indexTree } = await withReviewIndex(root, () => collect(root));
   const remote = data.upstream?.split("/")[0] || "origin";
-  const fallback = await defaultBranch(root, remote);
-  const host = await detectHost(root, data.branch);
+  const [fallback, host] = await Promise.all([defaultBranch(root, remote), detectHost(root, data.branch)]);
   const { apiHost } = await tokenDestination(root, host);
   host.apiHost = apiHost;
   if (untrackedPath !== undefined) {
@@ -258,32 +286,16 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     }))];
     data.staged.clear(); data.unstaged.clear();
   }
-  const files: GitStatusFile[] = [];
-  for (const [file, status] of data.staged) {
-    if (files.length >= MAX_STATUS_ROWS) break;
-    files.push({ path: file, status: statusLetter(status), staged: true, ...(data.stagedStats.get(file) ?? UNKNOWN_COUNTS) });
-  }
-  for (const [file, status] of data.unstaged) {
-    if (files.length >= MAX_STATUS_ROWS) break;
-    files.push({ path: file, status: statusLetter(status), staged: false, ...(data.unstagedStats.get(file) ?? UNKNOWN_COUNTS) });
-  }
-  for (const file of data.untracked) {
-    if (files.length >= MAX_STATUS_ROWS) break;
-    const directory = file.endsWith("/");
-    files.push({ path: file, status: "?", staged: false, ...(directory ? { ...UNKNOWN_COUNTS, directory: true } : await untrackedCounts(root, file)) });
-  }
+  const { files, truncated, countsComplete, totalFiles, additions, deletions } = await statusRows(root, data);
   for (const row of files) {
     if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
   }
-  const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
   const base = untrackedPath === undefined
     ? await baseChanges(root, remote, fallback, files.reduce((total, file) => total + (file.status === "?" ? file.additions : 0), 0)) : undefined;
-  return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated,
-    countsComplete: !truncated && files.every(file => file.countsComplete === true),
-    totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
+  return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated, countsComplete, totalFiles,
     branch: data.branch, upstream: data.upstream ?? null, ahead: data.ahead, behind: data.behind,
     staged: data.staged.size, unstaged: data.unstaged.size, untracked: data.untracked.length,
-    additions: files.reduce((total, file) => total + file.additions, 0), deletions: files.reduce((total, file) => total + file.deletions, 0), files,
+    additions, deletions, files,
     defaultBranch: fallback, ...(base === undefined ? {} : { base }), host };
 }
 
@@ -320,16 +332,17 @@ export async function gitLog(cwd: string, limit = 60, ref?: string): Promise<Jso
   } else {
     revision = await gitHead(root);
   }
-  const known = await remotes(root);
-  const output = revision ? await git(root, "log", "--decorate=short", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%cI%x00%D%x00%P", "-n", String(count), revision, "--") : "";
+  const [known, output, uncommitted] = await Promise.all([
+    remotes(root),
+    revision ? git(root, "log", "--decorate=short", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%cI%x00%D%x00%P", "-n", String(count), revision, "--") : "",
+    uncommittedWork(root),
+  ]);
   const commits: Json[] = [];
   for (const line of output.split("\n")) {
     if (!line) continue;
     const [sha, short, subject, author, date, spec, parents] = line.split("\0");
     commits.push({ sha, short, subject, author, date, refs: refEntries(spec ?? "", known), parents: (parents ?? "").split(" ").filter(Boolean) });
   }
-  const status = await gitStatus(root);
-  const uncommitted = { files: status.totalFiles, additions: status.additions, deletions: status.deletions, truncated: status.truncated, countsComplete: status.countsComplete };
   return { commits, uncommitted };
 }
 

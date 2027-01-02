@@ -2,6 +2,7 @@
 // that index through the Hook, per "Code index and search (phase 1c)".
 
 import { hookGet, hookPost } from "./api.js";
+import { repositories } from "./shell/resources.js";
 import { store } from "./shell/store.js";
 
 const lookups = new Map(); // computer + "\0" + repository -> { at, settled, result: Promise<{ project, available }> }
@@ -16,8 +17,8 @@ function remember(cache, key, value) {
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
 }
 
-async function lookUp(computer, repository) {
-  const { repos } = await hookGet(computer, "/v1/projects/repos");
+async function lookUp(computer, repository, force) {
+  const { repos } = await repositories.read(computer, { force });
   const entry = (repos || []).find((r) => r.directory === repository && r.registered);
   if (!entry) return NONE;
   const codeStatus = await hookGet(computer, "/v1/code/status", { project: entry.name });
@@ -39,7 +40,7 @@ export async function resolveProject(computer, target, repository) {
     const key = `${computer}\0${repository}`;
     const hit = lookups.get(key);
     if (hit && (!hit.settled || hit.settled.available || Date.now() - hit.at < NONE_MS)) return await hit.result;
-    const lookup = { at: Date.now(), settled: null, result: lookUp(computer, repository) };
+    const lookup = { at: Date.now(), settled: null, result: lookUp(computer, repository, Boolean(hit)) };
     remember(lookups, key, lookup);
     try { return lookup.settled = await lookup.result; }
     catch (error) { if (lookups.get(key) === lookup) lookups.delete(key); throw error; }

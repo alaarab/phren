@@ -18,6 +18,7 @@ import { sectionHandle, showSection } from "./shell/sections.js";
 import { prefetchTranscript, cancelPrefetch } from "./shell/transcript-prefetch.js";
 import { carriesFiles, createRowDrop, leftRow } from "./shell/row-drop.js";
 import { hookPost } from "./api.js";
+import { background } from "./shell/background-reads.js";
 import { age } from "./time.js";
 import { snoozes } from "./shell/snooze.js";
 import { muted } from "./shell/muted.js";
@@ -1034,7 +1035,7 @@ function syncPulls(sb, merged) {
     const row = rows.find((r) => r.computer === co.computer);
     if (!row) continue;
     sb.prInflight.add(co.computer);
-    hookPost(co.computer, "/v1/git/pulls", { target: row.child.target })
+    background(co.computer, () => hookPost(co.computer, "/v1/git/pulls", { target: row.child.target }))
       .then((res) => { sb.prCache.set(co.computer, { at: Date.now(), pulls: res && Array.isArray(res.pulls) ? res.pulls : [] }); requestRender(sb); })
       .catch(() => { sb.prCache.set(co.computer, { at: Date.now(), pulls: cached?.pulls ?? [] }); }) // keep the numbers it knew
       .finally(() => sb.prInflight.delete(co.computer));
