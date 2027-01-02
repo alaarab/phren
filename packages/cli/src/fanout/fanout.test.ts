@@ -3,7 +3,7 @@ import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fanoutChildren } from "../bridge/fanouts.js";
+import { fanoutChildren, livenessGone } from "../bridge/fanouts.js";
 import { makeTempDir } from "../test-helpers.js";
 import { defaultPolicy, pick } from "./picker.js";
 import { parseProviderErrors } from "./usage.js";
@@ -145,13 +145,31 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
     await vi.waitFor(async () => {
       expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "gone" }]);
     });
-    await expect(choose()).resolves.toMatchObject({ provider: "opencode" });
+    await vi.waitFor(() => expect(choose()).resolves.toMatchObject({ provider: "opencode" }));
     expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
     expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
   } finally {
     await cleanup();
   }
 }, 10_000);
+
+it.skipIf(process.platform === "win32")("counts a process that ends while it is looked up as gone", async () => {
+  temp = makeTempDir("fanout-vanish-");
+  const store = temp.path, bin = path.join(store, "bin");
+  const child = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
+  const ended = new Promise(resolve => child.once("exit", resolve));
+  try {
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(store, "computer-id"), "sample-computer");
+    // This ps ends the process it is asked about and then, like the real one, finds no row.
+    fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\nkill -9 ${child.pid}\nwhile kill -0 ${child.pid} 2>/dev/null; do sleep 0.02; done\nexit 1\n`, { mode: 0o755 });
+    const { job, manifest } = createJob({ store, provider: "codex", model: "test", label: "worker", worktree: store, prompt: "brief", reason: "test" });
+    const start = "Fri Jan 1 00:00:00 2027";
+    fs.writeFileSync(path.join(job, "liveness.json"), JSON.stringify({ v: 1, computer: "sample-computer", wrapperPid: child.pid, wrapperStart: start, childPid: child.pid, childStart: start, round: manifest.startedAt }));
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    expect(await livenessGone(job, manifest, { PHREN_BRIDGE_HOME: store })).toBe(true);
+  } finally { vi.unstubAllEnvs(); child.kill("SIGKILL"); await ended; }
+});
 
 it.skipIf(process.platform === "win32")("cancels a worker whose provider ignores SIGTERM", async () => {
   const { job, manifest, wrapper, pid, closed, cleanup, env } = await startFakeWorker({ slowPs: true });
