@@ -25,6 +25,8 @@ export interface WorktreeRemovalPreview {
   sessions: WorktreeRemovalSession[];
   removable: boolean;
   reason?: string;
+  /** While sessions are open: what would still refuse the removal once they have ended. */
+  after?: string;
 }
 
 /** A live pane, with the folder it is running in, considered for blocking. */
@@ -117,10 +119,8 @@ async function computePreview(cwd: string, worktree: unknown, context: WorktreeR
   // The removal command may only add --force for changes this preview shows;
   // a clean worktree is never forced and a lock is never overridden.
   const force = dirty.length > 0 || untracked > 0;
-  const reason = sessions.length > 0 ? "sessions-open"
-    : locked ? "locked"
-    : submodules.initialized && !force ? "initialized-submodules"
-    : undefined;
+  const held = locked ? "locked" : submodules.initialized && !force ? "initialized-submodules" : undefined;
+  const reason = sessions.length > 0 ? "sessions-open" : held;
   const removable = reason === undefined;
   const state = {
     repository: abs,
@@ -132,6 +132,7 @@ async function computePreview(cwd: string, worktree: unknown, context: WorktreeR
     sessions,
     removable,
     ...(reason ? { reason } : {}),
+    ...(held && reason !== held ? { after: held } : {}),
   };
   return { root, preview: { token: tokenFor(state), ...state } };
 }
