@@ -51,14 +51,9 @@ sealed class Session
     int tier = 1, wanted = 1, most = 3;
     bool wantsKey = true;
 
-    [STAThread]
-    static void Main(string[] words)
+    /// Lets a phone look: `screenview open`, started by the Hook.
+    public static void Open()
     {
-        // What a crash leaves behind must not hold a picture of the screen or a typed letter.
-        SetErrorMode(0x8003);
-        try { WerSetFlags(1); } catch (EntryPointNotFoundException) { }
-        if (words.Length != 1 || words[0] != "open") Environment.Exit(Bad);
-        Desktop.UsePixels();
         var session = new Session();
         try { session.Run(); }
         catch (Exception) { session.End("capture-failed", Failed); }
@@ -67,7 +62,7 @@ sealed class Session
     void Run()
     {
         entry = Entry.Read();
-        var lasting = entry == null ? null : Lasting.Find(entry.Id, entry.Helper);
+        var lasting = entry == null ? null : Lasting.Find(entry.KeyId, entry.Helper);
         if (lasting == null) { Refuse(Refusal, Off); return; }
         Seal.M2 asked;
         byte[] transcript;
@@ -462,7 +457,4 @@ sealed class Session
         }
         Send(kind, Seal.Join(Seal.Number(clock), body));
     }
-
-    [DllImport("kernel32.dll")] static extern int SetErrorMode(int mode);
-    [DllImport("kernel32.dll")] static extern int WerSetFlags(int flags);
 }

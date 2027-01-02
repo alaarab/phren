@@ -10,8 +10,11 @@ sealed class Entry
 {
     public sealed class Phone { public byte[] Key; public string Name; public bool Control; public long ViewSince, ControlSince; }
 
-    public Guid Id;
+    /// Another one after each switching on. `KeyId` names the helper's lasting key, which stays, so that the other phones know it again.
+    public Guid Id, KeyId;
     public byte[] Helper;
+    /// The folder of the program that belongs to this entry.
+    public string Program;
     public List<Phone> Phones = new List<Phone>();
     public long ViewSince { get { return Phones.Min(p => p.ViewSince); } }
     /// 0 when no phone may use mouse and keyboard.
@@ -34,7 +37,7 @@ sealed class Entry
             using (var phones = Trusted(mine, "Phones"))
             {
                 if (phones == null) return null;
-                var entry = new Entry { Id = Guid.ParseExact((string)mine.GetValue("Id"), "D"), Helper = (byte[])mine.GetValue("Helper") };
+                var entry = new Entry { Id = Guid.ParseExact((string)mine.GetValue("Id"), "D"), KeyId = Guid.ParseExact((string)mine.GetValue("KeyId"), "D"), Program = (string)mine.GetValue("Program"), Helper = (byte[])mine.GetValue("Helper") };
                 if (entry.Helper.Length != 65) return null;
                 var names = phones.GetSubKeyNames();
                 if (names.Length < 1 || names.Length > 16) return null;
@@ -76,6 +79,41 @@ sealed class Entry
             || (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 || ((int)rule.RegistryRights & ~reading) == 0);
     }
 
+    /// Writes this entry in place of the one before; only the administrator step can.
+    public void Write(string user)
+    {
+        var who = new RegistrySecurity();
+        who.SetAccessRuleProtection(true, false);
+        who.SetOwner(Administrators);
+        foreach (var full in new[] { Administrators, System }) who.AddAccessRule(new RegistryAccessRule(full, RegistryRights.FullControl, InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow));
+        who.AddAccessRule(new RegistryAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), RegistryRights.ReadKey, InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow));
+        using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        using (var phren = Own(machine, Root, who))
+        using (var screen = Own(phren, "Screen", who))
+        {
+            screen.DeleteSubKeyTree(user, false);
+            using (var mine = Own(screen, user, who))
+            {
+                mine.SetValue("Id", Id.ToString("D")); mine.SetValue("KeyId", KeyId.ToString("D")); mine.SetValue("Program", Program); mine.SetValue("Helper", Helper, RegistryValueKind.Binary);
+                // The phones come last: an entry without them is not whole and lets nobody look.
+                using (var phones = Own(mine, "Phones", who))
+                    for (int i = 0; i < Phones.Count; i++)
+                        using (var row = Own(phones, i.ToString(), who))
+                        {
+                            row.SetValue("Key", Phones[i].Key, RegistryValueKind.Binary); row.SetValue("Name", Phones[i].Name); row.SetValue("ViewSince", Phones[i].ViewSince, RegistryValueKind.QWord);
+                            if (Phones[i].Control) row.SetValue("ControlSince", Phones[i].ControlSince, RegistryValueKind.QWord);
+                        }
+            }
+        }
+    }
+    static RegistryKey Own(RegistryKey above, string name, RegistrySecurity who)
+    {
+        var key = above.CreateSubKey(name, RegistryKeyPermissionCheck.ReadWriteSubTree, who);
+        // One that was there already keeps its rights unless they are set again.
+        key.SetAccessControl(who);
+        return key;
+    }
+
     // What needs no administrator: ending it. It lies with the user's own settings, and can only take away.
 
     /// Whether the whole entry or this phone was ended at the computer since.
@@ -86,7 +124,7 @@ sealed class Entry
             var ended = notes == null ? null : notes.GetValue("Ended");
             if (ended == null) return false;
             var rows = ended as string[];
-            return rows == null || rows.Contains(Id.ToString("D")) || rows.Contains(Mark(phone));
+            return rows == null || rows.Contains(Id.ToString("D")) || phone != null && rows.Contains(Mark(phone));
         }
     }
     string Mark(byte[] phone) { return Id.ToString("D") + " " + string.Concat(phone.Select(b => b.ToString("x2"))); }
@@ -103,7 +141,7 @@ sealed class Entry
     }
 
     public const long StopMs = 300000;
-    static long Now { get { return (DateTime.UtcNow.Ticks - 621355968000000000) / 10000; } }
+    public static long Now { get { return (DateTime.UtcNow.Ticks - 621355968000000000) / 10000; } }
     /// Stop at the computer also holds for the programs that come after this one.
     public static void Stop() { using (var notes = Registry.CurrentUser.CreateSubKey(Ended)) notes.SetValue("StoppedUntil", Now + StopMs, RegistryValueKind.QWord); }
     public static bool Stopped()

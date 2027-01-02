@@ -1,12 +1,13 @@
 import { execFile, spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createECDH, createHash, createPrivateKey, createPublicKey, createSign, createVerify, diffieHellman, hkdfSync, sign, type KeyObject } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { screenCompilerWords, screenProgramSource, screenSwitchOnCommand } from "./screen-windows.js";
 
 /**
  * native/screenview-windows/PROTOCOL.md a second time, written apart from the helper's C#: it makes the values that
@@ -132,6 +133,29 @@ describe("the shared values for the whole screen of a Windows computer", () => {
   });
 });
 
+describe("the command that runs as administrator", () => {
+  const good = { source: "C:\\Users\\Some One\\AppData\\Local\\Phren\\screenview.cs", sha256: "a".repeat(64), user: "S-1-5-21-1-2-3-1001", id: "0123456789abcdef".repeat(2), mode: "control" as const };
+  it("checks the copy that only administrators can change, before it compiles and starts it", () => {
+    const command = screenSwitchOnCommand(good), at = (part: string) => { const index = command.indexOf(part); expect(index, part).toBeGreaterThan(-1); return index; };
+    const order = ["/d ", 'set "PATH=', "(md ", "(set COR_>nul", "(set COMPLUS_>nul", "(copy ", "certutil.exe", `findstr.exe /x /i /c:${good.sha256}`, "csc.exe", "switch-on S-1-5-21-1-2-3-1001"].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // Only the copy is hashed and compiled, and nothing starts a second cmd with the user's start commands.
+    expect(command.split(good.source).length).toBe(2);
+    expect(command).not.toMatch(/for \/f|powershell|%|(?<!\|)\|(?!\|)/i);
+    expect(command.length).toBeLessThan(8_000);
+  });
+  it("is not built from anything that could say more than it should", () => {
+    for (const bad of [{ source: 'C:\\a" & calc' }, { source: "C:\\%TEMP%\\x.cs" }, { source: "C:\\a&b.cs" }, { source: "\\\\server\\x.cs" }, { sha256: "a".repeat(63) }, { user: "S-1-5 & calc" }, { id: "../x" }, { mode: "all" as never }])
+      expect(() => screenSwitchOnCommand({ ...good, ...bad })).toThrow();
+  });
+  it("names one source that is the same on every computer", async () => {
+    const one = await screenProgramSource(), two = await screenProgramSource();
+    expect(one).toEqual(two);
+    expect(one.text).not.toContain("\r");
+    expect(one.text.match(/static void Main\(/g)).toHaveLength(1);
+  });
+});
+
 const compiler = path.join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
 /** A program that answers the helper's questions, for a computer without Windows' compiler. */
 const other = process.env.PHREN_SCREEN_CHECK;
@@ -158,9 +182,10 @@ describe.skipIf(!possible)("the Windows helper's own code", () => {
     if (other) return;
     const dir = await mkdtemp(path.join(tmpdir(), "phren-screen-"));
     try {
-      const sources = readdirSync(folder).filter(name => name.endsWith(".cs")).map(name => path.join(folder, name));
-      await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/unsafe", "/target:library", "/r:System.Numerics.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll", "/r:System.Web.Extensions.dll",
-        `/out:${path.join(dir, "screenview.dll")}`, ...sources], { timeout: 60_000 });
+      // The same one file and the same words as the administrator's command.
+      const source = path.join(dir, "screenview.cs");
+      writeFileSync(source, (await screenProgramSource()).text);
+      await promisify(execFile)(compiler, screenCompilerWords(path.join(dir, "screenview.exe"), source), { timeout: 60_000 });
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 90_000);
 

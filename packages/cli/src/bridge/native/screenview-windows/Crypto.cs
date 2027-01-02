@@ -134,15 +134,15 @@ sealed class Lasting : IDisposable
     public readonly byte[] Public;
 
     Lasting(CngKey key) { this.key = key; Public = Curve.Point(key.Export(CngKeyBlobFormat.EccPublicBlob)); }
-    static string Name(Guid entry) { return "Phren.Screen." + entry.ToString("D"); }
+    static string Name(Guid key) { return "Phren.Screen." + key.ToString("D"); }
 
-    /// The key that belongs to this entry and is the one written there, or null.
-    public static Lasting Find(Guid entry, byte[] expected)
+    /// The key an entry names, when it is the one written there, or null.
+    public static Lasting Find(Guid id, byte[] expected)
     {
         foreach (var store in Stores)
         {
             CngKey key;
-            try { if (!CngKey.Exists(Name(entry), store)) continue; key = CngKey.Open(Name(entry), store); }
+            try { if (!CngKey.Exists(Name(id), store)) continue; key = CngKey.Open(Name(id), store); }
             catch (CryptographicException) { continue; }
             if (key.Algorithm == CngAlgorithm.ECDsaP256)
             {
@@ -153,13 +153,13 @@ sealed class Lasting : IDisposable
         }
         return null;
     }
-    public static Lasting Make(Guid entry)
+    public static Lasting Make(Guid id)
     {
         CryptographicException last = null;
         foreach (var store in Stores)
             try
             {
-                return new Lasting(CngKey.Create(CngAlgorithm.ECDsaP256, Name(entry), new CngKeyCreationParameters { Provider = store, ExportPolicy = CngExportPolicies.None, KeyUsage = CngKeyUsages.Signing }));
+                return new Lasting(CngKey.Create(CngAlgorithm.ECDsaP256, Name(id), new CngKeyCreationParameters { Provider = store, ExportPolicy = CngExportPolicies.None, KeyUsage = CngKeyUsages.Signing }));
             }
             catch (CryptographicException error) { last = error; }
         throw last;

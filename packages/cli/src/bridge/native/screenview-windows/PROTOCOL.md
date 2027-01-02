@@ -123,14 +123,15 @@ The clock counts the milliseconds since this helper started, by a counter that n
 ## Where things lie
 
 - **The entry**: `HKEY_LOCAL_MACHINE\SOFTWARE\Phren\Screen\<SID of the Windows user>`, written only by the administrator
-  step: an id, H, and for each phone its key, name, right, and since when. The helper refuses it unless the owner of each
+  step: an id, H and the name of its key, and for each phone its key, name, right, and since when. The helper refuses it unless the owner of each
   key from `Phren` down is Administrators or SYSTEM and nobody else may write there.
 - **The program**: `Program Files\Phren`. In use it never runs as administrator.
 - **The helper's private key**: in Windows' key store, for this user, not exportable, in the TPM where there is one. Its
   public half must be the H of the entry. It can be misused on this computer, not carried away.
 - **Ending it** needs no administrator and works at once, also in a running session: a note that names the entry's id,
   looked at before every picture and every input. A program of the same user could delete the note, so the next
-  administrator step removes the entry too. Switching on again always makes a new id. The helper's window lists the
+  administrator step takes what was ended out of the entry too. Each switching on makes a new id. H stays as long as the
+  entry is not ended as a whole, so that the other phones know the computer again. The helper's window lists the
   phones, each with Remove.
 
 ## The administrator step
@@ -138,13 +139,14 @@ The clock counts the milliseconds since this helper started, by a counter that n
 1. Look first that Windows asks on its protected desktop: `EnableLUA` 1, `PromptOnSecureDesktop` 1 and
    `ConsentPromptBehaviorAdmin` not 0 (5 is what Windows comes with). Otherwise do not switch on, and say why.
 2. Raise `cmd.exe` of Windows itself, by its full path, with `/d` (no start commands of the user). Its command holds the
-   SHA-256 of each source file as this version of Phren ships it.
+   SHA-256 of the program's source, all files joined to one, as this version of Phren ships it.
 3. A raised program still gets the user's own environment, and .NET loads what some of its variables name. So the command
-   first clears `COR_*`, `CORECLR_*`, `COMPLUS_*`, `DOTNET_*` and `PSModulePath`, and sets `PATH`, `TEMP` and `TMP` to folders
-   only administrators can write.
-4. It copies the sources to a new folder in Program Files, checks the copies there, and compiles them there with
-   Windows' own compiler. Each computer compiles its own program, whose checksum is never the same twice; the sources'
-   is, and anybody can compare it with the published ones.
+   stops when a variable begins with `COR_` or `COMPLUS_`; it does not clear them, because a list of names would be
+   guessed, and going through them in `cmd` starts a second one without `/d`. It sets `PATH`, `TEMP` and `TMP` to folders only
+   administrators can write.
+4. It copies the source to a new folder in Program Files, checks the copy there, and compiles it there with
+   Windows' own compiler. Each computer compiles its own program, whose checksum is never the same twice; the source's
+   is, and anybody can compare it with the published one.
 5. Only then it starts the program from there. Windows' yes alone is not enough: this program now asks once who is there,
    for view as for control. It asks Windows Hello (face, finger or PIN) through Windows' own check
    (`UserConsentVerifier`, for its own window), and learns only yes or no. Where neither Hello nor a PIN is set up, nothing
