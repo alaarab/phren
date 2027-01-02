@@ -8,7 +8,9 @@ import { hookRequest } from "./client.js";
 import { removeAuthorizedKeys } from "./computers.js";
 import { forcedCommand } from "./install.js";
 import { phoneKeyLines, PhoneKeys } from "./phone-keys.js";
+import { pairedPhones } from "./owner-proof.js";
 import { bridgeRoot } from "./protocol.js";
+import { endScreenPolicyFor, type PolicyPlace } from "./screen-policy.js";
 
 const exec = promisify(execFile);
 export const UNPAIR_USAGE = "phren unpair [<number> | SHA256:<fingerprint> | --all | --notifications]";
@@ -112,7 +114,7 @@ export async function forgetPushRegistrations(root = bridgeRoot()): Promise<numb
 
 const deviceName = (key: PhoneKey) => key.device === "android" ? "Android phone" : "iPhone";
 
-export async function runUnpair(args: string[], options: { sshDirectory?: string; endConnections?: () => Promise<number>; forgetPush?: () => Promise<number> } = {}): Promise<number> {
+export async function runUnpair(args: string[], options: { sshDirectory?: string; endConnections?: () => Promise<number>; forgetPush?: () => Promise<number>; screenPlace?: PolicyPlace } = {}): Promise<number> {
   if (args.length > 1 || args[0] === "--help" || args[0] === "-h") { console.error(`Usage: ${UNPAIR_USAGE}`); return 1; }
   if (!["darwin", "linux"].includes(process.platform)) { console.error("phren unpair supports macOS and Linux."); return 1; }
   const forgetPush = async (): Promise<number> => {
@@ -145,6 +147,15 @@ export async function runUnpair(args: string[], options: { sshDirectory?: string
       : keys.filter(key => key.fingerprint === target);
   if (!chosen.length) { console.error(`No paired phone matches ${target}. Run phren unpair to list them.`); return 1; }
   const lines = new Set(chosen.map(key => key.line));
+  let screenFailed = false;
+  try {
+    if (await endScreenPolicyFor(new Set(pairedPhones([...lines].join("\n")).map(phone => phone.key)), options.screenPlace))
+      console.log("Viewing this computer's screen is off now, for every phone. For the phones that stay, run phren screen on at this computer.");
+  } catch (error) {
+    // The key still goes, and without it the phone sees nothing.
+    screenFailed = true;
+    console.error(`Could not switch off viewing this computer's screen (${(error as Error).message}). Run phren screen off before you pair this phone again.`);
+  }
   const removed = await removeAuthorizedKeys(line => lines.has(line), sshDirectory);
   if (!removed) { console.error("The key was already gone. Run phren unpair to list what is paired now."); return 1; }
   await new PhoneKeys().forget(phoneKeyLines([...lines].join("\n")).map(key => key.raw)).catch(error => console.error(`Could not update the list of phones that say yes for you (${(error as Error).message}).`));
@@ -158,5 +169,5 @@ export async function runUnpair(args: string[], options: { sshDirectory?: string
     console.error(`Could not end open connections (${(error as Error).message}). A connection the phone already had open may keep working until it drops; restart SSH or this computer to be sure.`);
     return 1;
   }
-  return forgetPush();
+  return Math.max(await forgetPush(), screenFailed ? 1 : 0);
 }

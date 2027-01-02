@@ -250,6 +250,14 @@ error. Typed text is never written, only its character count. The `wincap`,
 `wininput` and `winbadge` helpers compile into `<bridge>/native/` beside the
 simulator helpers. See [Mac windows](phren-hook.md#mac-windows-on-a-mac).
 
+`phren screen on` lets a paired phone view this Mac's whole screen, and with `--control` use its mouse and keyboard. macOS asks for
+the password and root writes `/Library/Application Support/Phren/screen-<uid>.json`
+(0644: the switch, the allowed phones' public keys and names); `phren screen off`
+removes it, `phren bridge uninstall` only switches it off. The Hook keeps `<bridge>/screen/` (folder 0700, files 0600): `log.jsonl`
+(time, phone, view or control), `stopped.json`, `off.json` and `announced.json`. The `screenview`
+helper compiles into `<bridge>/native/`. No picture is stored. See
+[The whole screen of a Mac](phren-hook.md#the-whole-screen-of-a-mac).
+
 The [studio](studio.md) is off until the owner writes `<bridge>/studio.json`. Then
 `<bridge>/studio/jobs/<id>/` (folder 0700, files 0600) holds one job's record,
 description, request and picture until the phone deletes it. A phone whose clock is

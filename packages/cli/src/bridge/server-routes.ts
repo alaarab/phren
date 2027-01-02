@@ -102,6 +102,7 @@ import { gitRoot, launchDirectory, repositoryBranch, webServers, withGitReadDead
 import { approvalDecisions, atomicInPrivateDir, BridgeError, bridgeRoot, type Json, MAX_FRAME, object, objects, PROTOCOL, provider, type Provider, serverName, type Target, targetFromURL, targetSchema, sessionId } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
 import { bootedSimulators, type SimulatorAction, simulatorAct, simulatorApps, simulatorDevices, simulatorScreenshot } from "./simulators.js";
+import { screenOwnerOnly, screenRoute } from "./screen-view.js";
 import { macWindowsAct, macWindowsList, macWindowsOwnerOnly, macWindowsRefusal, macWindowsRequestPermission, macWindowsSnapshot, macWindowsSupported } from "./mac-windows.js";
 import { panesByTab, tabActivityKey, type TabActivityStore } from "./tab-activity.js";
 import { childAgentTree, completionEntry, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader, withFinishTimes, workingChildAgents } from "./transcripts.js";
@@ -271,7 +272,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, ownerBrowser: 1, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, agentErrors: 1, shellClose: 1, shellJobs: 1, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1, privateChat: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, screenView: 1, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1, privateChat: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -309,8 +310,9 @@ async function codePackageStatus(store: string, enabled: boolean): Promise<Recor
   return code && from ? { loadedFrom: from } : { missing: true };
 }
 
-/** Owner-only actions need the paired phone's signature once it has signed one (owner-proof.ts). */
-const ownerProof = new OwnerProof();
+/** Owner-only actions need the paired phone's signature once it has signed one (owner-proof.ts).
+ * One for requests and stream upgrades: two would each take the other's marks for an earlier Hook's. */
+export const ownerProof = new OwnerProof();
 const bodyDigests = new WeakMap<IncomingMessage, string>();
 async function body(request: IncomingMessage, cap = 11_500_000): Promise<Json> {
   let size = 0; const chunks: Buffer[] = [];
@@ -729,6 +731,16 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const data = method === "POST" ? await body(request) : {};
         if (method === "POST") await ownerProof.check(request, url.pathname, data, bodyDigests.get(request));
         const answer = await ownerBrowserRoute(ctx.ownerBrowser, method, ownerRequest(request, data), data);
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
+      }
+      if (url.pathname.startsWith("/v1/screen/")) {
+        // The monitor of a view is part of its path, and a view opens only as a WebSocket (server.ts).
+        if (url.pathname !== "/v1/screen/status") throw new BridgeError(404, "Unknown Phren Hook route.");
+        if (request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
+        if (request.url?.includes("?")) throw new BridgeError(400, "This route takes no query.", { code: "screen-bad-request" });
+        const data = await body(request, 1_024);
+        screenOwnerOnly(ownerRequest(request, data));
+        const answer = await screenRoute(await ownerProof.signer(request, url.pathname, data, bodyDigests.get(request)), data);
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }
       if (url.pathname.startsWith("/v1/studio/")) {

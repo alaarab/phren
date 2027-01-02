@@ -26,6 +26,7 @@ vi.mock("node:fs/promises", async importOriginal => {
 });
 vi.mock("./transport.js", () => ({ health: state.health }));
 import { install, rollback, uninstall, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
+import { activeScreenPolicy, newScreenPolicy, type PolicyPlace } from "./screen-policy.js";
 import { planHookVersionPrune, pruneHookVersions } from "./install-versions.js";
 
 beforeEach(async () => {
@@ -807,6 +808,19 @@ it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("acce
   await uninstall();
   expect(state.exec.mock.calls.some(([, args]) => args.includes(platform === "linux" ? "show" : "print"))).toBe(true);
   expect(vi.mocked(console.log).mock.calls.flat().join(" ")).toContain("Hook stopped");
+});
+
+it.skipIf(process.platform === "win32")("switches viewing the screen off on uninstall and names the command that removes the setting", async () => {
+  state.exec.mockRejectedValue(Object.assign(new Error("absent"), { stderr: "Could not find service" }));
+  // This user stands in for root.
+  const top = path.join(state.home, "library");
+  await mkdir(top, { mode: 0o755 });
+  const place: PolicyPlace = { file: path.join(top, "screen.json"), owner: process.getuid!(), top, uid: process.getuid!() };
+  await writeFile(place.file, JSON.stringify(newScreenPolicy([{ key: Buffer.alloc(32, 1).toString("base64"), name: "Sample phone" }], place)), { mode: 0o644 });
+  expect(await activeScreenPolicy(place)).toBeDefined();
+  await uninstall(place);
+  expect(await activeScreenPolicy(place)).toBeUndefined();
+  expect(vi.mocked(console.log).mock.calls.flat().join(" ")).toContain("phren screen off");
 });
 
 it("checks systemd before changing files and explains rollback on a fresh machine", async () => {

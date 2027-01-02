@@ -20,6 +20,8 @@ const HEALTH_COLOR: Record<string, string> = {
 };
 const HEALTH_RANK: Record<string, number> = { stale: 2, decaying: 1, healthy: 0 };
 
+// The pane fades in where it stays: while it slid, a press on its narrow edge
+// handle landed beside it, on the canvas.
 const PANEL_CSS = `
 .phren-project-panel{
   position:absolute;right:58px;left:auto;top:64px;z-index:9;
@@ -32,7 +34,7 @@ const PANEL_CSS = `
   transition:left 180ms ease-out,top 180ms ease-out;
 }
 .phren-vscode-webview .phren-project-panel{left:16px;right:auto}
-@keyframes phren-pp-enter{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:translateX(0)}}
+@keyframes phren-pp-enter{from{opacity:0}to{opacity:1}}
 .phren-project-panel[hidden]{display:none}
 .phren-pp-head{
   display:flex;align-items:flex-start;gap:8px;padding:13px 14px 10px;

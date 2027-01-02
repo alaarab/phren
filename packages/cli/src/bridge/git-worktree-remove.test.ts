@@ -77,6 +77,28 @@ describe("safe worktree removal", () => {
     expect(preview.removable).toBe(true);
   });
 
+  it("keeps a checkout without a branch while its commits are on no branch", async () => {
+    const { root, beside, git } = await repository();
+    await git(beside, "switch", "-q", "--detach");
+    expect(await previewWorktreeRemoval(root, worktreeId(beside))).toMatchObject({ branch: null, removable: true });
+    await writeFile(path.join(beside, "work.txt"), "work\n");
+    await git(beside, "add", "."); await git(beside, "commit", "-qm", "only here");
+    const held = await previewWorktreeRemoval(root, worktreeId(beside));
+    expect(held).toMatchObject({ branch: null, dirty: [], removable: false, reason: "commits-on-no-branch" });
+    const sessions = [{ pane: "w1:p1", title: "agent", cwd: beside }];
+    expect(await previewWorktreeRemoval(root, worktreeId(beside), { sessions })).toMatchObject({ reason: "sessions-open", after: "commits-on-no-branch" });
+    await expect(removeWorktree(root, worktreeId(beside), held.token, held.repository)).rejects.toMatchObject({ status: 409 });
+    // Changed files allow --force; they never allow losing the commits.
+    await writeFile(path.join(beside, "work.txt"), "more\n");
+    expect(await previewWorktreeRemoval(root, worktreeId(beside))).toMatchObject({ removable: false, reason: "commits-on-no-branch" });
+    await git(beside, "checkout", "-q", "work.txt");
+    await git(beside, "branch", "kept");
+    const free = await previewWorktreeRemoval(root, worktreeId(beside));
+    expect(free.removable).toBe(true);
+    expect(await removeWorktree(root, worktreeId(beside), free.token, free.repository)).toEqual({ removed: true, branch: null });
+    expect((await git(root, "log", "-1", "--format=%s", "kept")).trim()).toBe("only here");
+  });
+
   it("names a submodule commit that no remote branch contains", async () => {
     const { root, beside, git } = await submoduleRepository();
     const sub = path.join(beside, "sub");
@@ -168,6 +190,7 @@ describe("safe worktree removal", () => {
     expect(preview.sessions).toEqual([{ pane: "p1", title: "Review bridge" }, { pane: "p3", title: "Nested worker" }]);
     expect(preview.removable).toBe(false);
     expect(preview.reason).toBe("sessions-open");
+    expect(preview.after).toBeUndefined();
     await expect(removeWorktree(root, worktreeId(beside), preview.token, preview.repository, { sessions }))
       .rejects.toMatchObject({ status: 409, details: { code: "worktree-not-removable", reason: "sessions-open" } });
     expect((await stat(beside)).isDirectory()).toBe(true);

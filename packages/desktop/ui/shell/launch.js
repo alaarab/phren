@@ -19,7 +19,7 @@ import { countOf } from "../text.js";
 const CSS_ID = "launch-styles";
 
 // ---------------------------------------------------------------- constants
-const HARNESS_ORDER = ["codex", "claude", "opencode", "copilot", "phren"];
+const HARNESS_ORDER = ["claude", "codex", "opencode", "copilot", "phren"];
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"]];
 const PERMISSIONS = [
   ["supervised", "Supervised"], ["auto-edits", "Auto edits"], ["auto", "Auto"], ["full-access", "Full access"],
@@ -131,7 +131,7 @@ function option(value, label) {
 /** `chat: true` is a quick chat: phren's own agent with `mode: "chat"` (no
  * tools; it answers from the project's memory), so the harness is fixed and
  * the role, permission and worktree fields are hidden. */
-async function open({ project = "", computer = "", store: initialStore = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false, private: startsPrivate = false } = {}) {
+async function open({ project = "", computer = "", store: initialStore = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false, private: startsPrivate = false, worktree = false } = {}) {
   const state = {
     project: (project ?? "").trim(),
     computer: computer ?? "",
@@ -140,7 +140,7 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
     model: "",
     effort: "medium",
     permission: "",
-    worktree: false,
+    worktree: Boolean(worktree),
     branch: "",
     account: "",
     role: role === "conductor" ? "conductor" : "agent",
@@ -304,14 +304,18 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
     void loadLocated(ui);
   });
 
-  worktreeToggle.addEventListener("change", () => {
-    state.worktree = worktreeToggle.checked;
+  const showBranch = () => {
     branchInput.hidden = !state.worktree;
     if (state.worktree && !state.branch) state.branch = `${state.project || "agent"}-agent`;
     if (state.worktree) branchInput.value = state.branch;
+  };
+  worktreeToggle.addEventListener("change", () => {
+    state.worktree = worktreeToggle.checked;
+    showBranch();
     refreshLaunch(ui);
   });
-  branchInput.hidden = true;
+  worktreeToggle.checked = state.worktree;
+  showBranch();
   branchInput.addEventListener("input", () => { state.branch = branchInput.value; refreshLaunch(ui); });
 
   launchBtn.addEventListener("click", () => void doLaunch(ui));
@@ -709,7 +713,7 @@ function firstUsable(ui, computer) {
     for (const kind of kinds) if (harnessUsable(harnesses, kind)) return kind;
     return "";
   }
-  return kinds.find((kind) => !out.has(kind)) ?? "codex";
+  return kinds.find((kind) => !out.has(kind)) ?? "claude";
 }
 
 function someUsable(harnesses) {

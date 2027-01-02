@@ -5,7 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { atomic, BridgeError, bridgeRoot, type Json } from "./protocol.js";
 import { OWNER_CONFIRM_HEADER } from "./owner-confirm.js";
-import { phoneKeyLines, PhoneKeys } from "./phone-keys.js";
+import { phoneKeyLines, PhoneKeys, type PhoneKey } from "./phone-keys.js";
 import { ownerRequest } from "./request-origin.js";
 import { STUDIO_ROUTES } from "./studio-config.js";
 
@@ -14,7 +14,8 @@ import { STUDIO_ROUTES } from "./studio-config.js";
  * authority, raising a pane's permission mode, making or stopping the
  * conductor, registering for this computer's alerts, linking computers,
  * controlling the Mac's windows (GET and POST), the owner's own browser
- * (start, stop and its live view), the studio, and closing an owner inbox row.
+ * (start, stop and its live view), the view of the whole screen, the studio,
+ * and closing an owner inbox row.
  *
  * Agents run as the same Unix user as the Hook, so no header or local file can
  * tell the owner's phone from an agent's `nc -U hook.sock`. The phone holds its
@@ -32,7 +33,7 @@ const ISSUE_WRITES = [
   "POST /v1/issues/create", "POST /v1/issues/edit", "POST /v1/issues/comment", "POST /v1/issues/claim", "POST /v1/issues/close",
 ];
 const STUDIO = STUDIO_ROUTES.map(route => `POST /v1/studio/${route}`);
-/** Read over and over while a video plays or is being made. Their nonces are
+/** Read over and over while a video plays or is being made; the screen view counts here too. Their nonces are
  * kept apart, so they cannot use up the table every other owner action shares. */
 const READ_ROUTES = new Set(["POST /v1/studio/file", "POST /v1/studio/job", "POST /v1/studio/jobs"]);
 const ROUTES = new Set([
@@ -64,17 +65,27 @@ const FRESH_ROUTES = new Set([...STUDIO, "POST /v1/browser/owner", "GET /v1/brow
 /** Phone routes that require proof on the action itself. */
 const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, ...STUDIO, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
+/** Everything below this path, known or not: the monitor is part of the path (screen-view.ts). */
+const SCREEN_PREFIX = "/v1/screen/";
+const isScreenRoute = (pathname: string) => pathname.startsWith(SCREEN_PREFIX);
+
 const payloadSchema = z.object({
   domain: z.literal(DOMAIN), nonce: z.string().uuid(), at: z.string().datetime({ offset: true }),
   method: z.enum(["POST", "DELETE", "GET"]), path: z.string().min(1).max(4096), body: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 const envelopeSchema = z.object({ payload: z.string().min(1).max(8192), signature: z.string().min(1).max(128), publicKey: z.string().min(1).max(64) }).strict();
 
-export const ownerProofRoute = (method: string | undefined, pathname: string) => ROUTES.has(`${method} ${pathname}`);
+export const ownerProofRoute = (method: string | undefined, pathname: string) => isScreenRoute(pathname) || ROUTES.has(`${method} ${pathname}`);
 export const bodyDigest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
 
 /** The keys of every paired phone. Which of them count is `PhoneKeys`' to say. */
 export const deviceKeys = (authorizedKeys: string): Set<string> => new Set(phoneKeyLines(authorizedKeys).map(key => key.raw));
+export interface PairedPhone { key: string; kind: "iphone" | "android" }
+const asPaired = (keys: PhoneKey[]): PairedPhone[] => keys.map(key => ({ key: key.raw, kind: key.device === "iPhone" ? "iphone" : "android" }));
+/** Every paired phone in this text, also one that waits for a yes. */
+export const pairedPhones = (authorizedKeys: string): PairedPhone[] => asPaired(phoneKeyLines(authorizedKeys));
+/** The paired phones that count as the owner's: only these may be allowed to see the screen. Throws when that cannot be read. */
+export const readOwnerPhones = async (): Promise<PairedPhone[]> => asPaired((await new PhoneKeys().read()).trusted);
 
 export interface OwnerProofOptions {
   root?: string;
@@ -137,14 +148,20 @@ export class OwnerProof {
    */
   async check(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, data: Json, digest: string | undefined,
     confirm?: () => Promise<void>): Promise<void> {
+    await this.signer(request, pathname, data, digest, confirm);
+  }
+
+  /** `check`, answering the key that signed; undefined when the request went ahead without a signature. */
+  async signer(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, data: Json, digest: string | undefined,
+    confirm?: () => Promise<void>): Promise<string | undefined> {
     if (!ownerProofRoute(request.method, pathname) || !ownerRequest(request, data)) return;
-    const strict = STRICT_ROUTES.has(`${request.method} ${pathname}`);
+    const screen = isScreenRoute(pathname), strict = screen || STRICT_ROUTES.has(`${request.method} ${pathname}`);
     const header = request.headers?.[OWNER_PROOF_HEADER];
     if (typeof header !== "string") {
       if (!strict && !(await this.isRequired())) return;
       // A terminal command asked to wait for the phone (owner-confirm.ts). The
       // phone's answer is itself a signed owner action, so it never waits.
-      if (confirm && !NO_CONFIRM_ROUTES.has(`${request.method} ${pathname}`) && request.headers?.[OWNER_CONFIRM_HEADER] === "wait" && pathname !== "/v1/owner-confirms/answer") return confirm();
+      if (confirm && !screen && !NO_CONFIRM_ROUTES.has(`${request.method} ${pathname}`) && request.headers?.[OWNER_CONFIRM_HEADER] === "wait" && pathname !== "/v1/owner-confirms/answer") { await confirm(); return undefined; }
       throw new BridgeError(403, "Confirm this on your paired phone: this action needs its signature.", { code: "owner-proof-required" });
     }
     const { raw, now } = await this.verify(header, request.method, pathname, digest);
@@ -153,6 +170,7 @@ export class OwnerProof {
       await atomic(this.file, JSON.stringify({ since: new Date(now).toISOString(), key: createHash("sha256").update(raw).digest("hex") }));
       this.required = true;
     }
+    return raw.toString("base64");
   }
 
   /** Phones that may say yes on this computer: none means nobody can. */
@@ -184,10 +202,11 @@ export class OwnerProof {
       this.newPhone?.(name);
       throw new BridgeError(403, "This phone is new on this computer. Say yes to it in Phren on a phone you paired before, then try again.", { code: "owner-phone-new" });
     }
-    const fresh = FRESH_ROUTES.has(`${method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
+    const screen = isScreenRoute(pathname);
+    const fresh = screen || FRESH_ROUTES.has(`${method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
     if (fresh && (at < this.started || at <= ((await this.earlierMarks()).get(phone) ?? 0))) throw refused();
     // The path is signed too, so a nonce cannot be used again through the other table.
-    const read = READ_ROUTES.has(`${method} ${pathname}`), seen = read ? this.reads : this.seen;
+    const read = screen || READ_ROUTES.has(`${method} ${pathname}`), seen = read ? this.reads : this.seen;
     // Every nonce lives equally long, so the oldest come first.
     for (const [nonce, until] of seen) { if (until >= now) break; seen.delete(nonce); }
     if (seen.has(payload.nonce)) throw refused();

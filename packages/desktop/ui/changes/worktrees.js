@@ -61,7 +61,7 @@ function changeSummary(old, fresh) {
   if (!old.removable && fresh.removable) parts.push('it can be removed now');
   return parts.join(', ') || 'its preview was refreshed';
 }
-function readPreview(value) {
+export function readPreview(value) {
   const p = {...value,dirty:value?.dirty || [],untracked:value?.untracked || 0,submodules:value?.submodules || [],sessions:value?.sessions || []};
   const size = text => typeof text === 'string' ? new TextEncoder().encode(text).length : Infinity;
   if ((p.repository != null && (!p.repository || size(p.repository)>4096)) || !p.token || size(p.token)>4096 || !p.path || size(p.path)>4096 || (p.branch != null && size(p.branch)>1000)
