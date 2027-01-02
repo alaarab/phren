@@ -169,4 +169,6 @@ export function openWorktreeWindow({ computer, target, root, project, show, star
   shut.focus();
   draw();
   void load();
+  // What the computer can do may be known only now; a question on screen keeps its focus.
+  store.capabilities(computer).then(() => { if (dialog.isConnected && !asking) draw(); }).catch(() => {});
 }
