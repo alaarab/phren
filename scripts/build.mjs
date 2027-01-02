@@ -59,7 +59,7 @@ function copySupplementalAssets(targetDir) {
     const nativeTarget = path.join(targetDir, "bridge/native");
     fs.mkdirSync(nativeTarget, { recursive: true });
     for (const entry of fs.readdirSync(nativeSource)) {
-      if (entry.endsWith(".swift")) fs.copyFileSync(path.join(nativeSource, entry), path.join(nativeTarget, entry));
+      if (entry.endsWith(".swift") || entry.endsWith(".py")) fs.copyFileSync(path.join(nativeSource, entry), path.join(nativeTarget, entry));
     }
   }
   for (const entry of fs.readdirSync(srcRoot)) {
@@ -184,6 +184,7 @@ try {
       WININPUT_SOURCE: swiftSource("wininput"),
       WINBADGE_SOURCE: swiftSource("winbadge"),
       SCREENVIEW_SOURCE: swiftSource("screenview"),
+      SCREENVIEW_LINUX_SOURCE: JSON.stringify(fs.readFileSync(path.join(srcRoot, "bridge/native/screenview-linux.py"), "utf8")),
       // The OpenCode transcript plugin rides inside the bundle too, so a copied
       // or relocated bundle still installs and updates it.
       OPENCODE_PLUGIN_SOURCE: JSON.stringify(fs.readFileSync(path.join(cliRoot, "plugins/opencode/phren-transcript.js"), "utf8")),

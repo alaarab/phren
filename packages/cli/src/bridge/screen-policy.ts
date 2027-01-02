@@ -9,7 +9,7 @@ import { atomicInPrivateDir, bridgeRoot } from "./protocol.js";
 
 /**
  * Whether phones may view this computer's whole screen, and which. Switched on
- * with `phren screen on` at the computer, behind macOS's own password prompt,
+ * with `phren screen on` at the computer, behind the system's own password prompt,
  * and kept in a file that belongs to root: a program of the same user can
  * neither write it, replace it nor add a phone to it without root.
  *
@@ -19,7 +19,7 @@ import { atomicInPrivateDir, bridgeRoot } from "./protocol.js";
  * protection against mistakes, not a lock.
  */
 export const SCREEN_PROTECTION = "mistakes";
-const FOLDER = "/Library/Application Support/Phren";
+const FOLDER = "/Library/Application Support/Phren", LINUX_FOLDER = "/etc/phren";
 const MAX_POLICY_BYTES = 65_536;
 
 const phoneName = z.string().min(1).max(40).refine(value => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && value.trim() === value, "A name is 1 to 40 characters.");
@@ -37,15 +37,16 @@ export interface PolicyPlace {
   top: string;
   uid: number;
 }
-export function policyPlace(uid = process.getuid?.() ?? 0): PolicyPlace {
-  return { file: path.join(FOLDER, `screen-${uid}.json`), owner: 0, top: "/", uid };
+export function policyPlace(uid = process.getuid?.() ?? 0, platform: NodeJS.Platform = process.platform): PolicyPlace {
+  return { file: path.posix.join(platform === "linux" ? LINUX_FOLDER : FOLDER, `screen-${uid}.json`), owner: 0, top: "/", uid };
 }
 
 /**
  * The policy, or undefined when there is none or its owner or modes would have
- * let this user write it. Access control lists do not show in modes and are not
- * read: `installCommand` takes them off the folder and the file, and only root
- * could add one again. One on a folder further up would go unnoticed.
+ * let this user write it. On a Mac, access control lists do not show in modes
+ * and are not read: `installCommand` takes them off the folder and the file, and
+ * only root could add one again. One on a folder further up would go unnoticed.
+ * On Linux what such a list allows shows as the group's rights.
  */
 export async function readScreenPolicy(place = policyPlace()): Promise<ScreenPolicy | undefined> {
   try {
@@ -113,8 +114,15 @@ export function newScreenPolicy(phones: ScreenPhone[], place = policyPlace(), no
 const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** What root runs. The content travels in the command itself: a file of this user could change under it. */
-export function installCommand(policy: ScreenPolicy, place = policyPlace()): string {
+export function installCommand(policy: ScreenPolicy, place = policyPlace(), platform: NodeJS.Platform = process.platform): string {
   const folder = quoted(path.dirname(place.file)), content = Buffer.from(JSON.stringify(policy)).toString("base64");
+  if (platform === "linux") {
+    return [
+      "set -e", "umask 022", `d=${folder}`, `/bin/mkdir -p "$d"`, `test ! -L "$d"`, `/bin/chown root:root "$d"`, `/bin/chmod 755 "$d"`,
+      `t=$(/bin/mktemp "$d/.screen.XXXXXXXX")`, `/bin/echo ${content} | /bin/base64 -d > "$t"`, `/bin/chown root:root "$t"`, `/bin/chmod 644 "$t"`,
+      `/bin/mv -f "$t" ${quoted(place.file)}`,
+    ].join("; ");
+  }
   return [
     "set -e", "umask 022", `d=${folder}`, `/bin/mkdir -p "$d"`, `test ! -L "$d"`,
     `/usr/sbin/chown root:wheel "$d"`, `/bin/chmod -N "$d" || true`, `/bin/chmod 755 "$d"`,
@@ -127,9 +135,15 @@ export function installCommand(policy: ScreenPolicy, place = policyPlace()): str
 export function removeCommand(place = policyPlace()): string { return `/bin/rm -f ${quoted(place.file)}`; }
 
 export type AdminResult = "done" | "cancelled" | "failed";
-/** Runs one command as root after macOS itself asked, with `prompt` in its window. */
-export function runAsAdmin(command: string, prompt: string): Promise<AdminResult> {
+/** Runs one command as root after the system itself asked: macOS with `prompt` in its window, a Linux desktop
+ * in its own words, which show the command instead. pkexec answers 126 when the person closes the window. */
+export function runAsAdmin(command: string, prompt: string, platform: NodeJS.Platform = process.platform): Promise<AdminResult> {
   return new Promise(resolve => {
+    if (platform === "linux") {
+      execFile("/usr/bin/pkexec", ["/bin/sh", "-c", command], { timeout: 300_000, killSignal: "SIGKILL" },
+        error => resolve(!error ? "done" : (error as { code?: unknown }).code === 126 ? "cancelled" : "failed"));
+      return;
+    }
     execFile("/usr/bin/osascript", ["-e", "on run argv", "-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges", "-e", "end run", command, prompt],
       { timeout: 300_000, killSignal: "SIGKILL" }, (error, _stdout, stderr) => resolve(!error ? "done" : /-128\b/.test(String(stderr)) ? "cancelled" : "failed"));
   });

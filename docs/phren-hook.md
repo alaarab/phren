@@ -1443,6 +1443,25 @@ compiler checks its types. They do not show that the sign, the switch and lock
 checks in the helper, the encoder and its restart after a change of the monitor
 work: that takes a Mac.
 
+### The whole screen of a Linux desktop
+
+The same view works on a Linux computer that runs Hyprland, with the same switch,
+routes and rules as on a Mac. View only. Another desktop, or a Hook inside WSL, says
+"unsupported".
+
+- **Switching on.** `phren screen on` asks for the password in the desktop's own
+  window (polkit). The setting is `/etc/phren/screen-<uid>.json`, which only root writes.
+- **The helper** is a Python program that the system's own Python runs, so nothing is
+  compiled. It needs `ffmpeg` with libx264, GTK 4, its layer shell and PyGObject:
+  `sudo pacman -S --needed ffmpeg gtk4-layer-shell python-gobject`.
+- **The sign** is above every window, also a full-screen one, on every monitor. The
+  helper asks Hyprland each second whether it is still there. It cannot be moved.
+- **Locked.** Hyprland itself says whether the desktop is locked. When it does not
+  answer, the desktop counts as locked. A window whose class names a screen saver counts too.
+- **Any program of the user can already take a picture of a Hyprland desktop** unless
+  Hyprland's own permissions are switched on. These rules guard the way through Phren
+  and do not make the desktop itself safer.
+
 ### sudo from the phone
 
 A `sudo` with no terminal, such as a Claude Code `!` command or an agent's

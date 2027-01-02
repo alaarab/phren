@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- The Hook can show your paired phone the whole screen of a Linux desktop with Hyprland too, view only, under the same rules as on a Mac: off until you run `phren screen on` at that computer, a red sign with Stop on every monitor, and nothing while it is locked.
+
 ## [0.4.23] - 2027-01-01
 
 ### Added

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PairedPhone } from "./owner-proof.js";
+import { screenSupported } from "./screen-platform.js";
 import { runScreen, type ScreenCommandDeps } from "./screen-command.js";
 import { activeScreenPolicy, endScreenPolicy, installCommand, newScreenPolicy, phoneMark, policyPlace, readScreenPolicy, type PolicyPlace, type ScreenPolicy } from "./screen-policy.js";
 
@@ -59,10 +60,27 @@ describe.runIf(process.platform !== "win32")("the switch for the screen view", (
   });
 
   it("lives where only root writes, and its command is valid shell carrying only encoded content", () => {
-    const real = policyPlace(501), command = installCommand(newScreenPolicy([{ key: ONE.key, name: "it's `x` $(y)" }], real), real);
+    const real = policyPlace(501, "darwin"), command = installCommand(newScreenPolicy([{ key: ONE.key, name: "it's `x` $(y)" }], real), real, "darwin");
     expect(real).toMatchObject({ file: "/Library/Application Support/Phren/screen-501.json", owner: 0, top: "/" });
     execFileSync("sh", ["-n", "-c", command]);
     expect(command).not.toMatch(/it's|\$\(y\)/);
+  });
+
+  it("has its own place and command on Linux", () => {
+    const real = policyPlace(1000, "linux"), command = installCommand(newScreenPolicy([{ key: ONE.key, name: "it's `x` $(y)" }], real), real, "linux");
+    expect(real).toMatchObject({ file: "/etc/phren/screen-1000.json", owner: 0, top: "/" });
+    execFileSync("sh", ["-n", "-c", command]);
+    expect(command).not.toMatch(/it's|\$\(y\)|wheel|chmod -N/);
+  });
+
+  it("is offered on a Mac and on Hyprland, not inside WSL or on another desktop", () => {
+    const all = () => true;
+    expect(screenSupported("darwin", "23.0.0", all)).toBe(true);
+    expect(screenSupported("darwin", "22.0.0", all)).toBe(false);
+    expect(screenSupported("linux", "7.3.10", all)).toBe(true);
+    expect(screenSupported("linux", "6.6.0-microsoft-standard-WSL2", all)).toBe(false);
+    expect(screenSupported("linux", "7.3.10", file => !/hyprland/i.test(file))).toBe(false);
+    expect(screenSupported("win32", "10.0.0", all)).toBe(false);
   });
 
   describe("phren screen", () => {

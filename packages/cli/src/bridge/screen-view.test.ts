@@ -14,7 +14,7 @@ import { OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
 import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
-  SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
+  SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenPermissionFix, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
 import { serve } from "./server.js";
 
@@ -108,7 +108,7 @@ describe("the whole screen, view only", () => {
     it("says why there is nothing to see, and finds nothing out for a phone that may not look", async () => {
       const state = async (key = KEY) => { resetScreenViews(); const answer = await screenStatus(key); expect(answer.displays).toEqual([]); return answer; };
       probe = { ...probe, displays: [] }; expect((await state()).state).toBe("no-display");
-      probe = { screenRecording: false, locked: false, displays: MONITORS }; expect(await state()).toMatchObject({ state: "permission-missing", fix: expect.stringContaining("System Settings") });
+      probe = { screenRecording: false, locked: false, displays: MONITORS }; expect(await state()).toMatchObject({ state: "permission-missing", fix: screenPermissionFix() });
       probe = { ...probe, locked: true }; expect((await state()).state).toBe("locked");
       const seen = probes;
       expect(await state(OTHER)).toMatchObject({ state: "phone-not-allowed", fix: "phren screen on" });
@@ -119,9 +119,10 @@ describe("the whole screen, view only", () => {
     });
     it("names the helper's real place in the way to the permission", async () => {
       probe = { ...probe, screenRecording: false };
-      expect((await screenStatus(KEY)).fix).toContain(` ${path.join(root, "native", "screenview")} `);
+      expect(screenPermissionFix("darwin")).toContain(` ${path.join(root, "native", "screenview")} `);
       vi.stubEnv("PHREN_BRIDGE_HOME", ""); vi.stubEnv("HOME", homedir());
-      expect((await screenStatus(KEY)).fix).toContain(" ~/.local/share/phren/bridge/native/screenview ");
+      expect(screenPermissionFix("darwin")).toContain(" ~/.local/share/phren/bridge/native/screenview ");
+      expect((await screenStatus(KEY)).fix).toBe(screenPermissionFix());
     });
     it("does not wait for the helper to be built, and says when it cannot be", async () => {
       let fail: () => void = () => {};
@@ -476,7 +477,17 @@ describe("the helper's source", () => {
     expect(await readFile(file, "utf8")).not.toMatch(/CGRequestScreenCaptureAccess|AXIsProcessTrusted|CGEvent|tccutil/);
   });
   it("reads the switch where the command stores it", async () => {
-    expect(await readFile(file, "utf8")).toContain(`let policyFolder = "${path.posix.dirname(policyPlace(501).file)}"`);
+    expect(await readFile(file, "utf8")).toContain(`let policyFolder = "${path.posix.dirname(policyPlace(501, "darwin").file)}"`);
+    expect(await readFile(path.join(path.dirname(file), "screenview-linux.py"), "utf8")).toContain(`POLICY_FOLDER = "${path.posix.dirname(policyPlace(1000, "linux").file)}"`);
+  });
+  it("says the same to the Hook on Linux: records, limits and exit codes, and no input", async () => {
+    const linux = await readFile(path.join(path.dirname(file), "screenview-linux.py"), "utf8"), mac = await readFile(file, "utf8");
+    expect(linux).toContain("USAGE, PERMISSION, FAILURE, DISPLAY_GONE, OFF, SIGN, STOP, LOCKED = 2, 3, 4, 5, 6, 9, 10, 11");
+    expect(mac).toContain("usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11");
+    const tiers = [...linux.matchAll(/\((\d+), (\d+), ([\d_]+)\)/g)].slice(0, 4).map(row => [Number(row[1]), Number(row[2]), row[3]]);
+    expect(tiers).toEqual([...mac.matchAll(/Tier\(size: (\d+), fps: (\d+), bitrate: ([\d_]+)\)/g)].map(row => [Number(row[1]), Number(row[2]), row[3]]));
+    expect(tiers.map(([size, fps]) => ({ size, fps }))).toEqual([...SCREEN_TIERS]);
+    expect(linux).not.toMatch(/virtual_pointer|virtual_keyboard|uinput|wtype|ydotool|dispatch/);
   });
   it.runIf(process.platform === "darwin")("passes the compiler's type check, which builds and runs nothing", () => { execFileSync("/usr/bin/swiftc", ["-typecheck", file], { stdio: "pipe" }); }, 180_000);
 });

@@ -1,15 +1,14 @@
 import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { release as osRelease } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { homeDir } from "../home-paths.js";
 import type { ViewerClient } from "./browser-owner.js";
 import { FrameReader } from "./frame-reader.js";
-import { macWindowsSupported } from "./mac-windows.js";
 import { helperFile, verifiedHelper } from "./native-helpers.js";
 import { readOwnerPhones } from "./owner-proof.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json } from "./protocol.js";
+import { screenSupported, screenWords } from "./screen-platform.js";
 import { activeScreenPolicy, phoneMark, SCREEN_PROTECTION, type ScreenPhone, type ScreenPolicy } from "./screen-policy.js";
 
 /**
@@ -17,7 +16,7 @@ import { activeScreenPolicy, phoneMark, SCREEN_PROTECTION, type ScreenPhone, typ
  * `POST /v1/screen/status` and `WS /v1/screen/view/<display>`. Both need the
  * phone's signature from the first request (owner-proof.ts), and the monitor
  * and "view" are in the signed path. Nothing here can move a mouse or press a
- * key. `screenview` (native/screenview.swift) shows the sign and takes the
+ * key. `screenview` (native/screenview.swift, on Linux screenview-linux.py) shows the sign and takes the
  * picture in one process, so neither lives without the other. Pictures pass
  * through memory to the one viewer and are written nowhere.
  */
@@ -41,7 +40,8 @@ export const SCREEN_TIERS = [{ size: 640, fps: 4 }, { size: 960, fps: 8 }, { siz
 const MAX_TIER = SCREEN_TIERS.length - 1;
 
 /** What the owner does at the computer, with the helper's real place there. */
-export function screenPermissionFix(): string {
+export function screenPermissionFix(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "linux") return "This desktop gives no pictures of its screen. Allow it in Hyprland's permissions.";
   return `In System Settings, open Privacy & Security, then Screen & System Audio Recording. Press +, then Shift-Command-G, enter ${homeRelative(helperFile("screenview"))} and switch it on.`;
 }
 /** The Go to Folder window knows ~, and the account's name stays off the phone. */
@@ -89,7 +89,7 @@ function probeHelper(binary: string): Promise<ScreenProbe> {
 }
 
 const defaultDeps: ScreenDeps = {
-  supported: () => macWindowsSupported(process.platform, osRelease()),
+  supported: () => screenSupported(),
   policy: () => activeScreenPolicy(),
   // A list that cannot be read lets nobody look.
   paired: async () => new Set((await readOwnerPhones().catch(() => [])).map(phone => phone.key)),
@@ -155,7 +155,7 @@ function probe(binary: string): Promise<ScreenProbe> {
 }
 
 const FIXES: Partial<Record<ScreenState, string>> = { off: "phren screen on", "phone-not-allowed": "phren screen on",
-  "helper-missing": "xcode-select --install" };
+  "helper-missing": screenWords().tools };
 
 /** What the phone shows before the picture. Never asks macOS for anything. */
 export async function screenStatus(key: string): Promise<ScreenStatus> {
