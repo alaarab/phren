@@ -150,6 +150,21 @@ describe.skipIf(process.platform === "win32")("phren secret-exec processes", () 
     } finally { err.mockRestore(); }
     expect(await readFile(out, "utf8").catch(() => "")).not.toContain("hunter2");
   });
+  it("says to update the Hook only when its helper says nothing at all", async () => {
+    const script = path.join(dir, "askpass"), said: string[] = [];
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(chunk => { said.push(String(chunk)); return true; });
+    try {
+      // An older helper: the command gets its secret and ends well, and nobody hears of it.
+      await writeFile(script, `printf '%s\\n' "${SECRET}"\n`);
+      expect(await runSecretExec(["--", "/bin/sh", "-c", "cat > /dev/null"], { script })).toBe(1);
+      expect(said.join("")).toContain("phren bridge update");
+      expect(said.join("")).not.toContain("hunter2");
+      said.length = 0;
+      await writeFile(script, "printf 0 >&3; exit 1\n");
+      expect(await runSecretExec(["--", "/bin/sh", "-c", "cat > /dev/null"], { script })).toBe(1);
+      expect(said.join("")).toBe("");
+    } finally { err.mockRestore(); }
+  });
   it("stops what the command started, not only the command", async () => {
     const script = path.join(dir, "askpass"), pidFile = path.join(dir, "child");
     // The helper refuses only once the command's background child is running.

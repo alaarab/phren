@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- `phren secret-exec` tells you to update the Hook when the Hook is older than phren and cannot say whether the secret was given. Before, it only ended with an error code.
+
 ## [0.4.24] - 2027-01-01
 
 ### Added
