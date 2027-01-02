@@ -1,5 +1,5 @@
-import { execFile, spawnSync } from "node:child_process";
-import { createCipheriv, createDecipheriv, createECDH, createHash, createPrivateKey, createPublicKey, createSign, createVerify, diffieHellman, hkdfSync, sign, type KeyObject } from "node:crypto";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { createCipheriv, createDecipheriv, createECDH, createHash, createPrivateKey, createPublicKey, createSign, createVerify, diffieHellman, hkdfSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { screenCompilerWords, screenProgramSource, screenSwitchOnCommand } from "./screen-windows.js";
+import { screenCompilerWords, screenProgramSource, screenSwitchOnCommand, screenSwitchOnPlaces } from "./screen-windows.js";
 
 /**
  * native/screenview-windows/PROTOCOL.md a second time, written apart from the helper's C#: it makes the values that
@@ -154,6 +154,41 @@ describe("the command that runs as administrator", () => {
     expect(one.text).not.toContain("\r");
     expect(one.text.match(/static void Main\(/g)).toHaveLength(1);
   });
+});
+
+// GitHub's Windows gives its jobs administrator rights and is thrown away after. It is never run on somebody's computer.
+describe.skipIf(process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true")("the administrator command on a real Windows", () => {
+  const nobody = "S-1-5-21-1-2-3-1001";
+  const run = async (change: (text: string) => string, env: Record<string, string> = {}) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "phren screen "));
+    const id = randomBytes(16).toString("hex"), places = screenSwitchOnPlaces(id);
+    const { text, sha256 } = await screenProgramSource();
+    const source = path.join(dir, "screenview.cs");
+    writeFileSync(source, change(text));
+    const child = spawn("C:\\Windows\\System32\\cmd.exe", [screenSwitchOnCommand({ source, sha256, user: nobody, id, mode: "view" })], { windowsVerbatimArguments: true, env: { ...process.env, ...env }, stdio: "ignore" });
+    // Windows may or may not wait for a program with a window, so a code of 0 says nothing; 1 is the command's own stop.
+    let code: number | null = null;
+    child.once("exit", given => { code = given; });
+    let started = false;
+    for (let i = 0; i < 40 && code !== 1 && !started; i++) { await new Promise(next => setTimeout(next, 500)); started = await running(places.program); }
+    const why = existsSync(places.why) ? readFileSync(places.why, "utf8").trim() : "";
+    const end = async () => { await promisify(execFile)("taskkill", ["/f", "/im", "screenview.exe"]).catch(() => undefined); child.kill(); await rm(places.folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); await rm(dir, { recursive: true, force: true }); };
+    return { code: code as number | null, started, why, built: existsSync(places.program), rights: async () => (await promisify(execFile)("icacls", [places.folder])).stdout, end };
+  };
+  const running = async (program: string) => (await promisify(execFile)("powershell", ["-NoProfile", "-Command", "(Get-Process screenview -ErrorAction SilentlyContinue).Path"]).catch(() => ({ stdout: "" }))).stdout.toLowerCase().includes(program.toLowerCase());
+
+  it("compiles the published source where only administrators can write, and starts it", async () => {
+    const tried = await run(text => text);
+    try {
+      expect({ why: tried.why, built: tried.built, started: tried.started }).toEqual({ why: "", built: true, started: true });
+      expect(await tried.rights()).not.toMatch(/(Users|Everyone|Authenticated Users):[^\r\n]*\((F|M|W)\)/);
+    } finally { await tried.end(); }
+  }, 60_000);
+  it("stops at a changed source, and at a variable that .NET would follow", async () => {
+    const changed = await run(text => `${text}\n`), planted = await run(text => text, { COR_ENABLE_PROFILING: "1" }), other = await run(text => text, { complus_version: "v2.0.50727" });
+    try { expect([changed, planted, other].map(({ why, built, code }) => ({ why, built, code }))).toEqual([{ why: "source", built: false, code: 1 }, { why: "surroundings", built: false, code: 1 }, { why: "surroundings", built: false, code: 1 }]); }
+    finally { await changed.end(); await planted.end(); await other.end(); }
+  }, 60_000);
 });
 
 const compiler = path.join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
