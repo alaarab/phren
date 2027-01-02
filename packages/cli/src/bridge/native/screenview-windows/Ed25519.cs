@@ -20,8 +20,8 @@ static class Ed25519 {
   public static bool Verify(byte[] key, byte[] message, byte[] signature) {
     if (key.Length != 32 || signature.Length != 64) return false;
     BigInteger[] a = Open(key, 0), r = Open(signature, 0); var s = Read(signature, 32); if (a == null || r == null || s >= L) return false;
-    // A key or point of small order would let one signature stand for many messages.
-    if (Same(Times(8, a), Point(0, 1)) || Same(Times(8, r), Point(0, 1))) return false;
+    // A key or point of small order would let one signature stand for many messages. An honest key has the order L.
+    if (Same(Times(8, a), Point(0, 1)) || Same(Times(8, r), Point(0, 1)) || !Same(Times(L, a), Point(0, 1))) return false;
     byte[] h; using (var sha = SHA512.Create()) h = sha.ComputeHash(signature.Take(32).Concat(key).Concat(message).ToArray());
     var k = new BigInteger(h.Concat(new byte[] { 0 }).ToArray()) % L; return Same(Times(s, B), Add(r, Times(k, a))); }
   static bool Same(BigInteger[] p, BigInteger[] q) { return M(p[0] * q[2] - q[0] * p[2]).IsZero && M(p[1] * q[2] - q[1] * p[2]).IsZero; }
