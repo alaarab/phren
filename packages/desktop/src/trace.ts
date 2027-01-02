@@ -149,11 +149,15 @@ function keyPath(requestPath: string): { path: string; query: string } {
   return index < 0 ? { path: requestPath, query: "" } : { path: requestPath.slice(0, index), query: requestPath.slice(index + 1) };
 }
 
+/** A private chat is written nowhere, so a recording does not know of it either. */
+const UNRECORDED = /^\/v1\/private-chat(?:\/|$)/;
+
 /** Record one HTTP exchange. Exported for hook-client; a no-op when off. */
 export function recordHttp(c: Computer, method: string, requestPath: string, request: unknown, response: HookResponse | null, error?: string): void {
   const rec = current;
   if (!rec || !records(rec, c.name)) return;
   const { path: route, query: rawQuery } = keyPath(requestPath);
+  if (UNRECORDED.test(route)) return;
   const query = redactQuery(rawQuery);
   const contentType = response ? response.headers["content-type"] : undefined;
   append({

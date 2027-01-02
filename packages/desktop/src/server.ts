@@ -1,4 +1,5 @@
 // HTTP + WebSocket server for the Phren desktop phase 0 spike.
+import { childrenCalled, noCrashImage, noCrashImageOf } from "@phren/cli/bridge/crash-image";
 import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
@@ -332,6 +333,10 @@ async function listenPreferred(v4: Server, v6: Server, port: number, prefer?: nu
     }
   }
   return listenLoopback(v4, v6, port);
+}
+
+async function keepsNoCrashImage(): Promise<boolean> {
+  return await noCrashImage() && noCrashImageOf(await childrenCalled(["ssh", "socat", "nc"]));
 }
 
 export const startServer: StartServer = async (o) => {
@@ -998,6 +1003,11 @@ export const startServer: StartServer = async (o) => {
           }
         }
         try {
+          // The words of a private chat pass through here and the connection to its computer.
+          if (parsed.hookPath === "/v1/private-chat/start" && !await keepsNoCrashImage()) {
+            sendJson(res, { error: "This app cannot promise that a crash writes nothing of the chat to disk, so there are no private chats in it.", code: "private-chat-system" }, 409);
+            return;
+          }
           const hookRes = await proxyRequest(computer, req.method ?? "GET", parsed.hookPath + url.search, body, controller.signal);
           if (controller.signal.aborted) return;
           res.writeHead(hookRes.status, {

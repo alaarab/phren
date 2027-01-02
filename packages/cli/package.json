@@ -42,6 +42,10 @@
       "types": "./dist/skill/registry.d.ts",
       "default": "./dist/skill/registry.js"
     },
+    "./bridge/crash-image": {
+      "types": "./dist/bridge/crash-image.d.ts",
+      "default": "./dist/bridge/crash-image.js"
+    },
     "./cli/extract": {
       "types": "./dist/cli/extract.d.ts",
       "default": "./dist/cli/extract.js"

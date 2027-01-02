@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("phrenDesktop", {
   setBadge: (n) => ipcRenderer.send("phren:badge", n),
   notify: (title, body, opts) => ipcRenderer.send("phren:notify", { title: String(title), body: String(body), key: opts?.key ? String(opts.key) : "", reply: opts?.reply === true, binding: opts?.binding }),
   onReply: (fn) => ipcRenderer.on("phren:reply", (_event, payload) => fn({ key: String(payload?.key ?? ""), text: String(payload?.text ?? ""), binding: payload?.binding })),
+  privateChat: () => ipcRenderer.invoke("phren:private-chat"),
   setSummonKey: (accel) => ipcRenderer.invoke("phren:summon-key", String(accel ?? "")),
   onSummon: (fn) => ipcRenderer.on("phren:summon", () => fn()),
   setTray: (state) => ipcRenderer.send("phren:tray", state),

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const FILTER = "/proc/self/coredump_filter";
+const none = async (pid: number | "self") => /^Max core file size\s+0\s/m.test(await readFile(`/proc/${pid}/limits`, "utf8"));
 
 /** For a shell about to become the program; on a system without the filter the size alone counts. */
 export const NO_CRASH_IMAGE_SH = `ulimit -c 0 && { [ ! -e ${FILTER} ] || echo 0 > ${FILTER}; }`;
@@ -19,9 +20,29 @@ export async function noCrashImage(platform: NodeJS.Platform = process.platform)
     if (platform === "win32") return false;
     // A child has the same limit as this process, which Node cannot ask for itself.
     if (platform !== "linux") return (await exec("/bin/sh", ["-c", "ulimit -c"])).stdout.trim() === "0";
-    const given = async () => /^Max core file size\s+0\s/m.test(await readFile("/proc/self/limits", "utf8"));
     await writeFile(FILTER, "0");
-    if (!await given()) await exec("prlimit", ["--pid", String(process.pid), "--core=0:"]);
-    return await given() && Number.parseInt(await readFile(FILTER, "utf8"), 16) === 0;
+    if (!await none("self")) await exec("prlimit", ["--pid", String(process.pid), "--core=0:"]);
+    return await none("self") && Number.parseInt(await readFile(FILTER, "utf8"), 16) === 0;
   } catch { return false; }
+}
+
+/** The same for running programs of this user, as a desktop app's windows are. Elsewhere than on Linux they have what this process has. */
+export async function noCrashImageOf(pids: number[], platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (platform !== "linux") return noCrashImage(platform);
+  const done = await Promise.all(pids.map(async pid => {
+    try {
+      // A program closed off by its sandbox refuses this one; the size says enough for it.
+      await writeFile(`/proc/${pid}/coredump_filter`, "0").catch(() => {});
+      if (!await none(pid)) await exec("prlimit", ["--pid", String(pid), "--core=0:"]);
+      return await none(pid);
+    } catch { return !await readFile(`/proc/${pid}/limits`).then(() => true, () => false); } // one that has just ended holds nothing
+  }));
+  return done.every(Boolean);
+}
+
+/** The programs `pid` started itself that are called one of `names`. Linux only; elsewhere none. */
+export async function childrenCalled(names: string[], pid: number = process.pid): Promise<number[]> {
+  const children = (await readFile(`/proc/${pid}/task/${pid}/children`, "utf8").catch(() => "")).split(" ").filter(Boolean).map(Number);
+  const called = await Promise.all(children.map(child => readFile(`/proc/${child}/comm`, "utf8").then(name => names.includes(name.trim()), () => false)));
+  return children.filter((_child, index) => called[index]);
 }

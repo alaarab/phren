@@ -75,6 +75,17 @@ describe.skipIf(process.platform === "win32")("trace redaction", () => {
     const text = readFileSync(stopped!.file, "utf8");
     expect(text).not.toContain("hunter2");
   });
+
+  it("does not know of a private chat", () => {
+    startTrace({ computers: ["This computer"] });
+    const local = { name: "This computer", local: true, server: "default" } as never;
+    recordHttp(local, "POST", "/v1/private-chat/say", { text: "quokka" }, { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from('{"text":"wombat"}') });
+    recordHttp(local, "POST", "/v1/private-chat/read", { key: "numbat" }, null, "x");
+    recordHttp(local, "POST", "/v1/private-chats", {}, null, "x");
+    const text = readFileSync(stopTrace()!.file, "utf8");
+    expect(text).toContain("/v1/private-chats");
+    for (const word of ["quokka", "wombat", "numbat", "/v1/private-chat/"]) expect(text).not.toContain(word);
+  });
 });
 
 describe.skipIf(process.platform === "win32")("trace replay", () => {
