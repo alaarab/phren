@@ -19,7 +19,7 @@ import { countOf } from "../text.js";
 const CSS_ID = "launch-styles";
 
 // ---------------------------------------------------------------- constants
-const HARNESS_ORDER = ["codex", "claude", "opencode", "copilot", "phren"];
+const HARNESS_ORDER = ["claude", "codex", "opencode", "copilot", "phren"];
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"]];
 const PERMISSIONS = [
   ["supervised", "Supervised"], ["auto-edits", "Auto edits"], ["auto", "Auto"], ["full-access", "Full access"],
@@ -709,7 +709,7 @@ function firstUsable(ui, computer) {
     for (const kind of kinds) if (harnessUsable(harnesses, kind)) return kind;
     return "";
   }
-  return kinds.find((kind) => !out.has(kind)) ?? "codex";
+  return kinds.find((kind) => !out.has(kind)) ?? "claude";
 }
 
 function someUsable(harnesses) {

@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Changed
+
+- New agent starts on Claude, as on the phone. If Claude has no quota left on that computer, it starts on the next one that has.
+
 ## [0.3.3] - 2027-01-01
 
 ### Added
