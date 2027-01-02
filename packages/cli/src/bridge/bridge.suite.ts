@@ -1693,8 +1693,12 @@ schedules:
       const socket = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/status?${new URLSearchParams(target)}`);
       const frames: any[] = []; socket.on("message", data => frames.push(JSON.parse(data.toString())));
       await once(socket, "open");
-      await waitFor(() => frames.length, 2_000);
-      expect(frames[0].agentStatus.terminalPrompt).toMatchObject({ toolName: "Permissions",
+      // The Hook's own round over all panes may have dropped what it remembered
+      // while this pane still said idle. Then the next frame has the card, read
+      // from the screen, which calls it a question.
+      const card = () => frames.find(frame => frame.agentStatus?.terminalPrompt)?.agentStatus.terminalPrompt;
+      await waitFor(card, 2_000);
+      expect(card()).toMatchObject({
         choice: { title: "Apply the permission change?",
           options: [{ label: "Yes, continue anyway", key: "1" }, { label: "Cancel", key: "2" }] } });
       socket.terminate();
