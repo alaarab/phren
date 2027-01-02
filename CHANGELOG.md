@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.24] - 2027-01-01
+
 ### Fixed
 
 - **Hook:** `phren secret-exec` works again. It was refused with "could not check where the secret goes", because the command's input was not a pipe the Hook can look up. The check itself is unchanged. When nobody answers, the message now says that the request shows only in an app connected to the same computer.

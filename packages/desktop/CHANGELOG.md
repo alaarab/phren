@@ -6,6 +6,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.3.4] - 2027-01-01
+
 ### Added
 
 - **Worktrees…** in the Git card's **⋯** menu is one small window: every checkout of the repository with its branch, its changes and who works there. It starts an agent in a new one and removes one you no longer need. The main checkout and one with unsaved work stay, and agents inside are named and ended first.
