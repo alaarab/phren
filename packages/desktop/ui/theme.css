@@ -811,6 +811,15 @@ button.sb-computer-row:focus-visible { outline: 2px solid var(--accent); outline
 .pause-btn.accent:hover { background: var(--accent); color: var(--on-highlight); }
 .pause-btn.danger { color: var(--danger); }
 .pause-btn:disabled { opacity: .5; cursor: default; }
+.idle-shells { color: var(--text); }
+.idle-shells::backdrop { background: var(--pause-shade); }
+.idle-shells .pause-list { margin-top: 4px; }
+.idle-shells-computer { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.idle-shells-computer:first-child { margin-top: 0; }
+.idle-shells-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 0; font-size: 13px; cursor: pointer; }
+.idle-shells-row input { flex: none; margin: 0; accent-color: var(--accent-solid); }
+.idle-shells-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.idle-shells-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--mono); }
 
 /* The session's Chat/Console switch moves left of an open "Phren knows" drawer. */
 .comp-head .settings-actions { min-width: 150px; justify-content: flex-end; }

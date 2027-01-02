@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- **End idle shells…** in the command palette lists the open shells of all your computers and ends the ones you leave ticked. A shell that runs something stays, also when it is paused or in the background. Needs phren 0.4.22 on a computer.
+
 ### Fixed
 
 - A chat, its changes and Home no longer wait at the start until every Git host has answered for pull requests and checks.
