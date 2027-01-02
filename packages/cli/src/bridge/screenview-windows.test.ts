@@ -224,8 +224,9 @@ describe.skipIf(!possible)("the Windows helper's own code", () => {
       { act: "click", x: 1, y: 1, button: "left", count: 4 }, { act: "click", x: 1, y: 1, button: "Left", count: 1 }, { act: "drag", x: 1, y: 1, phase: "on" }, { act: "scroll", x: 1, y: 1, dx: 2001, dy: 0 },
       { act: "text", text: "" }, { act: "text", text: "x".repeat(501) }, { act: "text", text: "\u001b" }, { act: "text", text: "\ud800" }, { act: "key", key: "A", mods: [] }, { act: "key", key: "f13", mods: [] },
       { act: "key", key: "f+1", mods: [] }, { act: "key", key: "a", mods: ["fn"] }, { act: "key", key: "a" }, [], null, "move", 1];
+    const named = (act: unknown, answer: string) => `${JSON.stringify(act).slice(0, 80)} => ${answer}`;
     const said = await ask([...good, ...bad].map(act => `act ${hex(Buffer.from(JSON.stringify(act)))}`));
-    expect(said).toEqual([...good.map(() => "yes"), ...bad.map(() => "no")]);
+    expect([...good, ...bad].map((act, index) => named(act, said[index]))).toEqual([...good.map(act => named(act, "yes")), ...bad.map(act => named(act, "no"))]);
   }, 120_000);
 
   it.skipIf(!!other)("trusts an entry only when nobody but an administrator can write it", async () => {
