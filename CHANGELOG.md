@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Hook: a private chat with your own model server. Nothing of it is written on the computer: the words are only in the memory of a small process that ends with the chat, with the Hook, or after half an hour without a screen. It has no tools, reads no shared memory, appears in no list, and runs only on the computer the model server is on. Phren does not check whether the model server keeps a log of its own, and says so. The screens for it follow in the apps.
+
 ## [0.4.22] - 2027-01-01
 
 ### Changed
