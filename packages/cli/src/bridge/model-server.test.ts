@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { dump } from "js-yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clearModelServer, contextFromArgs, listModelServer, modelServerArgs, modelServerUrl, privateAddress, readModelServer, readModelServerKey, setModelServer, setModelServerKey, UNKNOWN_CONTEXT, wireId, withModelServer } from "./model-server.js";
+import { clearModelServer, contextFromArgs, listModelServer, modelServerLaunch, modelServerUrl, privateAddress, readModelServer, readModelServerKey, setModelServer, setModelServerKey, UNKNOWN_CONTEXT, wireId, withModelServer } from "./model-server.js";
+
+const modelServerArgs = async (...args: Parameters<typeof modelServerLaunch>) => (await modelServerLaunch(...args))?.args;
 
 describe("the owner's own model server", () => {
   let root: string, server: Server | undefined, url: string, seen: { path?: string; key?: string }[], rows: object[], props: object | undefined, wanted: string | undefined;
@@ -29,7 +31,7 @@ describe("the owner's own model server", () => {
   it("lists its models under their computer and starts one with its address and served context", async () => {
     await setModelServer(url, "Desk1", { root });
     expect(await listModelServer({ root })).toEqual({
-      models: [{ id: "model-server//srv/models/Sample-35B-Q4.gguf", name: "Sample-35B-Q4", computer: "Desk1", description: "Your own model on Desk1." }],
+      models: [{ id: "model-server//srv/models/Sample-35B-Q4.gguf", name: "Sample-35B-Q4", computer: "Desk1", supportedReasoningEfforts: [], description: "Your own model on Desk1." }],
       modelServer: { computer: "Desk1", state: "on" },
     });
     expect(await modelServerArgs("model-server//srv/models/Sample-35B-Q4.gguf", { root })).toEqual(
@@ -82,7 +84,7 @@ describe("the owner's own model server", () => {
     await listModelServer({ root });
     await stop();
     expect(await listModelServer({ root })).toEqual({
-      models: [{ id: "model-server/sample", name: "sample", computer: "Desk1", description: "The model server on Desk1 is off.", unavailable: true }],
+      models: [{ id: "model-server/sample", name: "sample", computer: "Desk1", supportedReasoningEfforts: [], description: "The model server on Desk1 is off.", unavailable: true }],
       modelServer: { computer: "Desk1", state: "off" },
     });
     await expect(modelServerArgs("model-server/sample", { root })).rejects.toMatchObject({ status: 409, details: { code: "model_server_off" } });

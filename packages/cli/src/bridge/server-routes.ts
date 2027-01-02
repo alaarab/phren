@@ -1374,7 +1374,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const conversation = wantsCopy ? await fetchContinuationConversation(offset => peerContinuationIntent(caller!, input.brief.id, offset), redactPeerHandoff) : undefined;
             const copied = conversation ? path.join(briefRoot(), input.brief.id, CONVERSATION_FILE) : undefined;
             const brief = copied ? { ...input.brief, text: withConversationPointer(input.brief.text, copied) } : input.brief;
-            return launchSession(selectedServer(url), { cwd, kind: input.to.harness, account: input.to.account, model: input.to.model, effort: input.to.effort, label: `move-${input.brief.id}`, brief }, { trustFolder: true, onPlaced: async target => {
+            return launchSession(selectedServer(url), { cwd, kind: input.to.harness, account: input.to.account, model: input.to.model, effort: input.to.effort, label: `move-${input.brief.id}`, brief }, { trustFolder: true, models: modelCatalog, onPlaced: async target => {
               // Into the brief folder, which the new agent may read (Claude's --add-dir), as soon as it exists.
               if (copied && conversation && await stat(path.dirname(copied)).catch(() => undefined)) await atomicInPrivateDir(copied, conversation).catch(() => undefined);
               await onPlaced(target);
@@ -1653,7 +1653,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               && (owner || (data.origin === undefined && request.headers["x-phren-origin"] === "peer"));
             const phoneFolder = owner && typeof data.cwd === "string" && data.cwd !== ""
               && (data.kind === "claude" || data.kind === "codex");
-            return launchSession(selectedServer(url), { ...data, cwd }, { launchProject: selected?.launchProject, trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
+            return launchSession(selectedServer(url), { ...data, cwd }, { launchProject: selected?.launchProject, models: modelCatalog, trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
           });
         } else if (url.pathname.startsWith("/v1/workspaces/")) {
           const operation = url.pathname.split("/").at(-1)!;

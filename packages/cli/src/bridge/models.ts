@@ -11,6 +11,7 @@ import { codexExecutable } from "./codex-binary.js";
 /** One entry of a `/model` menu as the phone draws it. */
 export interface AgentModel {
   id: string; name: string; description?: string; isDefault?: boolean; isCurrent?: boolean;
+  /** The levels it takes: none when empty, unknown when absent. */
   defaultReasoningEffort?: string; supportedReasoningEfforts?: string[];
   /** The computer an own model server runs on, and that it does not answer now (model-server.ts). */
   computer?: string; unavailable?: true;
@@ -227,9 +228,11 @@ export async function readPhrenModels(command?: { file: string; args: string[] }
     const id = text(row.id, 200), name = text(row.name, 120);
     if (!id || !name || !/^[a-z0-9-]+\/\S+$/.test(id)) continue;
     const description = text(row.description, 120), effort = text(row.defaultReasoningEffort, 20);
-    const efforts = Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts.map(value => text(value, 20)).filter((value): value is string => !!value) : [];
+    const listed = Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts.map(value => text(value, 20)).filter((value): value is string => !!value) : undefined;
+    // A model named in Codex's own config before its catalogue has it is listed without levels too: those are unknown.
+    const efforts = listed?.length || !id.startsWith("openai-codex/") ? listed : undefined;
     models.push({ id, name, ...(description ? { description } : {}), ...(row.isDefault === true ? { isDefault: true } : {}),
-      ...(effort ? { defaultReasoningEffort: effort } : {}), ...(efforts.length ? { supportedReasoningEfforts: efforts } : {}) });
+      ...(effort ? { defaultReasoningEffort: effort } : {}), ...(efforts ? { supportedReasoningEfforts: efforts } : {}) });
   }
   return models;
 }
