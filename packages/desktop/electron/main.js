@@ -2,7 +2,7 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, ClipboardItem, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -508,8 +508,10 @@ function createStudioWebContentsView(origin) {
 async function copyStudioPicture(wc, url, at) {
   const bytes = await getStudioSession().fetch(url).then(async (r) => (r.ok ? Buffer.from(await r.arrayBuffer()) : null)).catch(() => null);
   const picture = bytes && nativeImage.createFromBuffer(bytes);
-  if (picture && !picture.isEmpty()) clipboard.writeImage(picture);
-  else if (!wc.isDestroyed()) wc.copyImageAt(at.x, at.y);
+  try {
+    if (!picture || picture.isEmpty()) throw new Error("Not a picture the clipboard takes");
+    await clipboard.write([new ClipboardItem({ "image/png": new Blob([picture.toPNG()], { type: "image/png" }) })]);
+  } catch { if (!wc.isDestroyed()) wc.copyImageAt(at.x, at.y); }
 }
 
 function emitStudioState(state) {
