@@ -283,9 +283,20 @@ export function openDiffDoc(el, opts, env) {
   }
 
   // ---------------------------------------------------------------- load
-  async function version(ref, path) {
+  // What the first look needs, asked side by side and before the editor has loaded; each is used once.
+  const early = new Map();
+  const readOnce = (key, read) => { const kept = early.get(key); early.delete(key); return kept ?? read(); };
+  const askEarly = (key, read) => { const answer = read(); answer.catch(() => { /* reported by the load that uses it */ }); early.set(key, answer); };
+  function readEarly() {
+    const plan = diffSides(mode, commit), sides = review || commit ? [[plan.original, plan.originalPath || opts.path], [plan.modified, opts.path]] : [[null, opts.path]];
+    if (!commit) askEarly("patch", readPatch);
+    for (const [ref, path] of sides) if (ref !== undefined && !(commit && !ref)) askEarly(`${ref}:${path}`, () => readVersion(ref, path));
+  }
+  const readPatch = () => hookPost(computer, "/v1/diff", scope(opts.worktree ? {} : { paths: [opts.path] }));
+  const version = (ref, path) => ref === null && fileStatus === "D" ? { text: "", missing: true } : readOnce(`${ref}:${path}`, () => readVersion(ref, path));
+
+  async function readVersion(ref, path) {
     if (ref === null) {
-      if (fileStatus === "D") return { text: "", missing: true };
       try {
         const file = await readRepoFile(computer, opts.worktree ? { ...target, worktree: opts.worktree } : target, path);
         return file.binary ? { text: "", binary: true } : { text: file.text };
@@ -300,7 +311,7 @@ export function openDiffDoc(el, opts, env) {
 
   async function readSections() {
     if (commit) return;
-    const res = await hookPost(computer, "/v1/diff", scope(opts.worktree ? {} : { paths: [opts.path] }));
+    const res = await readOnce("patch", readPatch);
     const file = (res.files || []).find((f) => f.path === opts.path);
     diffTruncated = res.truncated === true;
     if (disposed) return;
@@ -357,7 +368,9 @@ export function openDiffDoc(el, opts, env) {
   }
 
   async function load(keepPosition = false) {
-    if (disposed || !monaco) return;
+    if (disposed) return;
+    // Something changed before the editor was there: what was read ahead is old.
+    if (!monaco) { early.clear(); return; }
     if (loading) { reload = true; return; }
     loading = true;
     try { await loadOnce(keepPosition); }
@@ -469,8 +482,8 @@ export function openDiffDoc(el, opts, env) {
   // Old Hooks retain the manual refresh plus the existing ten-second fallback.
   const poll = commit ? null : setInterval(() => { if (isShown(el) && document.visibilityState === 'visible') load(true); },10000);
   renderBar();
-  Promise.all([env.loadMonaco(), store.capabilities(computer)])
-    .then(([m, caps]) => { monaco = m; review = caps.gitReview === true; return load(); }).catch(() => showBanner("danger", "Could not open the diff editor."));
+  Promise.all([env.loadMonaco(), store.capabilities(computer).then((caps) => { review = caps.gitReview === true; if (!disposed) readEarly(); })])
+    .then(([m]) => { monaco = m; return load(); }).finally(() => early.clear()).catch(() => showBanner("danger", "Could not open the diff editor."));
 
   return {
     save() {},

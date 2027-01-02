@@ -13,7 +13,7 @@ import { isShown, watchShown } from "./shown.js";
 import { hookGet, hookPost, readRepoFile } from "./api.js";
 import { store, projectOf } from "./shell/store.js";
 import { hookDrift, updateCommand } from "./shell/hook-drift.js";
-import { background } from "./shell/background-reads.js";
+import { ahead, background } from "./shell/background-reads.js";
 import { noteOwnAction } from "./shell/ci-watch.js";
 import { ADDED_FILE_MAX_LINES, additionHunks, parsePatch, wordSegments } from "./patch.js";
 import { hostTokenError, tokenDestinationText } from "./project-host-token.js";
@@ -360,7 +360,7 @@ export function openChanges(el, ctx) {
       const key = answerKey(route, extra);
       if (answers.has(key)) continue;
       const body = scopeBody(extra);
-      void background(computer, () => { if (visible && !answers.has(key)) return hookPost(computer, route, body).then((answer) => { if (!answers.has(key)) keepAnswer(key, answer); }); }, { first: true })
+      void ahead(computer, () => { if (visible && !answers.has(key)) return hookPost(computer, route, body).then((answer) => { if (!answers.has(key)) keepAnswer(key, answer); }); })
         .catch(() => { /* the view says so itself when it is opened */ });
     }
   }
@@ -526,7 +526,8 @@ export function openChanges(el, ctx) {
     if (pullsRequested || state.view === "pulls") return;
     pullsRequested = true;
     try {
-      acceptPulls(await reader()("/v1/git/pulls"));
+      // Nobody clicked for it and the Git host may take seconds: it waits its turn, ahead of the other projects'.
+      acceptPulls(await background(computer, () => reader()("/v1/git/pulls"), { first: true }));
       // The branch bar's pull request chip shows on every view.
       if (!typing()) render();
     } catch { /* optional: the PRs tab reports its own failure */ }

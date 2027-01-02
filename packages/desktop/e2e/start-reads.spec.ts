@@ -35,3 +35,13 @@ test("a clicked chat reads its changes while every Git host is still silent", as
   await expect.poll(() => asked("/v1/git/status"), { timeout: 3_000 }).toBeGreaterThan(0);
   await expect.poll(() => asked("/v1/diff"), { timeout: 3_000 }).toBeGreaterThan(0);
 });
+
+test("History is read ahead while every Git host is still silent", async ({ page }) => {
+  const asked = (route: string) => h.hook.calls.filter((call) => call.path.startsWith(route)).length;
+  await openApp(page, h.url);
+  await page.waitForTimeout(500);
+  await showDone(page);
+  const before = asked("/v1/git/log");
+  await page.locator("#sidebar .sb-row", { hasText: "Agent 4" }).first().click();
+  await expect.poll(() => asked("/v1/git/log"), { timeout: 3_000 }).toBeGreaterThan(before);
+});
