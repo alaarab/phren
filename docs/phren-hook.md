@@ -1387,7 +1387,11 @@ rebuilt helper needs the permission again. For mouse and keyboard the same helpe
 also needs Accessibility, added in the same way; without it the phone can still view.
 
 **Mouse and keyboard.** With `--control` a phone can do at this computer what you can
-do there, and the prompt, the command and the notice say so. A phone asks for
+do there, and the prompt, the command and the notice say so. Any program that runs as
+the same user, an agent too, can then also click and type through Phren's helper: it is
+an ordinary program of that user, and the signature is asked for by the Hook, not by the
+helper. The red sign shows then as well. Leave `--control` off where agents should not
+be able to do that. A phone asks for
 "view" or "control" anew each time, and that word is signed: a view can never turn
 into control. The sign then says "is using this screen". Before every press the
 helper checks again that the computer is not locked and that its sign is there, and

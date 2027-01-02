@@ -1,10 +1,11 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -13,7 +14,7 @@ import type { ViewerClient } from "./browser-owner.js";
 import { OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
-import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_KEYS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
+import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, leaveScreenHelper, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_KEYS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
   SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenControlFix, screenPermissionFix, screenStatus, screenTarget, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
 import { serve } from "./server.js";
@@ -354,6 +355,17 @@ describe("the whole screen", () => {
     expect(helper.signals).toEqual(["SIGTERM", "SIGKILL"]);
   });
 
+  it("lets a helper release a held button when the Hook itself ends, and never cuts off one that is stopping", async () => {
+    const { phone, helper } = await watching("1");
+    leaveScreenHelper();
+    expect(helper.signals).toEqual(["SIGTERM"]);
+    helper.signals.length = 0;
+    phone.close(1000);
+    expect(helper.said.at(-1)).toBe("STOP");
+    leaveScreenHelper();
+    expect(helper.signals).toEqual([]);
+  });
+
   it("warns, then ends without use, while the phone keeps acknowledging pictures", async () => {
     const { phone, helper } = await watching();
     const picture = () => { if (phone.closed) return; helper.answer(); phone.say({ type: "ack", seq: phone.pictures.length }); };
@@ -526,6 +538,24 @@ describe("the whole screen", () => {
       await vi.waitFor(() => expect(phone.closed).toEqual([1008, "sign-closed"]), 10_000);
     } finally { undo(); for (const child of children) child.kill("SIGKILL"); }
   }, 40_000);
+});
+
+it.runIf(process.platform === "linux")("the Linux helper hears from the desktop that a held button is up before it ends", () => {
+  const code = `
+import runpy, sys, threading
+made = runpy.run_path(sys.argv[1], run_name="helper")
+said = []
+class Way:
+    def send(self, *_): said.append("sent")
+    def round_trip(self, seconds): said.append("answered"); raise OSError("gone")
+hands = made["Hands"].__new__(made["Hands"])
+hands.way, hands.pointer, hands.wire, hands.held = Way(), 1, threading.RLock(), (1, 1)
+made["LET_GO"].append(hands.let_go)
+made["LET_GO"].append(lambda: print(" ".join(said), flush=True))
+made["finish"](7)
+`;
+  const run = spawnSync("python3", ["-B", "-c", code, fileURLToPath(new URL("./native/screenview-linux.py", import.meta.url))], { encoding: "utf8" });
+  expect({ status: run.status, said: run.stdout.trim() }).toEqual({ status: 7, said: "sent sent answered" });
 });
 
 describe("a picture from the helper", () => {

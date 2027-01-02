@@ -15,7 +15,7 @@ export interface ScreenCommandDeps {
 }
 const USAGE = "Usage: phren screen on [--control] [--phone <mark>[=<name>]]... | off | status";
 const VIEW_ONLY = "View only, no mouse or keyboard.";
-const WITH_CONTROL = "With mouse and keyboard: whoever holds such a phone can do here what you can.";
+const WITH_CONTROL = "With mouse and keyboard: whoever holds such a phone can do here what you can. Any program that runs as you, an agent too, can then also click and type through Phren's helper.";
 const NOT_A_LOCK = "This protects against mistakes. It is not a lock: a hostile program running as you could go around it.";
 
 const listed = (phones: PairedPhone[]) => phones.map(phone => `  ${phoneMark(phone.key)}  ${defaultPhoneName(phone)}`).join("\n");

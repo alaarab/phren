@@ -261,7 +261,12 @@ export function resetScreenViews(): void {
   views.clear(); current = undefined; shuttingDown = false; stoppedUntil = 0; helperFailedAt = 0; probed = undefined; announceAfter = 0;
 }
 
-process.once("exit", () => { current?.kill(); });
+/**
+ * The Hook itself ends. A helper that was told to stop is left to let go of a held button; one that was not gets
+ * SIGTERM, on which it does the same. Both also end by themselves once the Hook's pipe is closed.
+ */
+export function leaveScreenHelper(): void { current?.leave(); }
+process.once("exit", leaveScreenHelper);
 
 /**
  * One viewer. The helper answers one PULL at a time, the next PULL waits for
@@ -392,7 +397,7 @@ class ScreenView {
     if (this.entry && phone) void this.entry.then(() => log("end", phone, this.target.mode)).catch(() => undefined);
     if (why && this.client.readyState === OPEN) try { this.client.close(CLOSE_CODES[why] ?? 1008, why); } catch { /* already gone */ }
   }
-  kill(): void { this.child?.kill("SIGKILL"); }
+  leave(): void { if (!this.ended) this.child?.kill("SIGTERM"); }
 
   /** The person touched the view: the end without use moves on. */
   private used(): void {

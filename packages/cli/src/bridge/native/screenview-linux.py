@@ -250,10 +250,10 @@ class Wayland:
                 handler(opcode, body)
         return True
 
-    def round_trip(self):
+    def round_trip(self, seconds=5):
         done = []
         self.send(1, 0, struct.pack("=I", self.new(lambda opcode, body: done.append(1))))
-        until = time.monotonic() + 5
+        until = time.monotonic() + seconds
         while not done:
             if not self.read(until):
                 raise OSError("The desktop does not answer.")
@@ -732,6 +732,8 @@ class Hands(threading.Thread):
                 if self.held:
                     self.held = None
                     self.button(BUTTONS["left"], 0)
+                    # The desktop has taken it before this process may go; what is still on its way ends with the connection.
+                    self.way.round_trip(0.5)
             except (OSError, struct.error):
                 pass
             finally:

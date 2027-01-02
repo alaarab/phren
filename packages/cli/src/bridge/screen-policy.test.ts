@@ -112,6 +112,7 @@ describe.runIf(process.platform !== "win32")("the switch for the screen view", (
       expect(prompts.map(prompt => prompt.includes("mouse and keyboard"))).toEqual([false, true]);
       await run(["status"]);
       expect(said.at(-1)).toContain("can do here what you can");
+      expect(said.at(-1)).toContain("an agent too");
     });
     it("changes nothing when the prompt is cancelled, claims to work or the store is unsafe", async () => {
       expect(await run(["on"], { admin: async () => "cancelled" })).toBe(1);
