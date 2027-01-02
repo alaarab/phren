@@ -28,7 +28,7 @@ const OWN_ROWS = 16;
 
 const settingSchema = z.object({ version: z.literal(1), url: z.string().max(300), computer: computerName }).strict();
 export type ModelServerSetting = Pick<z.infer<typeof settingSchema>, "url" | "computer">;
-const servedSchema = z.object({ id: z.string(), contextWindow: z.number().int().positive().optional() });
+const servedSchema = z.object({ id: z.string(), contextWindow: z.number().int().positive().optional(), efforts: z.array(z.string()).optional() });
 export type ServedModel = z.infer<typeof servedSchema>;
 const stateSchema = z.object({ url: z.string(), models: z.array(servedSchema) });
 export interface ModelServerView { computer: string; state: "on" | "off" }
@@ -158,6 +158,18 @@ export function contextFromArgs(args: unknown): number | undefined {
   return Math.min(each, limit && limit > 0 ? limit : each) || undefined;
 }
 
+/** The reasoning levels a server states for a model, in the fields phren agent
+ * reads them from. Most servers state none, and the agent then takes none. */
+function statedEfforts(row: Record<string, unknown>): string[] {
+  const reasoning = record(row.reasoning), capabilities = record(row.capabilities);
+  for (const value of [row.supported_reasoning_levels, row.supported_reasoning_efforts, row.reasoning_efforts, row.effort_levels,
+    reasoning.supported_efforts, reasoning.effort_levels, capabilities.supported_reasoning_levels, capabilities.effort_levels]) {
+    const levels = Array.isArray(value) ? value.filter((level): level is string => typeof level === "string" && /^[a-z]{1,16}$/.test(level)) : [];
+    if (levels.length) return levels;
+  }
+  return [];
+}
+
 /** What the server serves now. The context is what it was started with
  * (llama-server's `n_ctx`, vLLM's `max_model_len`), never what the model was
  * trained for. A router names no size for a model it has not loaded: then its
@@ -174,7 +186,8 @@ async function ask(setting: ModelServerSetting, deps: ModelServerDeps): Promise<
     .map((row): ServedModel => {
       const contextWindow = tokens(record(row.meta).n_ctx, row.max_model_len, row.context_length, row.context_window);
       planned.set(String(row.id), contextFromArgs(record(row.status).args));
-      return { id: String(row.id), ...(contextWindow ? { contextWindow } : {}) };
+      const efforts = statedEfforts(row);
+      return { id: String(row.id), ...(contextWindow ? { contextWindow } : {}), ...(efforts.length ? { efforts } : {}) };
     });
   // Older llama-server versions name the context only in /props, for their one model.
   if (models.length === 1 && !models[0].contextWindow) {
@@ -237,16 +250,17 @@ export async function listModelServer(deps: ModelServerDeps = {}): Promise<{ mod
   return {
     models: served.map(model => ({
       id: wireId(model.id), name: servedName(model.id), computer: setting.computer,
+      supportedReasoningEfforts: model.efforts ?? [],
       description: state === "on" ? `Your own model on ${setting.computer}.` : reason, ...(state === "off" ? { unavailable: true } : {}),
     })),
     modelServer: { computer: setting.computer, state },
   };
 }
 
-/** phren agent's arguments for a model of the owner's server, or undefined for
- * any other model. Asked before a pane exists, so a server that is off is an
+/** phren agent's arguments for a model of the owner's server and the reasoning
+ * levels it takes, or undefined for any other model. Asked before a pane exists, so a server that is off is an
  * answer on the phone and not an error in a terminal. */
-export async function modelServerArgs(model: string | undefined, deps: ModelServerDeps = {}): Promise<string[] | undefined> {
+export async function modelServerLaunch(model: string | undefined, deps: ModelServerDeps = {}): Promise<{ args: string[]; efforts: string[] } | undefined> {
   if (!model?.startsWith(MODEL_SERVER_PREFIX)) return undefined;
   const root = deps.root ?? bridgeRoot(), id = model.slice(MODEL_SERVER_PREFIX.length);
   const setting = await readModelServer(root);
@@ -260,5 +274,6 @@ export async function modelServerArgs(model: string | undefined, deps: ModelServ
   const found = served.find(row => wireId(row.id) === model);
   if (!found) throw new BridgeError(409, `${servedName(id)} is not loaded on ${setting.computer} now. Choose a model it serves.`, { code: "model_server_model" });
   await atomicInPrivateDir(stateFile(root), JSON.stringify({ url: setting.url, models: served }), 0o600);
-  return ["--provider", "openai-compat", "--base-url", setting.url, "--model", found.id, "--context-window", String(found.contextWindow ?? UNKNOWN_CONTEXT)];
+  return { args: ["--provider", "openai-compat", "--base-url", setting.url, "--model", found.id, "--context-window", String(found.contextWindow ?? UNKNOWN_CONTEXT)],
+    efforts: found.efforts ?? [] };
 }

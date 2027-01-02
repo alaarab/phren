@@ -134,6 +134,8 @@ describe("model catalogue", () => {
     const listing = { models: [
       { id: "openai-codex/gpt-6-sol", name: "GPT-6 Sol", provider: "openai-codex", description: "ChatGPT subscription", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] },
       { id: "anthropic/claude-sonnet-5", name: "Sonnet 5", description: "Anthropic API", supportedReasoningEfforts: ["low", "high"] },
+      { id: "openai-compat/sample", name: "sample", supportedReasoningEfforts: [] },
+      { id: "openai-codex/gpt-new", name: "gpt-new", supportedReasoningEfforts: [] },
       { id: "no provider", name: "Bad" },
       { id: "anthropic/claude-x", name: "line\nbreak" },
     ] };
@@ -143,11 +145,14 @@ describe("model catalogue", () => {
       expect(models).toEqual([
         { id: "openai-codex/gpt-6-sol", name: "GPT-6 Sol", description: "ChatGPT subscription", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] },
         { id: "anthropic/claude-sonnet-5", name: "Sonnet 5", description: "Anthropic API", supportedReasoningEfforts: ["low", "high"] },
+        // Known to take none, and not known.
+        { id: "openai-compat/sample", name: "sample", supportedReasoningEfforts: [] },
+        { id: "openai-codex/gpt-new", name: "gpt-new" },
       ]);
       expect(await readPhrenModels({ file: path.join(dir, "missing"), args: [] })).toEqual([]);
       let calls = 0;
       const catalog = new ModelCatalog(async () => [], async () => [], async () => [], 600_000, async () => { calls++; return models; });
-      expect((await catalog.list("phren")).map(model => model.id)).toEqual(["openai-codex/gpt-6-sol", "anthropic/claude-sonnet-5"]);
+      expect((await catalog.list("phren")).map(model => model.id)).toEqual(["openai-codex/gpt-6-sol", "anthropic/claude-sonnet-5", "openai-compat/sample", "openai-codex/gpt-new"]);
       await catalog.list("phren");
       expect(calls).toBe(1);
     } finally { await rm(dir, { recursive: true, force: true }); }

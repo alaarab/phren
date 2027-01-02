@@ -299,17 +299,40 @@ describe("launching phren's own agent", () => {
   });
 
   it("starts a model of the owner's own server with its address, and opens no pane while that server is off", async () => {
-    const server = createServer((_request, response) => response.end(JSON.stringify({ data: [{ id: "sample", meta: { n_ctx: 65_536 } }] })));
+    const server = createServer((_request, response) => response.end(JSON.stringify({ data: [{ id: "sample", meta: { n_ctx: 65_536 } }, { id: "thinker", supported_reasoning_efforts: ["low", "high"] }] })));
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     try {
       await setModelServer(url, "Desk1");
       await launchSession("default", { cwd, label: "Own", kind: "phren", model: "model-server/sample", effort: "high" });
-      expect(starts[0].args).toEqual(["agent", "-i", "--provider", "openai-compat", "--base-url", url, "--model", "sample", "--context-window", "65536", "--reasoning", "high"]);
+      expect(starts[0].args).toEqual(["agent", "-i", "--provider", "openai-compat", "--base-url", url, "--model", "sample", "--context-window", "65536"]);
+      // A server that states levels gets the chosen one.
+      await launchSession("default", { cwd, label: "Own levels", kind: "phren", model: "model-server/thinker", effort: "high" });
+      expect(starts[1].args.slice(-2)).toEqual(["--reasoning", "high"]);
     } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
     await expect(launchSession("default", { cwd, label: "Own off", kind: "phren", model: "model-server/sample" })).rejects.toMatchObject({ status: 409, details: { code: "model_server_off" } });
-    expect(starts).toHaveLength(1);
-    expect(placements).toHaveLength(1);
+    expect(starts).toHaveLength(2);
+    expect(placements).toHaveLength(2);
+  });
+
+  it("starts a model without reasoning levels without one, whatever the app sends", async () => {
+    const models = { list: async () => [
+      { id: "openai-compat/sample", name: "sample", isDefault: true, supportedReasoningEfforts: [] },
+      { id: "anthropic/claude-sonnet-5", name: "Sonnet 5", supportedReasoningEfforts: ["low", "high"] },
+      { id: "openrouter/unknown", name: "unknown" },
+    ] };
+    const args = async (data: Json, given: typeof models | undefined = models) => {
+      await launchSession("default", { cwd, label: "Levels", kind: "phren", effort: "medium", ...data }, { models: given });
+      return starts.at(-1)!.args as string[];
+    };
+    for (const effort of ["low", "medium", "high"]) expect(await args({ model: "openai-compat/sample", effort })).toEqual(["agent", "-i", "--provider", "openai-compat", "--model", "sample"]);
+    expect(await args({}), "its default model takes none").toEqual(["agent", "-i"]);
+    // A level the model lacks is phren agent's to refuse: it names those it takes.
+    expect(await args({ model: "anthropic/claude-sonnet-5" })).toContain("--reasoning");
+    // Nothing is known: as before.
+    for (const model of ["openrouter/unknown", "openrouter/not-listed"]) expect(await args({ model })).toContain("--reasoning");
+    expect(await args({ resumeSession: "7f9a5e3c-7f4b-4a0c-9e63-4b8d0f2a9c35" })).toContain("--reasoning");
+    expect(await args({ model: "openai-compat/sample" }, { list: async () => { throw new Error("No list"); } })).toContain("--reasoning");
   });
 
   it("preserves the phone's model-supported efforts", async () => {
