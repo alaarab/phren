@@ -3,6 +3,7 @@ import { createLedger, reviewItem, readChanges } from './changes/review.js';
 import { changeDraftKey, noteAt, noteCard, noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
 import { openWorktreeSessions, removalSheet } from './changes/worktrees.js';
+import { openWorktreeWindow } from './changes/worktree-window.js';
 // Changes workbench pane: working tree, history, branches, pull requests and
 // worktrees, each scoped to the session (or a worker's worktree). Its CSS
 // (changes/styles.js) is injected once; helpers live in changes/util.js. Each
@@ -1094,7 +1095,7 @@ export function openChanges(el, ctx) {
     if (s.upstream && s.behind) item(`Pull ${s.behind}`, "pull", () => sync("pull"));
     item("New branch…", "new-branch", () => openBranchSheet(null, s.repository));
     item("Switch branch…", "switch", () => selectView("branches"));
-    if (!state.worktree) item("Worktrees…", "worktrees", () => selectView("worktrees"));
+    if (!state.worktree) item("Worktrees…", "worktrees", showWorktrees);
     if (open.length) item(`Stage all ${new Set(open.map(f => f.path)).size}`, "stage-all", () => { choose("open"); doStageAll(); });
     if (staged.length) item("Unstage all", "unstage-all", () => write(() => hookPost(computer, "/v1/git/unstage", scopeBody({ paths: staged.map(f => f.path), expectedRepository: repo() }))));
     // Said here and nowhere else: what an older Hook cannot do is simply not offered.
@@ -2204,6 +2205,13 @@ export function openChanges(el, ctx) {
     if (workers.length) { body.appendChild(sectionHead("WORKERS", workers.length)); for (const w of workers) body.appendChild(renderWorktreeRow(w, open.get(w.id))); }
     if (others.length) { body.appendChild(sectionHead(workers.length ? "OTHER WORKTREES" : "WORKTREES", others.length)); for (const w of others) body.appendChild(renderWorktreeRow(w, open.get(w.id))); }
     return body;
+  }
+
+  function showWorktrees() {
+    state.removing = true;
+    openWorktreeWindow({ computer, target, root: () => state.status?.repository, project: ctx.child && projectOf(ctx.child),
+      show: openWorktree, start: () => openLaunchSheet({ project: projectOf(ctx.child), computer, worktree: true, title: "New agent in a worktree" }),
+      closed: () => { state.removing = false; if (visible) { refresh(); el.querySelector(".chg-card-more")?.focus(); } } });
   }
 
   const openWorktrees = () => openWorktreeSessions(state.worktrees?.worktrees || [],store.sessions(),computer,state.status?.repository || state.worktrees?.root);

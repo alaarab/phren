@@ -168,6 +168,7 @@ describe("safe worktree removal", () => {
     expect(preview.sessions).toEqual([{ pane: "p1", title: "Review bridge" }, { pane: "p3", title: "Nested worker" }]);
     expect(preview.removable).toBe(false);
     expect(preview.reason).toBe("sessions-open");
+    expect(preview.after).toBeUndefined();
     await expect(removeWorktree(root, worktreeId(beside), preview.token, preview.repository, { sessions }))
       .rejects.toMatchObject({ status: 409, details: { code: "worktree-not-removable", reason: "sessions-open" } });
     expect((await stat(beside)).isDirectory()).toBe(true);

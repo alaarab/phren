@@ -209,3 +209,34 @@ test("the card fits a narrow panel, in the light look too, and its menu works by
   await expect(page.locator(".chg-sheet")).toHaveCount(0);
   await expect(card(page)).toBeVisible();
 });
+
+test("Worktrees: one window shows every checkout, and removes only what loses nothing", async ({ page }) => {
+  await open(page);
+  const row = (id: string, branch: string, over = {}) => ({ id, branch, path: `.claude/worktrees/${id}`, changed: 0, ahead: 0, behind: 0, ...over });
+  let gone = false;
+  const sent: { route: string; body: Record<string, unknown> }[] = [];
+  await page.route("**/v1/git/worktrees", (route) => route.fulfill({ json: { root: "/Users/you/phren", worktrees: [row("main", "main", { main: true, path: "~/phren" }), row("open", "fix/half-done", { changed: 3 }), ...(gone ? [] : [row("old", "fix/old-tides")])] } }));
+  await page.route("**/v1/git/worktrees/remove**", (route) => {
+    const at = new URL(route.request().url()).pathname, body = route.request().postDataJSON();
+    sent.push({ route: at, body });
+    if (at.endsWith("/preview")) return route.fulfill({ json: { token: "a".repeat(64), repository: "/Users/you/phren/.claude/worktrees/old", path: ".claude/worktrees/old", branch: "fix/old-tides", dirty: [], untracked: 0, submodules: [], sessions: [], removable: true } });
+    gone = true;
+    return route.fulfill({ json: { removed: true } });
+  });
+  await menu(page, "worktrees");
+  const window = page.getByRole("dialog", { name: "Worktrees" });
+  await expect(window.locator(".chg-wts-row")).toHaveCount(3);
+  await expect(window.locator(".chg-wts-row", { hasText: "Main checkout" }).getByRole("button", { name: "Remove" })).toHaveCount(0);
+  await expect(window.locator(".chg-wts-row", { hasText: "3 unsaved" }).getByRole("button", { name: "Remove" })).toHaveCount(0);
+  await window.getByRole("button", { name: "Remove\u2026" }).click();
+  await expect(window).toContainText("The branch fix/old-tides stays.");
+  await expect(window.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await shot(page, "worktrees");
+  expect(sent).toHaveLength(1); // a look, nothing more
+  await window.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(window.locator(".chg-wts-row")).toHaveCount(2);
+  await expect(window.getByRole("status")).toContainText("The branch stays.");
+  expect(sent.at(-1)!.body).toMatchObject({ worktree: "old", token: "a".repeat(64), expectedRepository: "/Users/you/phren/.claude/worktrees/old" });
+  await window.getByRole("button", { name: "New worktree\u2026" }).click();
+  await expect(page.getByRole("textbox", { name: "Worktree branch" })).toHaveValue("phren-agent");
+});

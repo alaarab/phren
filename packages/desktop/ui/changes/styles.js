@@ -163,6 +163,15 @@ export const CHANGES_CSS = `
 .chg-notice-link{display:inline-block;margin-top:6px;color:var(--link);cursor:pointer;text-decoration:none}
 .chg-sheet{position:fixed;inset:0;z-index:12;display:flex;align-items:center;justify-content:center;background:var(--shade-45)}
 .chg-sheet-card{width:min(440px,90vw);background:var(--card);border:1px solid var(--border-strong);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.chg-wts{width:min(520px,92vw);color:var(--text);margin:auto}
+.chg-wts::backdrop{background:var(--shade-45)}
+.chg-wts-list{display:flex;flex-direction:column;max-height:55vh;overflow:auto;margin:0 -6px}
+.chg-wts-row{display:flex;gap:10px;align-items:center;min-height:48px;padding:6px;border-top:1px solid var(--border)}
+.chg-wts-row:first-child{border-top:0}
+.chg-wts-row .chg-btn{padding:6px 10px;font-size:12px}
+.chg-wts-note{font-size:12px;color:var(--muted);flex:none;max-width:45%;text-align:right}
+.chg-wts-ask{padding:10px;margin:0 6px 6px;border-radius:10px;background:var(--surface);display:flex;flex-direction:column;gap:8px;font-size:13px}
+.chg-wts-ask .chg-sheet-actions .chg-btn{padding:7px 12px;font-size:12px}
 .chg-sheet-h{font-weight:600;font-size:15px;color:var(--text)}
 .chg-field{display:flex;flex-direction:column;gap:4px}
 .chg-field label{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
