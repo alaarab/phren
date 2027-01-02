@@ -749,7 +749,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (!route || !ctx.privateChats) throw new BridgeError(404, "Unknown Phren Hook route.");
         if (request.method !== "POST" || url.search) throw new BridgeError(400, "Use POST without a query.");
         const data = await body(request);
-        if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner has private chats.");
+        if (!ownerRequest(request, data)) throw new BridgeError(403, "Private chats are for the owner's own screens.");
         const answer = await ctx.privateChats.route(route, data);
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }

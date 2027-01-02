@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { hookEntry } from "./browser-host.js";
+import { NO_CRASH_IMAGE_SH, noCrashImage } from "./crash-image.js";
 import { listModelServer, type ModelServerDeps, servedModel, wireId } from "./model-server.js";
 import { onThisComputer } from "./private-chat-child.js";
 import { type Answer, type Command, IDLE_MS, type PrivateChatRoute, type PrivateView, PROBLEMS, readSchema, saySchema } from "./private-chat-protocol.js";
@@ -33,21 +34,21 @@ function startProcess(): ChatProcess {
   const env = Object.fromEntries(KEPT_ENV.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
   const options = { env, cwd: "/", stdio: ["ignore", "ignore", "ignore", "ipc"] as ("ignore" | "ipc")[], serialization: "json" as const };
   const entry = [hookEntry(), "private-chat"];
-  if (process.platform === "win32") return spawn(process.execPath, entry, { ...options, cwd: undefined, windowsHide: true }) as unknown as ChatProcess;
-  // No memory image of it may be written when it crashes.
-  return spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$@"', "sh", process.execPath, ...entry], options) as unknown as ChatProcess;
+  return spawn("/bin/sh", ["-c", `${NO_CRASH_IMAGE_SH} && exec "$@"`, "sh", process.execPath, ...entry], options) as unknown as ChatProcess;
 }
 
 interface Chat { process: ChatProcess; gone: Promise<void>; ended: boolean; next: number; waiting: Map<number, (answer: Answer | undefined) => void> }
 
 const keySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const named = (key: string) => createHash("sha256").update(key).digest("hex");
+/** Said instead of a chat where a crash could write its words to disk. */
+const UNKEPT = { code: "private-chat-system", reason: "This computer cannot promise that a crash writes nothing of the chat to disk, so there are no private chats here." };
 const ended = () => new BridgeError(410, "This private chat has ended.", { code: "private-chat-ended" });
 
 export class PrivateChats {
   private chats = new Map<string, Chat>();
 
-  constructor(private readonly deps: ModelServerDeps & { start?: () => ChatProcess; local?: (url: string) => Promise<boolean> } = {}) {}
+  constructor(private readonly deps: ModelServerDeps & { start?: () => ChatProcess; local?: (url: string) => Promise<boolean>; noImage?: () => Promise<boolean> } = {}) {}
 
   async route(route: PrivateChatRoute, data: Json): Promise<Json> {
     if (route === "options") { z.object({}).strict().parse(data); return this.options(); }
@@ -68,6 +69,7 @@ export class PrivateChats {
   private async options(): Promise<Json> {
     const { models, modelServer } = await listModelServer(this.deps);
     const no = (code: string, reason: string): Json => ({ available: false, code, reason, ...(modelServer ? { computer: modelServer.computer } : {}) });
+    if (process.platform === "win32") return no(UNKEPT.code, UNKEPT.reason);
     if (!modelServer) return no("model_server_unset", "A private chat needs your own model server. Set one with phren model-server set.");
     const usable = models.filter(model => !model.unavailable);
     if (!usable.length) return no("model_server_off", models[0]?.description ?? `The model server on ${modelServer.computer} is off.`);
@@ -80,6 +82,8 @@ export class PrivateChats {
   private async start(model: string): Promise<Json> {
     const server = await servedModel(model, this.deps);
     if (!await this.here(server)) throw new BridgeError(409, `Private chats run on ${server.computer}, beside the model.`, { code: "private-chat-elsewhere", computer: server.computer });
+    // The words pass through the Hook too, so it gives up its own crash image before the first one comes.
+    if (!await (this.deps.noImage ?? noCrashImage)()) throw new BridgeError(409, UNKEPT.reason, { code: UNKEPT.code });
     if (this.chats.size >= MAX_CHATS) throw new BridgeError(409, "Too many private chats are open. End one first.", { code: "private-chat-full" });
     const child = (this.deps.start ?? startProcess)(), key = randomBytes(32).toString("base64url"), name = named(key);
     let left!: () => void;

@@ -11,6 +11,7 @@ import { access, chmod, copyFile, link, mkdir, open, readFile, readlink, realpat
 import { homedir } from "node:os";
 import { codexHome, claudeConfigDir } from "../home-paths.js";
 import { claudeHomes } from "./claude-accounts.js";
+import { NO_CRASH_IMAGE_SH } from "./crash-image.js";
 import { syncAccountMcpServers } from "./claude-account-setup.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,7 +137,8 @@ export function gatewayScript(gateway: GatewayKind, environment: GatewayEnvironm
     : gateway === "nc"
       ? `  if command -v nc >/dev/null 2>&1; then rm -f ${quote(timing)}; exec nc -U ${quote(socket)}; fi`
       : "";
-  const pipe = forward ? `if [ "$SSH_ORIGINAL_COMMAND" = "phren-hook v1 pipe" ]; then\n${forward}\nfi\n` : "";
+  // What the phone sends passes through here, a private chat's words too: a crash leaves no image of them.
+  const pipe = `if [ "$SSH_ORIGINAL_COMMAND" = "phren-hook v1 pipe" ]; then\n  { ${NO_CRASH_IMAGE_SH}; } 2>/dev/null\n${forward}${forward && "\n"}fi\n`;
   return `#!/bin/sh
 # Phren Hook gateway. The phone's byte pipe goes straight to the Hook socket
 # through a tiny forwarder so a loaded machine does not pay for a fresh node

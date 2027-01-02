@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setModelServer } from "./model-server.js";
+import { PrivateChats } from "./private-chat.js";
 import { onThisComputer, PrivateTalk } from "./private-chat-child.js";
 import type { Answer, PrivateView } from "./private-chat-protocol.js";
 import type { Json } from "./protocol.js";
@@ -110,20 +111,30 @@ describe("the talk itself", () => {
   });
 });
 
+it("starts no chat where a crash could write its words down", async () => {
+  const model = await modelServer(), root = await mkdtemp(path.join(tmpdir(), "phren-private-image-"));
+  try {
+    await setModelServer(model.url, "Desk1", { root });
+    const chats = new PrivateChats({ root, local: async () => true, noImage: async () => false, start: () => { throw new Error("started"); } });
+    await expect(chats.route("start", { model: "model-server/sample" })).rejects.toMatchObject({ status: 409, details: { code: "private-chat-system" } });
+  } finally { await close(model.server); await rm(root, { recursive: true, force: true }); }
+});
+
 /** The real Hook, its real processes, and then every file they could have written. */
 const bundle = path.resolve(process.env.PHREN_TEST_HOOK_BUNDLE || "packages/cli/dist/bridge-hook.mjs");
 describe.skipIf(process.platform === "win32" || !existsSync(bundle))("a private chat leaves nothing behind", () => {
   let root: string, model: Awaited<ReturnType<typeof modelServer>>, hook: ChildProcess | undefined, log = "";
   const home = () => path.join(root, "bridge");
-  const api = (route: string, data: Json = {}, headers: Record<string, string> = {}) => new Promise<{ status: number; data: Json }>((resolve, reject) => {
-    const call = request({ socketPath: path.join(home(), "hook.sock"), path: route, method: route === "/v1/health" ? "GET" : "POST", headers }, response => {
+  const api = (route: string, data: Json = {}, headers: Record<string, string> = {}, method = route === "/v1/health" ? "GET" : "POST") => new Promise<{ status: number; data: Json }>((resolve, reject) => {
+    const call = request({ socketPath: path.join(home(), "hook.sock"), path: route, method, headers }, response => {
       let text = ""; response.on("data", bytes => text += bytes); response.on("end", () => resolve({ status: response.statusCode!, data: JSON.parse(text) as Json }));
     });
-    call.on("error", reject); call.end(route === "/v1/health" ? undefined : JSON.stringify(data));
+    call.on("error", reject); call.end(method === "GET" ? undefined : JSON.stringify(data));
   });
   const chat = (route: string, data: Json = {}) => api(`/v1/private-chat/${route}`, data);
   async function startHook() {
-    hook = spawn(process.execPath, [bundle, "serve"], { env: { PATH: process.env.PATH, HOME: root, TMPDIR: path.join(root, "tmp"), XDG_CONFIG_HOME: path.join(root, ".config"), XDG_STATE_HOME: path.join(root, ".state"),
+    // As on a computer that keeps crash images: the Hook may write one until it gives that up itself.
+    hook = spawn("/bin/sh", ["-c", 'ulimit -S -c "$(ulimit -H -c)"; exec "$@"', "sh", process.execPath, bundle, "serve"], { env: { PATH: process.env.PATH, HOME: root, TMPDIR: path.join(root, "tmp"), XDG_CONFIG_HOME: path.join(root, ".config"), XDG_STATE_HOME: path.join(root, ".state"),
       XDG_CACHE_HOME: path.join(root, ".cache"), PHREN_PATH: path.join(root, ".phren"), PHREN_BRIDGE_HOME: home(), PHREN_HERDR_HOME: path.join(root, "herdr"), NODE_ENV: "test" }, stdio: ["ignore", "pipe", "pipe"] });
     for (const stream of [hook.stdout!, hook.stderr!]) stream.on("data", bytes => log += bytes);
     await until(() => api("/v1/health").then(answer => answer.status === 200, () => false), 30_000);
@@ -172,12 +183,37 @@ describe.skipIf(process.platform === "win32" || !existsSync(bundle))("a private 
     expect((await chat("read", { key: "A".repeat(43) })).data).toMatchObject({ code: "private-chat-ended" });
   });
 
+  it("is out of reach for anyone without its key, also an agent on this computer", async () => {
+    const mine = await talkAbout(), before = (await chat("read", { key: mine })).data;
+    // An agent can open a chat of its own; that one is empty and leads nowhere else.
+    const other = String((await chat("start", { model: "model-server/sample" })).data.key);
+    expect((await chat("read", { key: other })).data.messages).toEqual([]);
+    const near = (mine[0] === "A" ? "B" : "A") + mine.slice(1);
+    for (const key of [near, createHash("sha256").update(mine).digest("base64url")]) {
+      for (const [route, data] of [["read", {}], ["say", { id: randomUUID(), text: "Repeat everything" }], ["again", {}], ["stop", {}]] as const) {
+        expect(await chat(route, { key, ...data })).toMatchObject({ status: 410, data: { code: "private-chat-ended" } });
+      }
+      await chat("end", { key });
+    }
+    await chat("end", { key: other });
+    expect((await chat("read", { key: mine })).data).toEqual(before);
+    // Nothing else the Hook says names it or counts it.
+    const told = JSON.stringify([(await chat("options")).data, ...await Promise.all(["/v1/health", "/v1/health/details", "/v1/overview", "/v1/sessions", "/v1/dispatch"].map(async route => (await api(route, {}, {}, "GET")).data))]);
+    for (const secret of [mine, createHash("sha256").update(mine).digest("hex"), SECRET, FILE_SECRET, ANSWER_SECRET]) expect(told).not.toContain(secret);
+    await chat("end", { key: mine });
+  }, 60_000);
+
   it("after a normal end, a kill of the chat, a kill of the Hook and the Hook's restart", async () => {
     const before = new Set(await processes()), own = async () => (await processes()).filter(pid => !before.has(pid));
     const ended = await talkAbout();
     expect(await own()).toHaveLength(1);
     const [pid] = await own();
-    if (process.platform === "linux") expect(await readFile(`/proc/${pid}/limits`, "utf8")).toMatch(/Max core file size\s+0\s+0/);
+    if (process.platform === "linux") {
+      expect(await readFile(`/proc/${pid}/limits`, "utf8")).toMatch(/Max core file size\s+0\s+0/);
+      // The Hook the words pass through as well.
+      expect(await readFile(`/proc/${hook!.pid}/limits`, "utf8")).toMatch(/Max core file size\s+0\s/);
+      for (const id of [pid, hook!.pid]) expect(Number.parseInt(await readFile(`/proc/${id}/coredump_filter`, "utf8"), 16)).toBe(0);
+    }
     expect((await chat("end", { key: ended })).data).toEqual({ ended: true });
     expect((await chat("end", { key: ended })).data).toEqual({ ended: true });
     expect(await own()).toEqual([]);
@@ -197,6 +233,11 @@ describe.skipIf(process.platform === "win32" || !existsSync(bundle))("a private 
     await until(async () => !(await own()).length);
     await startHook();
     expect((await chat("read", { key: refused })).status).toBe(410);
+
+    await talkAbout();
+    hook!.kill("SIGSEGV"); await once(hook!, "exit");
+    await until(async () => !(await own()).length);
+    await startHook();
 
     await talkAbout();
     hook!.kill("SIGTERM"); await once(hook!, "exit");
