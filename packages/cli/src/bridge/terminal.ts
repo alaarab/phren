@@ -192,7 +192,9 @@ export async function shellWork({ agent, shellPid, foregroundPids }: PaneProcess
   const { processTable } = await import("./process-tree.js");
   const table = await processTable();
   // An exec'd program can have the login shell's PID. Check the executable too.
-  if (!shellCommand(table.get(shellPid)?.command ?? "")) return "running";
+  const row = table.get(shellPid);
+  // A loop of the shell's own commands has no process of its own, or only now and then: the shell itself computes.
+  if (!shellCommand(row?.command ?? "") || row?.computing) return "running";
   for (const { parent } of table.values()) if (parent === shellPid) return "waiting";
   return undefined;
 }

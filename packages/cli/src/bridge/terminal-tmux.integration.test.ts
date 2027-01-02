@@ -250,6 +250,13 @@ describe.skipIf(!binary || process.platform === "win32")("tmux provider on a rea
     await type("kill %1");
     expect(await until(work, value => value === undefined)).toBeUndefined();
 
+    // A loop of the shell's own commands has no process beside the shell.
+    await type("while :; do :; done");
+    expect(await until(work, value => value === "running")).toBe("running");
+    for (let look = 0; look < 5; look++) await refused(/command is running/);
+    await tmuxTerminal.sendKeys(server, pane, ["ctrl+c"]);
+    expect(await until(work, value => value === undefined)).toBeUndefined();
+
     // Idle when the list was drawn, busy when the button is pressed; then paused, as an editor is with Ctrl+Z.
     await type("cat");
     expect(await until(work, value => value === "running")).toBe("running");
