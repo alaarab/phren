@@ -220,9 +220,10 @@ describe.skipIf(!possible)("the Windows helper's own code", () => {
   it("takes only the exact words for mouse and keyboard", async () => {
     const good = [{ act: "move", x: 0, y: 65535 }, { act: "click", x: 1, y: 2, button: "middle", count: 3 }, { act: "drag", x: 1, y: 2, phase: "up" }, { act: "scroll", x: 1, y: 2, dx: -2000, dy: 0 },
       { act: "text", text: "Grüße 👋\n\t" }, { act: "key", key: "f12", mods: ["cmd", "shift"] }, { act: "key", key: "a", mods: [] }];
+    // Half a letter is not among them: the JSON reader of Windows makes the sign for an unreadable letter of it, which is an ordinary one.
     const bad = [{}, { act: "move", x: 0 }, { act: "move", x: 0, y: 65536 }, { act: "move", x: 0, y: -1 }, { act: "move", x: 0.5, y: 1 }, { act: "move", x: "1", y: 1 }, { act: "move", x: 1, y: 1, more: 1 }, { act: "jump", x: 1, y: 1 },
       { act: "click", x: 1, y: 1, button: "left", count: 4 }, { act: "click", x: 1, y: 1, button: "Left", count: 1 }, { act: "drag", x: 1, y: 1, phase: "on" }, { act: "scroll", x: 1, y: 1, dx: 2001, dy: 0 },
-      { act: "text", text: "" }, { act: "text", text: "x".repeat(501) }, { act: "text", text: "\u001b" }, { act: "text", text: "\ud800" }, { act: "key", key: "A", mods: [] }, { act: "key", key: "f13", mods: [] },
+      { act: "text", text: "" }, { act: "text", text: "x".repeat(501) }, { act: "text", text: "\u001b" }, { act: "text", text: "a\u0000" }, { act: "key", key: "A", mods: [] }, { act: "key", key: "f13", mods: [] },
       { act: "key", key: "f+1", mods: [] }, { act: "key", key: "a", mods: ["fn"] }, { act: "key", key: "a" }, [], null, "move", 1];
     const odd = ['"\\ud800"', '"\\udc00"', '"a\\ud800"', '"\\ud800a"', '"\\ud83d\\udc4b"', '"\\u001b"', '"\\ufffd"', '"\\u0000"'];
     console.log("UNITS", odd, await ask(odd.flatMap(text => [`units ${hex(Buffer.from(`{"text":${text}}`))}`, `act ${hex(Buffer.from(`{"act":"text","text":${text}}`))}`])));
