@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [0.4.24] - 2027-01-01
 
+### Added
+
+- The Hook can show your paired phone the whole screen of a Mac, view only. Off until you run `phren screen on` at that Mac, where macOS asks for your password. While somebody watches, a red sign with the phone's name and Stop is on every monitor; without the sign there is no picture. A locked Mac shows nothing, and no picture is stored. Unpairing an allowed phone or uninstalling the Hook switches it off. It needs Screen Recording, which only you can allow. See `docs/phren-hook.md`. The phone apps get their screen later.
+- The Hook can show your paired phone the whole screen of a Linux desktop with Hyprland too, view only, under the same rules as on a Mac: off until you run `phren screen on` at that computer, a red sign with Stop on every monitor, and nothing while it is locked.
+
 ### Fixed
 
 - **Hook:** `phren secret-exec` works again. It was refused with "could not check where the secret goes", because the command's input was not a pipe the Hook can look up. The check itself is unchanged. When nobody answers, the message now says that the request shows only in an app connected to the same computer.
