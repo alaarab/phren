@@ -15,6 +15,12 @@ async function main(): Promise<number> {
     await runBrowserHost();
     return new Promise<number>(() => {});
   }
+  // One private chat, started by private-chat.ts. It ends with the Hook.
+  if (args[0] === "private-chat" && args.length === 1 && process.send) {
+    const { runPrivateChat } = await import("./private-chat-child.js");
+    runPrivateChat();
+    return new Promise<number>(() => {});
+  }
   if (args[0] === "askpass") {
     const { askpass } = await import("./sudo.js");
     return askpass(args[1]);

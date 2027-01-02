@@ -16,6 +16,8 @@ import type { BrowserHost } from "./browser-host.js";
 import { ownerBrowserRoute, type OwnerBrowser } from "./browser-owner.js";
 import type { Studio } from "./studio.js";
 import { STUDIO_ROUTES } from "./studio-config.js";
+import type { PrivateChats } from "./private-chat.js";
+import { PRIVATE_CHAT_ROUTES } from "./private-chat-protocol.js";
 import type { TurnQueue } from "./turn-queue.js";
 import { terminalProvider } from "./terminal.js";
 import { peerFingerprint } from "./dispatch-hosts.js";
@@ -164,6 +166,7 @@ export interface RouteContext {
   browserHost?: BrowserHost;
   ownerBrowser?: OwnerBrowser;
   studio?: Studio;
+  privateChats?: PrivateChats;
   turnQueue?: TurnQueue;
   /** Requests whose failures wake an agent (pull-watch.ts). */
   pullWatches?: PullWatches;
@@ -268,7 +271,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, ownerBrowser: 1, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, agentErrors: 1, shellClose: 1, shellJobs: 1, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1, privateChat: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -739,6 +742,15 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         await ownerProof.check(request, url.pathname, data, bodyDigests.get(request));
         if (!ctx.studio) throw new BridgeError(404, "This computer does not offer a studio.", { code: "studio-off" });
         const answer = await ctx.studio.route(route, data);
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
+      }
+      if (url.pathname.startsWith("/v1/private-chat/")) {
+        const route = PRIVATE_CHAT_ROUTES.find(name => url.pathname === `/v1/private-chat/${name}`);
+        if (!route || !ctx.privateChats) throw new BridgeError(404, "Unknown Phren Hook route.");
+        if (request.method !== "POST" || url.search) throw new BridgeError(400, "Use POST without a query.");
+        const data = await body(request);
+        if (!ownerRequest(request, data)) throw new BridgeError(403, "Private chats are for the owner's own screens.");
+        const answer = await ctx.privateChats.route(route, data);
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }
       if (url.pathname === "/v1/browser/host") {

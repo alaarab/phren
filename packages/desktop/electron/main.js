@@ -658,6 +658,13 @@ function registerIpc() {
   ipcMain.on("phren:tray", (event, state) => {
     if (fromMainWindow(event)) updateTray(state);
   });
+  // Before a private chat: a crash of any of the app's processes writes no image of its memory to disk.
+  ipcMain.handle("phren:private-chat", async (event) => {
+    if (!pageOrigin(event)) return false;
+    const { childrenOf, noCrashImageOf } = await import("@phren/cli/bridge/crash-image");
+    // Its children too: a window process that comes later is born from one of them.
+    return noCrashImageOf([...new Set([process.pid, ...await childrenOf(undefined), ...app.getAppMetrics().map((metric) => metric.pid)])]);
+  });
   ipcMain.handle("phren:summon-key", (event, accel) => {
     if (!fromMainWindow(event) || typeof accel !== "string" || accel.length > 64) return false;
     return setSummon(accel);

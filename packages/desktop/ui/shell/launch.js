@@ -11,6 +11,7 @@ import { agentOut, agentRoom, exhausted } from "./usage-windows.js";
 
 import { hookGet, hookPost } from "../api.js";
 import { registerCommand } from "./palette.js";
+import { openPrivateChat, PRIVATE_MARK, privateDetails, privateOptions, startPrivateChat } from "./private-chat.js";
 import { projectOf, sessions as allSessions, store } from "./store.js";
 import { sectionHandle, showSection } from "./sections.js";
 import { countOf } from "../text.js";
@@ -87,6 +88,15 @@ registerCommand({
 });
 
 registerCommand({
+  id: "private-chat",
+  title: "Private chat…",
+  group: "Commands",
+  meta: "Your own model, nothing saved",
+  when: () => onlineComputers(store.merged).some((c) => store.can(c.computer, "privateChat")),
+  run: () => { const open = openPrivateChat(); if (open) open.show(); else void openLaunchSheet({ private: true }); },
+});
+
+registerCommand({
   id: "launch-agent",
   title: "New agent\u2026",
   group: "Commands",
@@ -121,7 +131,7 @@ function option(value, label) {
 /** `chat: true` is a quick chat: phren's own agent with `mode: "chat"` (no
  * tools; it answers from the project's memory), so the harness is fixed and
  * the role, permission and worktree fields are hidden. */
-async function open({ project = "", computer = "", store: initialStore = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false } = {}) {
+async function open({ project = "", computer = "", store: initialStore = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false, private: startsPrivate = false } = {}) {
   const state = {
     project: (project ?? "").trim(),
     computer: computer ?? "",
@@ -150,6 +160,8 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
     heading: heading || (chat ? "Quick chat" : "New agent"),
     chat: Boolean(chat),
     label: (label ?? "").trim(),
+    /** The chat leaves nothing behind (private-chat.js); everything else in the sheet is for agents. */
+    private: Boolean(startsPrivate), privateBy: new Map(), privateModel: "",
   };
 
   const backdrop = el("div", "launch-backdrop");
@@ -222,9 +234,27 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
   promptInput.addEventListener("input", () => { state.prompt = promptInput.value; refreshLaunch(ui); });
   const promptField = field("First prompt", promptInput);
 
+  const privateToggle = document.createElement("input");
+  privateToggle.type = "checkbox";
+  privateToggle.checked = state.private;
+  const privateLabel = el("label", "launch-toggle launch-private");
+  const privateMark = el("span", "launch-private-mark"), privateText = el("span", "launch-private-text");
+  privateMark.innerHTML = PRIVATE_MARK;
+  privateText.append(el("span", null, "Private"), el("span", "launch-note", "Talk to your own model. Nothing is saved."));
+  privateLabel.append(privateToggle, privateMark, privateText);
+  const privateModel = el("select", "launch-select");
+  privateModel.setAttribute("aria-label", "Private chat model");
+  const privateField = field("Model", privateModel);
+  privateField.classList.add("for-private");
+  const privateMore = privateDetails();
+  privateMore.classList.add("for-private");
+  computerField.classList.add("for-both");
+  privateToggle.addEventListener("change", () => { state.private = privateToggle.checked; state.error = ""; renderPrivate(ui); });
+  privateModel.addEventListener("change", () => { state.privateModel = privateModel.value; });
+
   const errorEl = el("div", "launch-error");
   const noteEl = el("div", "launch-note", "Creates a workspace on the computer, starts the agent in it, and opens the chat here. Starting can take up to a minute.");
-  body.append(projectField, promptField, computerField, harnessField, modelField, effortField, permField, worktreeField, accountField, roleField, errorEl, noteEl);
+  body.append(privateLabel, projectField, promptField, computerField, privateField, privateMore, harnessField, modelField, effortField, permField, worktreeField, accountField, roleField, errorEl, noteEl);
 
   const foot = el("div", "launch-foot");
   const statusEl = el("div", "launch-status");
@@ -243,7 +273,7 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
     state, close, title, projectInput, datalist, storeSelect, computerList, computerHint, roleRow, roleField,
     harnessRow, harnessNote, harnessField, modelSelect, modelField, effortRow, effortField,
     permRow, permField, accountSelect, accountField, worktreeToggle, worktreeField, branchInput,
-    errorEl, statusEl, launchBtn, noteEl, promptField,
+    errorEl, statusEl, launchBtn, noteEl, promptField, body, privateLabel, privateModel, privateField,
   };
 
   let unsubscribe = null;
@@ -292,8 +322,9 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
   renderHarness(ui);
   renderEffort(ui);
   refreshLaunch(ui);
+  renderPrivate(ui);
 
-  projectInput.focus();
+  if (!state.private) projectInput.focus();
 
   void loadUsage(ui);
   await bootstrap(ui);
@@ -304,6 +335,7 @@ async function open({ project = "", computer = "", store: initialStore = "", rol
     if (!state.computer) void bootstrap(ui);
     renderComputers(ui);
     renderRecommendation(ui);
+    renderPrivate(ui);
   });
 
   return { close };
@@ -331,7 +363,52 @@ function renderAll(ui) {
   renderAccount(ui);
   void renderModel(ui);
   renderRecommendation(ui);
+  renderPrivate(ui);
   refreshLaunch(ui);
+}
+
+// ---------------------------------------------------------------- private
+const privateComputers = () => onlineComputers(store.merged).filter((c) => store.can(c.computer, "privateChat")).map((c) => c.computer);
+
+/** The switch, and what the sheet shows while it is on. Only computers whose Hook has private chats offer it. */
+function renderPrivate(ui) {
+  const state = ui.state, able = privateComputers();
+  ui.privateLabel.hidden = state.role === "conductor" || (!able.length && !state.private);
+  if (state.role === "conductor") state.private = false;
+  ui.body.classList.toggle("private", state.private);
+  if (!state.private) { rolePresentation(ui, state.role); refreshLaunch(ui); return; }
+  ui.title.textContent = "Private chat";
+  if (able.length && !able.includes(state.computer)) { state.computer = able[0]; renderComputers(ui); }
+  const known = state.privateBy.get(state.computer);
+  if (able.length && !known) void loadPrivate(ui, state.computer);
+  const models = known?.models ?? [];
+  ui.privateModel.replaceChildren(...(models.length ? models.map((model) => option(model.id, model.name)) : [option("", known ? "No model" : "Loading…")]));
+  if (!models.some((model) => model.id === state.privateModel)) state.privateModel = models[0]?.id ?? "";
+  ui.privateModel.value = state.privateModel;
+  ui.privateModel.disabled = !models.length;
+  ui.noteEl.textContent = "";
+  refreshLaunch(ui);
+}
+
+async function loadPrivate(ui, computer) {
+  const state = ui.state;
+  state.privateBy.set(computer, { loading: true });
+  const known = await privateOptions(computer).catch((error) => ({ available: false, reason: error.message }));
+  state.privateBy.set(computer, known);
+  // The chat runs beside the model: go to that computer, if it can be reached from here.
+  if (known.code === "private-chat-elsewhere" && state.computer === computer && privateComputers().includes(known.computer) && !state.privateBy.has(known.computer)) {
+    state.computer = known.computer;
+    renderComputers(ui);
+  }
+  renderPrivate(ui);
+}
+
+async function startPrivate(ui) {
+  const state = ui.state;
+  state.error = ""; state.launching = true;
+  refreshLaunch(ui);
+  try { await startPrivateChat({ computer: state.computer, model: state.privateModel }); ui.close(); }
+  catch (error) { state.launching = false; state.error = error.message; refreshLaunch(ui); }
 }
 
 function renderComputers(ui) {
@@ -395,7 +472,7 @@ function renderRole(ui) {
     renderWorktree(ui);
     renderHarness(ui);
     renderPermission(ui);
-    refreshLaunch(ui);
+    renderPrivate(ui);
   });
 }
 
@@ -579,6 +656,14 @@ function launchStore(state, computer = state.computer) {
 
 function refreshLaunch(ui) {
   const state = ui.state;
+  if (state.private) {
+    const known = state.privateBy.get(state.computer);
+    ui.errorEl.textContent = state.error || (known?.available === false ? known.reason : "");
+    ui.statusEl.textContent = "";
+    ui.launchBtn.disabled = state.launching || !state.privateModel || !known?.available;
+    ui.launchBtn.textContent = state.launching ? "Starting…" : "Start private chat";
+    return;
+  }
   const storeError = state.role !== "conductor" && !state.profiles.get(state.computer)?.loading && launchStore(state).error;
   const noChat = state.chat && state.computer && store.can(state.computer, "quickChat") === false;
   ui.errorEl.textContent = state.error || storeError || (noChat ? `${state.computer}'s Hook is older than quick chat; update it to start one.` : "");
@@ -759,6 +844,7 @@ async function loadLocated(ui) {
 // ---------------------------------------------------------------- launch
 async function doLaunch(ui) {
   const state = ui.state;
+  if (state.private) return startPrivate(ui);
   if (!launchReady(ui)) return;
   state.error = "";
   const kind = state.harness;

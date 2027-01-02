@@ -8,6 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- **Private** in New agent, and **Private chat…** in the command palette: a chat with your own model that is saved nowhere. It has no tools, no project and no shared memory, no other agent sees it, and it is gone when you end it, close Phren, or leave it hidden for 30 minutes. *What this means* says what Phren cannot promise, such as a log of the model server. Needs a computer with phren 0.4.23 beside the model.
 - Right-click any picture, in a chat, before you send it, in the large view or in Studio, for **Open**, **Copy picture** and **Save as**. Saving keeps the original file.
 
 ### Fixed
