@@ -153,3 +153,13 @@ test("an open chat without a message waits for news instead of asking on and on"
   expect(count("read")).toBeGreaterThan(0);
   expect(count("read")).toBeLessThanOrEqual(2);
 });
+
+test("an app that cannot promise it says why, and starts none", async ({ page }) => {
+  await page.locator("#list-new").click();
+  await page.getByRole("checkbox", { name: /Private/ }).check();
+  await expect(page.getByLabel("Private chat model")).toHaveValue("model-server/sample");
+  await page.evaluate(() => { (window as any).phrenDesktop = { ...(window as any).phrenDesktop, privateChat: async () => false }; });
+  await page.getByRole("button", { name: "Start private chat" }).click();
+  await expect(page.locator(".launch-sheet").getByText("This app cannot promise that a crash writes nothing of the chat to disk")).toBeVisible();
+  expect(count("start")).toBe(0);
+});

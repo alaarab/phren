@@ -40,10 +40,17 @@ export async function noCrashImageOf(pids: number[], platform: NodeJS.Platform =
   return done.every(Boolean);
 }
 
-/** The programs `pid` started itself, all or those called one of `names`. Linux only; elsewhere none. */
-export async function childrenOf(names: string[] | undefined, pid: number = process.pid): Promise<number[]> {
+const nameOf = (pid: number) => readFile(`/proc/${pid}/comm`, "utf8").then(name => name.trim(), () => "");
+
+/** The programs `pid` started itself that are called one of `names`. Linux only; elsewhere none. */
+export async function childrenOf(names: string[], pid: number = process.pid): Promise<number[]> {
   const children = (await readFile(`/proc/${pid}/task/${pid}/children`, "utf8").catch(() => "")).split(" ").filter(Boolean).map(Number);
-  if (!names) return children;
-  const called = await Promise.all(children.map(child => readFile(`/proc/${child}/comm`, "utf8").then(name => names.includes(name.trim()), () => false)));
-  return children.filter((_child, index) => called[index]);
+  const called = await Promise.all(children.map(nameOf));
+  return children.filter((_child, index) => names.includes(called[index]));
+}
+
+/** This program's own processes below `pid`, those its processes started in turn too, but no other program. Linux only; elsewhere none. */
+export async function ownProcesses(pid: number = process.pid): Promise<number[]> {
+  const own = await childrenOf([await nameOf(process.pid)], pid);
+  return [...own, ...(await Promise.all(own.map(ownProcesses))).flat()];
 }
