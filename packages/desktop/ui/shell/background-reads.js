@@ -1,0 +1,37 @@
+// The reads nobody clicked for: pull requests, checks and repositories, asked at the start and again every few
+// minutes. A browser opens six connections to one address and the page has one address for every computer, so a
+// handful of slow answers from a Git host would hold up the chat just clicked until they are all in. These reads share
+// one queue that leaves connections free. What the person asks for goes straight to api.js, never through here.
+
+/** Reads out at once, of the browser's six connections; account usage takes one more. */
+export const IN_TOTAL = 3;
+/** And at one computer: one that does not answer leaves the others their turn. */
+export const PER_COMPUTER = 2;
+
+/** Run jobs with at most `total` running and `per` per computer: `limit(computer, run)`. `first` goes ahead of the jobs still waiting. */
+export function createLimiter(per = PER_COMPUTER, total = IN_TOTAL) {
+  let running = 0;
+  const byComputer = new Map();
+  const queue = [];
+  function pump() {
+    for (let i = 0; i < queue.length && running < total; i++) {
+      const job = queue[i];
+      if ((byComputer.get(job.computer) ?? 0) >= per) continue;
+      queue.splice(i--, 1);
+      running++;
+      byComputer.set(job.computer, (byComputer.get(job.computer) ?? 0) + 1);
+      Promise.resolve().then(job.run).then(job.resolve, job.reject).finally(() => {
+        running--;
+        byComputer.set(job.computer, byComputer.get(job.computer) - 1);
+        pump();
+      });
+    }
+  }
+  return (computer, run, { first = false } = {}) => new Promise((resolve, reject) => {
+    queue[first ? "unshift" : "push"]({ computer, run, resolve, reject });
+    pump();
+  });
+}
+
+/** The one queue: `background(computer, run)` resolves with what `run` answers. */
+export const background = createLimiter();
