@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - **Hook:** `phren secret-exec` works again. It was refused with "could not check where the secret goes", because the command's input was not a pipe the Hook can look up. The check itself is unchanged. When nobody answers, the message now says that the request shows only in an app connected to the same computer.
 - **Hook:** a worker that ended in the very moment it was looked up could count as still running and keep a place taken until the next look.
+- **Web UI:** dragging the edge of the graph's contents pane works from the moment the pane appears. It slid in before, and a press on its narrow edge could miss.
 
 ## [0.4.23] - 2027-01-01
 
