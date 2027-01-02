@@ -87,6 +87,12 @@ async function inspectSubmodules(abs: string): Promise<{ initialized: boolean; u
   return { initialized, unpushed: unpushed.sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
+/** Commits only this checkout still names: a detached HEAD can hold work that is
+ * on no branch, tag or remote, and removing the folder would drop the last name. */
+async function commitsOnNoBranch(abs: string): Promise<boolean> {
+  return Number((await git(abs, "rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes")).trim()) !== 0;
+}
+
 /** Look through the live panes for sessions whose folder is the worktree or
  * inside it. */
 async function sessionsIn(abs: string, sessions: WorktreeRemovalLiveSession[]): Promise<WorktreeRemovalSession[]> {
@@ -119,7 +125,7 @@ async function computePreview(cwd: string, worktree: unknown, context: WorktreeR
   // The removal command may only add --force for changes this preview shows;
   // a clean worktree is never forced and a lock is never overridden.
   const force = dirty.length > 0 || untracked > 0;
-  const held = locked ? "locked" : submodules.initialized && !force ? "initialized-submodules" : undefined;
+  const held = locked ? "locked" : branch === null && await commitsOnNoBranch(abs) ? "commits-on-no-branch" : submodules.initialized && !force ? "initialized-submodules" : undefined;
   const reason = sessions.length > 0 ? "sessions-open" : held;
   const removable = reason === undefined;
   const state = {
@@ -156,6 +162,7 @@ export async function removeWorktree(cwd: string, worktree: unknown, token: unkn
   if (!preview.removable) {
     const message = preview.reason === "sessions-open" ? "A live session is using this worktree."
       : preview.reason === "locked" ? "This worktree is locked; unlock it before removing it."
+      : preview.reason === "commits-on-no-branch" ? "This worktree has commits that are on no branch; give them a branch before removing it."
       : "This worktree has initialized submodules; a clean worktree is never removed with force.";
     throw new BridgeError(409, message, { code: "worktree-not-removable", reason: preview.reason, preview });
   }

@@ -2265,7 +2265,9 @@ nested submodules whose HEAD commit is on no remote branch. `sessions` is
 `[{pane, title}]` for live panes on every running terminal server whose folder
 is inside the worktree; any session makes `removable` false with `reason:
 "sessions-open"`. A locked worktree is `removable: false` with `reason:
-"locked"`, and a clean worktree with initialized submodules is `removable:
+"locked"`, one without a branch whose commits are on no branch, tag or remote is
+`removable: false` with `reason: "commits-on-no-branch"`, also when it has changed
+files, and a clean worktree with initialized submodules is `removable:
 false` with `reason: "initialized-submodules"` because Git refuses that removal
 without force, which a clean worktree never gets. `token` is an opaque digest
 of that exact preview state.
@@ -2276,8 +2278,8 @@ and recomputes the preview. A different token answers 409 `worktree-changed`
 with `preview: {…new preview}` and leaves the checkout in place. A matching token runs `git
 worktree remove`, with `--force` only when the preview showed dirty or
 untracked files, and answers `{removed: true, branch}`. It never deletes the
-branch. A live session in the worktree, a locked worktree, or a clean worktree
-with initialized submodules blocks removal with 409 `worktree-not-removable`
+branch. A live session in the worktree, a locked worktree, commits that are on no
+branch, or a clean worktree with initialized submodules blocks removal with 409 `worktree-not-removable`
 and the preview's `reason`. Session discovery reads every running terminal
 server, including the requesting one even when discovery omitted it; if
 discovery or any snapshot fails, the request fails rather than assuming the

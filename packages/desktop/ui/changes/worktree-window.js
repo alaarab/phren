@@ -11,6 +11,7 @@ import { openWorktreeSessions, readPreview } from "./worktrees.js";
 const KEEPS = {
   locked: "It is locked in Git.",
   "initialized-submodules": "It holds submodules, which Git does not remove.",
+  "commits-on-no-branch": "It has commits that are on no branch. Give them a branch first.",
 };
 
 /** What unsaved work a preview shows, in words; "" when there is none. */
@@ -125,7 +126,7 @@ export function openWorktreeWindow({ computer, target, root, project, show, star
     else if (terminal) box.append(el("div", "", "A terminal is open in it. Close that first."));
     else {
       if (inside.length) box.append(el("div", "", `${inside.map((one) => `\u201c${nameOf(one)}\u201d`).join(", ")} ${inside.length === 1 ? "works" : "work"} in it and ${inside.length === 1 ? "ends" : "end"} first.`));
-      box.append(el("div", "", `The folder ${preview.path} is deleted.${preview.branch ? ` The branch ${preview.branch} stays.` : ""}`));
+      box.append(el("div", "", `The folder ${preview.path} is deleted, with the files Git ignores in it.${preview.branch ? ` The branch ${preview.branch} stays.` : ""}`));
       const yes = button(busy ? "Removing\u2026" : inside.length ? `End ${inside.length === 1 ? "agent" : `${inside.length} agents`} and remove` : "Remove", "danger", () => void remove(w));
       yes.disabled = busy;
       actions.append(yes);
