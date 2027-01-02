@@ -113,7 +113,7 @@ export function openChanges(el, ctx) {
   let toastTimer = null;
   let visible = true;
   // The footer's PR action needs the branch's pull request; loaded quietly once.
-  let pullsRequested = false;
+  let pullsRequested = false, pullsAsked = null;
   let login = null;
   let dismissed = "";
   const hasAccounts = () => store.can(computer, "gitAccounts") === true;
@@ -313,7 +313,8 @@ export function openChanges(el, ctx) {
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; state.folders = {}; items = []; diffTruncated = false;
     state.choice = "open"; state.choiceData = null; state.picked = null; state.folds = {}; state.choiceMenu = false; state.noteMenu = null;
     state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
-    state.error = ""; pullsRequested = false;
+    // The left checkout's read gives its place to the one just opened.
+    state.error = ""; pullsRequested = false; pullsAsked?.abort();
     bindDrafts();
   }
 
@@ -372,13 +373,13 @@ export function openChanges(el, ctx) {
   };
   function reader(mine = null) {
     const scope = state.worktree;
-    return async (route, extra) => {
+    return async (route, extra, options) => {
       const ticket = route === "/v1/git/pulls" ? ++pullRead : null;
       const current = () => visible && scope === state.worktree && (mine == null || mine === run)
         && (ticket === null || ticket === pullRead);
       try {
         const key = answerKey(route, extra);
-        let res = await hookPost(computer, route, scopeBody(extra));
+        let res = await hookPost(computer, route, scopeBody(extra), options);
         if (current() && ticket && hasAccounts() && res.account?.id && !res.account.user) {
           const previous = state.pulls?.account;
           const id = res.account.id;
@@ -525,9 +526,12 @@ export function openChanges(el, ctx) {
   async function loadPullsQuiet() {
     if (pullsRequested || state.view === "pulls") return;
     pullsRequested = true;
+    pullsAsked?.abort();
+    const { signal } = pullsAsked = new AbortController();
     try {
       // Nobody clicked for it and the Git host may take seconds: it waits its turn, ahead of the other projects'.
-      acceptPulls(await background(computer, () => reader()("/v1/git/pulls"), { first: true }));
+      const read = reader();
+      acceptPulls(await background(computer, () => { signal.throwIfAborted(); return read("/v1/git/pulls", undefined, { signal }); }, { first: true }));
       // The branch bar's pull request chip shows on every view.
       if (!typing()) render();
     } catch { /* optional: the PRs tab reports its own failure */ }

@@ -149,6 +149,15 @@ describe("the load budget", () => {
     expect(ran).toEqual(["running", "urgent", "waiting"]);
   });
 
+  it("has one place more for what was just opened, and only one", async () => {
+    const limit = createLimiter(2, 3), ran: string[] = [], held = new Promise(() => {});
+    const job = (name: string, options?: object) => void limit("a", async () => { ran.push(name); await held; }, options);
+    for (const name of ["one", "two", "three"]) job(name);
+    job("opened", { first: true }); job("opened too", { first: true });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(ran).toEqual(["one", "two", "opened"]);
+  });
+
   it("does not hold up, or cancel, a page that asks for the repositories while the feed waits its turn", async () => {
     let visible = true;
     let turn = () => {};
