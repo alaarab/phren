@@ -20,7 +20,7 @@ the helper: show the phone a false picture and read what is typed on the phone.
 
 ## Switching on
 
-At the computer, behind Windows' administrator window. One try: a wrong or broken one starts again from that window.
+At the computer, behind Windows' administrator window and Windows Hello or PIN (see The administrator step). One try: a wrong or broken one starts again from that window.
 
 | | | |
 | --- | --- | --- |
@@ -127,7 +127,12 @@ The clock counts the milliseconds since this helper started, by a counter that n
 4. It copies the sources to a new folder in Program Files, checks the copies there, and compiles them there with
    Windows' own compiler. Each computer compiles its own program, whose checksum is never the same twice; the sources'
    is, and anybody can compare it with the published ones.
-5. Only then it starts the program from there, which does the switching on above.
+5. Only then it starts the program from there. Windows' yes alone is not enough: this program now asks once who is there,
+   for view as for control. It asks Windows Hello (face, finger or PIN) through Windows' own check
+   (`UserConsentVerifier`, for its own window), and learns only yes or no. Where neither Hello nor a PIN is set up, nothing
+   is switched on, and the person is told how to set up a PIN: Windows' password window hands what was typed to the
+   program that opened it, and Phren must never see a password. Refused or cancelled: nothing is switched on either.
+6. Then follows the switching on above, with the digits. A try that failed asks again from step 1.
 
 The entry belongs to the Windows user who asked. When the administrator window was answered with another account, nothing
 is switched on, and the person is told why.
