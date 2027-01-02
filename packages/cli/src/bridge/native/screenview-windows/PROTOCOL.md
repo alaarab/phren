@@ -16,6 +16,8 @@ the helper: show the phone a false picture and read what is typed on the phone.
 - `P`: the phone's paired Ed25519 key, 32 bytes.
 - `sigH`: ECDSA P-256 with SHA-256, `r | s`, 64 bytes. `sigP`: Ed25519, 64 bytes.
 - `rights` and `mode`: one byte, 1 view, 2 control. Control includes view.
+- On the helper's input and output each message has its length before it, in 4 bytes. Between Hook and phone it is one
+  binary message of the WebSocket, without them.
 - A message with another length than its form allows, or with bytes left over, is refused.
 
 ## Switching on
@@ -55,7 +57,11 @@ Face ID first, each time. One opening per helper process, right or wrong. It end
 
 The phone goes on after M1 only when H is the one it remembers. The helper takes M2 only when P stands in the protected
 entry with this right, the entry has not been ended, and nobody else watches. Until then it shows nothing and says nothing
-about the computer; its only other answer is `1f` and one byte with the reason, which the phone treats as a hint.
+about the computer; its only other answer is `1f` and one byte with the reason, which the phone treats as a hint:
+1 not taken, whatever was wrong with it. The others come only after a right M2: 2 stopped at the computer, 3 somebody
+else is looking, 4 locked, 5 no such monitor.
+
+An empty `monitor` is the main one. Which ones there are, the phone learns only inside; another one is a new opening.
 
 `T` = SHA-256(`phren-screen-transcript-v1`, M1, M2). `Z` is the x coordinate of ECDH(Eh, Ep), 32 bytes.
 Two keys of 32 bytes by HKDF-SHA-256 with secret Z and salt T:
@@ -89,12 +95,24 @@ shows no picture and sends nothing. Its own frame 0, `ready`, comes after that, 
 | 3 `input` | the newest clock (8 bytes), then the act as JSON |
 | 4 `alive` | nothing |
 
+`text` from the helper has the words of the other systems (`start`, `stats`, `did`, `idle`) and three more:
+
+- `{"type":"displays","displays":[{"id","name","width","height","main"}]}`, once, before anything else;
+- `{"type":"paused","paused":true}`: a game or a film fills that monitor, or Windows asks for an administrator. There are
+  no pictures, no `still`, and no input is done; the sign does not push itself in front either. `false` ends it;
+- `{"type":"end","why"}`, the last frame, with the same words the Hook closes the other systems' views with, and `silent`.
+  The phone believes an end only when it comes this way; a line that just ends is a lost connection.
+
+The phone answers each picture with `ack` or `keyframe`, and no second one is sent before that. `set` and `use` are as on
+the other systems. Ten minutes without an act or `use` end the session, and `idle` comes 30 seconds before.
+
 The clock counts the milliseconds since this helper started, by a counter that nobody can set back.
 
 - **Late input.** The newest clock is that of the last picture the phone has shown, or of a `still` that came after it.
   (Without `still`, a click on a screen where nothing moves would always count as late.) When it is more than 2 seconds
   behind the helper's own clock at arrival, the act is not done, a held button and held keys are let go, and the answer is
-  `did` with `ok: false`. A clock the helper never sent, or one older than the phone's last one, ends the session.
+  `did` with `ok: false`. A clock the helper never sent, or one older than the phone's last one, ends the session. (Of a
+  clock that is late anyway the helper need not remember whether it sent it.)
 - **Silence.** The helper sends something at least every 500 ms, the phone at least every 2 seconds. Nothing valid from
   the phone for 10 seconds: the helper lets go of everything and ends, also when the Hook was killed. Nothing valid from
   the helper for 2 seconds: the phone covers the picture and sends no input until a `picture` or `still` comes.
@@ -141,4 +159,4 @@ is switched on, and the person is told why.
 
 One file holds keys, every message, T, both keys, sealed frames and the digits, made from fixed inputs, with changed
 copies that must be refused. Windows, iPhone, Android and the tests here all read that file. The helper's own Ed25519
-check must also judge the whole Wycheproof set and the RFC 8032 examples right.
+check refuses every key and point of a small or mixed order, and must also judge the whole Wycheproof set and the RFC 8032 examples right.

@@ -144,7 +144,8 @@ describe.skipIf(!possible)("the Windows helper's own code", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "phren-screen-"));
     try {
       const program = path.join(dir, "check.exe");
-      await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/r:System.Numerics.dll", "/r:System.Core.dll", `/out:${program}`, ...["Seal.cs", "Ed25519.cs", "Crypto.cs", "check/Check.cs"].map(file => path.join(folder, file))], { timeout: 60_000 });
+      await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/r:System.Numerics.dll", "/r:System.Core.dll", "/r:System.Web.Extensions.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll",
+        `/out:${program}`, ...["Seal.cs", "Ed25519.cs", "Crypto.cs", "Entry.cs", "Words.cs", "Hands.cs", "Desktop.cs", "check/Check.cs"].map(file => path.join(folder, file))], { timeout: 60_000 });
       return answers(program, questions);
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
@@ -189,6 +190,24 @@ describe.skipIf(!possible)("the Windows helper's own code", () => {
     }
     const said = await ask(questions.map(([question]) => question));
     expect(questions.map(([question], index) => `${question.slice(0, 60)} => ${said[index]}`)).toEqual(questions.map(([question, answer]) => `${question.slice(0, 60)} => ${answer}`));
+  }, 120_000);
+
+  it("takes only the exact words for mouse and keyboard", async () => {
+    const good = [{ act: "move", x: 0, y: 65535 }, { act: "click", x: 1, y: 2, button: "middle", count: 3 }, { act: "drag", x: 1, y: 2, phase: "up" }, { act: "scroll", x: 1, y: 2, dx: -2000, dy: 0 },
+      { act: "text", text: "Grüße 👋\n\t" }, { act: "key", key: "f12", mods: ["cmd", "shift"] }, { act: "key", key: "a", mods: [] }];
+    const bad = [{}, { act: "move", x: 0 }, { act: "move", x: 0, y: 65536 }, { act: "move", x: 0, y: -1 }, { act: "move", x: 0.5, y: 1 }, { act: "move", x: "1", y: 1 }, { act: "move", x: 1, y: 1, more: 1 }, { act: "jump", x: 1, y: 1 },
+      { act: "click", x: 1, y: 1, button: "left", count: 4 }, { act: "click", x: 1, y: 1, button: "Left", count: 1 }, { act: "drag", x: 1, y: 1, phase: "on" }, { act: "scroll", x: 1, y: 1, dx: 2001, dy: 0 },
+      { act: "text", text: "" }, { act: "text", text: "x".repeat(501) }, { act: "text", text: "\u001b" }, { act: "text", text: "\ud800" }, { act: "key", key: "A", mods: [] }, { act: "key", key: "f13", mods: [] },
+      { act: "key", key: "f+1", mods: [] }, { act: "key", key: "a", mods: ["fn"] }, { act: "key", key: "a" }, [], null, "move", 1];
+    const said = await ask([...good, ...bad].map(act => `act ${hex(Buffer.from(JSON.stringify(act)))}`));
+    expect(said).toEqual([...good.map(() => "yes"), ...bad.map(() => "no")]);
+  }, 120_000);
+
+  it.skipIf(!!other)("trusts an entry only when nobody but an administrator can write it", async () => {
+    const admins = "(A;CI;KA;;;BA)(A;CI;KA;;;SY)", read = "(A;CI;KR;;;BU)";
+    const good = [`O:BAG:SYD:PAI${admins}${read}`, `O:SYG:SYD:${admins}${read}(A;CIIO;KA;;;CO)`, `O:BAG:SYD:${admins}(A;;GR;;;AC)(D;;KA;;;WD)`];
+    const bad = [`O:BUG:SYD:${admins}`, `O:BAG:SYD:${admins}(A;;KW;;;BU)`, `O:BAG:SYD:${admins}(A;;KA;;;WD)`, `O:BAG:SYD:${admins}(A;;GW;;;IU)`, `O:BAG:SYD:${admins}(A;;WD;;;BU)`, `O:BAG:SYD:${admins}(A;;WO;;;BU)`, "O:BAG:SY", "O:BAG:SYD:NO_ACCESS_CONTROL"];
+    expect(await ask([...good, ...bad].map(row => `rights ${row}`))).toEqual([...good.map(() => "yes"), ...bad.map(() => "no")]);
   }, 120_000);
 
   it("judges every public test signature, and takes no key an honest phone could not have", async () => {

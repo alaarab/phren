@@ -12,14 +12,20 @@ sealed class Sign : ApplicationContext
     readonly Action stopped, lost;
     readonly Timer timer = new Timer { Interval = 250 };
     List<Plate> plates = new List<Plate>();
+    readonly Func<bool> rest;
     int missing, seen;
     long last;
+    volatile bool resting;
+
+    /// While a game fills the screen or Windows asks for an administrator nobody is shown anything,
+    /// so the sign does not push itself in front of it either.
+    public bool Resting { get { return resting; } }
 
     /// `stopped`: the person pressed Stop. `lost`: the sign cannot be seen any more.
-    public Sign(string phone, bool control, Action stopped, Action lost)
+    public Sign(string phone, bool control, Func<bool> rest, Action stopped, Action lost)
     {
         words = "● " + phone + " is " + (control ? "using" : "viewing") + " this screen";
-        this.stopped = stopped; this.lost = lost;
+        this.rest = rest; this.stopped = stopped; this.lost = lost;
         timer.Tick += (_, e) => Check();
         Build();
         timer.Start();
@@ -39,6 +45,8 @@ sealed class Sign : ApplicationContext
 
     void Check()
     {
+        resting = rest();
+        if (resting) { seen = missing = 0; System.Threading.Interlocked.Exchange(ref last, 0); return; }
         var areas = Screen.AllScreens.Select(s => s.Bounds).ToList();
         if (areas.Count != plates.Count || areas.Where((a, i) => a != plates[i].Monitor).Any()) { Build(); return; }
         if (plates.All(p => p.Seen()))

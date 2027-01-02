@@ -34,6 +34,16 @@ static class Check
             case "s3": return Hex(Seal.S3(b[0], b[1]));
             case "digits": return Seal.Digits(b[0], b[1], b[2], b[3], b[4][0]);
             // Two fresh sides reach the same number, and a key of Windows' key store comes back, signs, and is gone after.
+            // Only whether the helper would take the words or the rights; nothing is pressed or opened.
+            case "act": return Words.Act(Words.Read(b[0], 0, 4096)) != null ? "yes" : "no";
+#if !ELSEWHERE
+            case "rights":
+                {
+                    var who = new System.Security.AccessControl.RegistrySecurity();
+                    who.SetSecurityDescriptorSddlForm(w[1]);
+                    return Entry.OnlyAdministrators(who) ? "yes" : "no";
+                }
+#endif
             case "fresh": using (Fresh one = new Fresh(), two = new Fresh()) return Seal.Same(one.Shared(two.Public), two.Shared(one.Public)) ? "yes" : "no";
             case "lasting":
                 {

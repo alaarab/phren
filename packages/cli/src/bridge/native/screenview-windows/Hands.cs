@@ -38,7 +38,7 @@ sealed class Hands
         if (Keys.TryGetValue(name, out code)) return code;
         if (name.Length == 1 && (name[0] >= 'a' && name[0] <= 'z' || name[0] >= '0' && name[0] <= '9')) return char.ToUpperInvariant(name[0]);
         int number;
-        if (name.Length > 1 && name[0] == 'f' && int.TryParse(name.Substring(1), out number) && number >= 1 && number <= 12) return (ushort)(0x6F + number);
+        if (name.Length > 1 && name[0] == 'f' && int.TryParse(name.Substring(1), out number) && number >= 1 && number <= 12 && name == "f" + number) return (ushort)(0x6F + number);
         throw new ArgumentException("key");
     }
 
