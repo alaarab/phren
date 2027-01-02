@@ -18,10 +18,12 @@ let root: string, log: string, clock: number, status: string, deliveries: Prompt
 const append = (...rows: Json[]) => appendFile(log, rows.map(row => JSON.stringify({ timestamp: new Date(clock).toISOString(), sessionId: target.session, ...row })).join("\n") + "\n");
 /** Follow the message until the pane has been idle past the acknowledgement window. */
 async function followIdle() {
+  const looks = vi.mocked(snapshot).mock.calls.length, state = () => deliveries.status("queued-0001", target).state;
   followQueuedDelivery(hooks, target, "terminal-1", text, "queued-0001", 1);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // The window starts with the first look, however late a busy computer takes it; the second look shows that it did.
+  await vi.waitFor(() => expect(state() !== "queued" || vi.mocked(snapshot).mock.calls.length > looks + 1).toBe(true), 5_000);
   clock += 31_000;
-  await vi.waitFor(() => expect(deliveries.status("queued-0001", target).state).not.toBe("queued"));
+  await vi.waitFor(() => expect(state()).not.toBe("queued"), 5_000);
 }
 
 beforeEach(async () => {

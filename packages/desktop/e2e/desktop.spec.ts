@@ -1381,6 +1381,8 @@ test("dragging files over a chat row shows its hint, Escape clears it, and the c
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   const row = page.locator(".sb-row", { hasText: "Fix login" });
+  // A chat on a computer that is not connected yet takes no files, and this test drags only once.
+  await expect(page.locator(".sb-computer-row .sb-dot").first()).toHaveClass(/online/);
   const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
   const files = await page.evaluateHandle((png) => {
     const d = new DataTransfer();

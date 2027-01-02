@@ -180,6 +180,23 @@ test("an answer for the main checkout never lands in a worker's worktree", async
   await expect(page.locator("#pane .chg-bb-pr")).toContainText("#22");
 });
 
+test("a worktree just opened never waits behind the reads nobody looks at", async ({ page }) => {
+  const g = gate();
+  git["git/pulls"] = async (b) => { if (b.worktree) return { available: true, repository: "/repo", host: { kind: "github", name: "GitHub" }, pulls: [], current: { number: 22, head: "same", state: "OPEN", title: "x" } }; await g.wait; return { available: true, pulls: [] }; };
+  git["git/status"] = () => ({ repository: "/repo", branch: "same", files: [] });
+  // Two slow answers for other sessions, as many as one computer has places for.
+  await page.evaluate(async () => {
+    const { background } = await import(String("/shell/background-reads.js")), { hookPost } = await import(String("/api.js"));
+    for (const session of ["s8", "s9"]) void background("This computer", () => hookPost("This computer", "/v1/git/pulls", { target: { session } })).catch(() => {});
+  });
+  await mount(page, "/changes.js", "openChanges");
+  await page.evaluate(() => (window as any).pane.showGroup("history"));
+  await page.locator('#pane [data-view="worktrees"]').click();
+  await page.locator("#pane .chg-wt-row").click();
+  await expect(page.locator("#pane .chg-bb-pr")).toContainText("#22");
+  g.open();
+});
+
 test("the commit opened last is the one shown", async ({ page }) => {
   const g = gate();
   git["git/show"] = async (b) => { const first = b.sha.startsWith("a"); if (first) await g.wait; return { sha: b.sha, short: b.sha.slice(0, 7), subject: first ? "First" : "Second", files: [], totalFiles: 0, parents: [] }; };

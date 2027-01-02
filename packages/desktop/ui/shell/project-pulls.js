@@ -16,6 +16,7 @@
 
 import { repositories } from "./resources.js";
 import { hookGet } from "../api.js";
+import { background } from "./background-reads.js";
 
 export const CADENCE_FOCUSED_MS = 300_000;
 export const CADENCE_BLURRED_MS = 900_000;
@@ -30,8 +31,6 @@ export const SKIP_MS = 600_000;
 export { REPOS_FRESH_MS } from "./resources.js";
 /** How long the Projects page treats an answer as fresh. */
 export const PAGE_FRESH_MS = 120_000;
-export const PER_COMPUTER = 2;
-export const IN_TOTAL = 4;
 
 const key = (computer, project) => `${computer}\u0000${project}`;
 // key -> { at, tried, data, stale, failed, skipUntil, hadPulls }; shared with the Projects page.
@@ -93,28 +92,6 @@ export function planRead(entry, now, ttl) {
   return now - (entry.tried ?? entry.at) < ttl ? "skip" : "fetch";
 }
 
-/** Run jobs with at most `total` running and `per` per computer: `limit(computer, run)`. */
-export function createLimiter(per = PER_COMPUTER, total = IN_TOTAL) {
-  let running = 0;
-  const byComputer = new Map();
-  const queue = [];
-  function pump() {
-    for (let i = 0; i < queue.length && running < total; i++) {
-      const job = queue[i];
-      if ((byComputer.get(job.computer) ?? 0) >= per) continue;
-      queue.splice(i--, 1);
-      running++;
-      byComputer.set(job.computer, (byComputer.get(job.computer) ?? 0) + 1);
-      Promise.resolve().then(job.run).then(job.resolve, job.reject).finally(() => {
-        running--;
-        byComputer.set(job.computer, byComputer.get(job.computer) - 1);
-        pump();
-      });
-    }
-  }
-  return (computer, run) => new Promise((resolve, reject) => { queue.push({ computer, run, resolve, reject }); pump(); });
-}
-
 const CANCELLED = Symbol("cancelled");
 const defaultCadence = () => (typeof document !== "undefined" && document.hasFocus?.() !== false ? CADENCE_FOCUSED_MS : CADENCE_BLURRED_MS);
 
@@ -128,9 +105,8 @@ const defaultCadence = () => (typeof document !== "undefined" && document.hasFoc
  */
 export function createPullsFeed({
   computers, onUpdate, active = () => false, ready = () => true,
-  canRead = () => document.visibilityState !== "hidden", cadence = defaultCadence, now = () => Date.now(), get = hookGet,
+  canRead = () => document.visibilityState !== "hidden", cadence = defaultCadence, now = () => Date.now(), get = hookGet, limit = background,
 }) {
-  const limit = createLimiter();
   let running = null;
   let lastRound = 0;
   let firstAt = null; // when the first round began
@@ -164,9 +140,11 @@ export function createPullsFeed({
     return [...projects.values()];
   }
   async function repos(computer, force) {
-    const body = await repositories.read(computer, {
-      force, now, load: () => limit(computer, () => { guard(); return get(computer, "/v1/projects/repos"); }),
-    });
+    // Shared only once its turn has come: a page that asks meanwhile must not wait in this queue, nor be cancelled with it.
+    const body = await limit(computer, () => {
+      guard();
+      return repositories.read(computer, { force, now, load: () => get(computer, "/v1/projects/repos") });
+    }, { first: true });
     return registered(body);
   }
 

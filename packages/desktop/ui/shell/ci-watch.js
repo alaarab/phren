@@ -6,6 +6,7 @@
 
 import { words } from "../git-words.js";
 import { hookPost } from "../api.js";
+import { background } from "./background-reads.js";
 import { projectOf, store } from "./store.js";
 
 export const CI_WATCH_MS = 120_000;
@@ -191,7 +192,7 @@ export function startCiWatch({ notify, enabled, reviewEnabled = () => false }) {
       const watched = watchedSessions(store.sessions());
       watchedKeys = keysOf(watched);
       await Promise.all(watched.map(async (w) => {
-        const body = await hookPost(w.computer, "/v1/git/pulls", { target: w.target }).catch(() => null);
+        const body = await background(w.computer, () => hookPost(w.computer, "/v1/git/pulls", { target: w.target })).catch(() => null);
         // A failed read keeps what was known, so a passing blip never re-announces.
         if (!body) { for (const [key, known] of previous) if (known.key === w.key) current.set(key, known); return; }
         const pull = body.current;

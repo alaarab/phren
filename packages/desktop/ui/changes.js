@@ -13,6 +13,7 @@ import { isShown, watchShown } from "./shown.js";
 import { hookGet, hookPost, readRepoFile } from "./api.js";
 import { store, projectOf } from "./shell/store.js";
 import { hookDrift, updateCommand } from "./shell/hook-drift.js";
+import { ahead, background } from "./shell/background-reads.js";
 import { noteOwnAction } from "./shell/ci-watch.js";
 import { ADDED_FILE_MAX_LINES, additionHunks, parsePatch, wordSegments } from "./patch.js";
 import { hostTokenError, tokenDestinationText } from "./project-host-token.js";
@@ -112,7 +113,7 @@ export function openChanges(el, ctx) {
   let toastTimer = null;
   let visible = true;
   // The footer's PR action needs the branch's pull request; loaded quietly once.
-  let pullsRequested = false;
+  let pullsRequested = false, pullsAsked = null;
   let login = null;
   let dismissed = "";
   const hasAccounts = () => store.can(computer, "gitAccounts") === true;
@@ -312,7 +313,8 @@ export function openChanges(el, ctx) {
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; state.folders = {}; items = []; diffTruncated = false;
     state.choice = "open"; state.choiceData = null; state.picked = null; state.folds = {}; state.choiceMenu = false; state.noteMenu = null;
     state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
-    state.error = ""; pullsRequested = false;
+    // The left checkout's read gives its place to the one just opened.
+    state.error = ""; pullsRequested = false; pullsAsked?.abort();
     bindDrafts();
   }
 
@@ -351,6 +353,18 @@ export function openChanges(el, ctx) {
   const SUPERSEDED = {};
   const MISSING = {};
   const answerKey = (route, extra) => JSON.stringify([computer, route, scopeBody(extra)]);
+  const LOG = ["/v1/git/log", { limit: 60 }];
+  // Result and History are one click apart. Once one is drawn, what the other opens with is read in the background,
+  // once for each checkout, so the click finds it there and only refreshes it.
+  function readAheadOfSwitch() {
+    for (const [route, extra] of state.view === "history" ? [["/v1/git/status"], ["/v1/diff"]] : state.view === "changes" ? [LOG] : []) {
+      const key = answerKey(route, extra);
+      if (answers.has(key)) continue;
+      const body = scopeBody(extra);
+      void ahead(computer, () => { if (visible && !answers.has(key)) return hookPost(computer, route, body).then((answer) => { if (!answers.has(key)) keepAnswer(key, answer); }); })
+        .catch(() => { /* the view says so itself when it is opened */ });
+    }
+  }
   // What a route answered last time, for a first look while the same is read again.
   const keptReader = async (route, extra) => {
     const kept = answers.get(answerKey(route, extra));
@@ -359,13 +373,13 @@ export function openChanges(el, ctx) {
   };
   function reader(mine = null) {
     const scope = state.worktree;
-    return async (route, extra) => {
+    return async (route, extra, options) => {
       const ticket = route === "/v1/git/pulls" ? ++pullRead : null;
       const current = () => visible && scope === state.worktree && (mine == null || mine === run)
         && (ticket === null || ticket === pullRead);
       try {
         const key = answerKey(route, extra);
-        let res = await hookPost(computer, route, scopeBody(extra));
+        let res = await hookPost(computer, route, scopeBody(extra), options);
         if (current() && ticket && hasAccounts() && res.account?.id && !res.account.user) {
           const previous = state.pulls?.account;
           const id = res.account.id;
@@ -385,7 +399,7 @@ export function openChanges(el, ctx) {
     const read = reader(mine), current = () => mine === run && visible;
     const readView = {
       changes: (from) => state.choice !== "open" ? loadChoice(from, current) : loadChanges(from, current),
-      history: async (from) => { state.log = await from("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) }); },
+      history: async (from) => { state.log = await from(LOG[0], { ...LOG[1], ...(state.logRef ? { ref: state.logRef } : {}) }); },
       session: async (from) => { state.session = await from("/v1/git/session-changes"); },
       branches: async (from) => { state.branches = await from("/v1/git/branches"); },
       pulls: async (from) => acceptPulls(await from("/v1/git/pulls")),
@@ -404,6 +418,7 @@ export function openChanges(el, ctx) {
       if (mine !== run) return;
       state.error = "";
       loadPullsQuiet();
+      readAheadOfSwitch();
     } catch (e) {
       if (e === SUPERSEDED || mine !== run) return;
       state.outdated = e.code === "route-not-found";
@@ -511,8 +526,12 @@ export function openChanges(el, ctx) {
   async function loadPullsQuiet() {
     if (pullsRequested || state.view === "pulls") return;
     pullsRequested = true;
+    pullsAsked?.abort();
+    const { signal } = pullsAsked = new AbortController();
     try {
-      acceptPulls(await reader()("/v1/git/pulls"));
+      // Nobody clicked for it and the Git host may take seconds: it waits its turn, ahead of the other projects'.
+      const read = reader();
+      acceptPulls(await background(computer, () => { signal.throwIfAborted(); return read("/v1/git/pulls", undefined, { signal }); }, { first: true }));
       // The branch bar's pull request chip shows on every view.
       if (!typing()) render();
     } catch { /* optional: the PRs tab reports its own failure */ }

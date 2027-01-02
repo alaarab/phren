@@ -117,13 +117,12 @@ export async function endPaneShell(computer, server, pane) {
       void notice(`${computer} is not connected, so the shell goes on there.`);
       return "close";
     }
-    // An older Hook cannot tell an idle shell from a busy one and would end either: ask every time.
-    const checks = (await store.capabilities(computer)).shellClose === 1;
-    let text = "This computer\u2019s Hook cannot tell whether a command is running in it.";
+    // An older Hook cannot tell, or takes a shell with a paused or background job for idle: ask every time.
+    const checks = (await store.capabilities(computer)).shellJobs === 1;
+    let text = "This computer\u2019s Hook cannot tell whether something still runs in it.";
     if (checks) {
       try { await close("idle"); return "close"; }
-      catch (error) { if (error.code !== "shell-busy") throw error; }
-      text = "A command is still running in it.";
+      catch (error) { if (error.code !== "shell-busy") throw error; text = error.message; }
     }
     const choice = await ask({ title: "End this shell?", text, choices: [{ id: "end", label: "End", danger: true }, { id: "keep", label: "Keep running" }] });
     if (choice === "cancel") return "stay";

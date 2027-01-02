@@ -9,7 +9,7 @@ import { z } from "zod";
 import { homeDir } from "../home-paths.js";
 import { defaultPhrenPath } from "../phren-paths.js";
 import { agentNames, findPane, isConductorName, paneChatState, paneIdentity, seedStartingToken, servers, snapshot } from "./herdr.js";
-import { type AgentStart, type PanePlacement, agentNotReady, idleShell, terminalKind, terminalName, terminalProvider, withPaneCreation } from "./terminal.js";
+import { type AgentStart, type PanePlacement, agentNotReady, shellWork, terminalKind, terminalName, terminalProvider, withPaneCreation } from "./terminal.js";
 import { tmuxScroll } from "./terminal-tmux.js";
 import { intervalFromEnv } from "./limits.js";
 import { createLaunchWorktree, launchWorktreeSchema, type LaunchWorktree } from "./launch-worktree.js";
@@ -28,6 +28,7 @@ import { createDispatchClone, dispatchClonePaths, type DispatchClonePaths } from
 import { acquireLaunchLock, markSubmitted, releaseLaunchLock, type LaunchLock } from "./worker-identity.js";
 import { claudeHome, claudeLaunchEnv, isAccountSlug, DEFAULT_ACCOUNT } from "./claude-accounts.js";
 import { pickClaudeAccount } from "./account-choice.js";
+import type { ModelCatalog } from "./models.js";
 import { harnessInventoryWithin, hasUsable, launchCheckOff, type HarnessInventory } from "./harnesses.js";
 import { paneAccountKey, recordPaneAccount } from "./pane-accounts.js";
 import { optionalHookPeers } from "./peers.js";
@@ -125,7 +126,16 @@ export function phrenModelArgs(model: string): string[] {
   return match ? ["--provider", match[1], "--model", match[2]] : ["--model", model];
 }
 
-async function prepareConductor(kind: (typeof launchKinds)[number], effort: LaunchEffort, model?: string, ownServer?: string[]): Promise<string[]> {
+/** The levels this computer lists for the model phren agent will run: empty for
+ * none, undefined when it is not known. Without a model it runs its default;
+ * a resumed session keeps its own, which only phren agent knows. */
+async function phrenModelEfforts(model: string | undefined, resumed: boolean, models: LaunchOptions["models"]): Promise<string[] | undefined> {
+  if (!models || !model && resumed) return undefined;
+  const listed = await models.list("phren").catch(() => []);
+  return listed.find(row => model ? row.id === model : row.isDefault)?.supportedReasoningEfforts;
+}
+
+async function prepareConductor(kind: (typeof launchKinds)[number], effort: LaunchEffort, reasoning: string[], model?: string, ownServer?: string[]): Promise<string[]> {
   const brief = await conductorBrief();
   const briefFile = await ensureConductorBrief(brief);
   // A multi-line argument cannot be typed safely into every shell (Herdr
@@ -140,7 +150,7 @@ async function prepareConductor(kind: (typeof launchKinds)[number], effort: Laun
     if (await readFile(file, "utf8").catch(() => undefined) !== definition) await atomic(file, definition, 0o644);
     return [...(model ? ["--model", model] : []), "--agent", "conductor", "--variant", effort];
   }
-  if (kind === "phren") return [...PHREN_AGENT_ARGS, ...(ownServer ?? (model ? phrenModelArgs(model) : [])), "--append-system-prompt-file", briefFile, ...effortArgs(kind, effort)];
+  if (kind === "phren") return [...PHREN_AGENT_ARGS, ...(ownServer ?? (model ? phrenModelArgs(model) : [])), "--append-system-prompt-file", briefFile, ...reasoning];
   throw new BridgeError(400, "The selected harness cannot run as a conductor.");
 }
 
@@ -333,6 +343,8 @@ async function requireAvailable(kind: string, account: string | undefined): Prom
 }
 
 export interface LaunchOptions {
+  /** This computer's model lists, so a model without reasoning levels is started without one. */
+  models?: Pick<ModelCatalog, "list">;
   /** The store selected by the client, resolved by the receiving Hook. */
   launchProject?: string;
   /** Persist a newly created pane before starting or prompting its harness. */
@@ -499,7 +511,12 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   const wanted = options.canary ? "phren-canary" : role === "conductor" ? (isConductorName(baseName) ? baseName : herdrAgentName(`conductor-${baseName}`))
     : isConductorName(baseName) ? herdrAgentName(`worker-${baseName}`) : baseName;
   const model = typeof data.model === "string" && data.model.trim() ? plainText(200).parse(data.model.trim()) : undefined;
-  const ownServer = kind === "phren" ? await (await import("./model-server.js")).modelServerArgs(model) : undefined;
+  const own = kind === "phren" ? await (await import("./model-server.js")).modelServerLaunch(model) : undefined;
+  const ownServer = own?.args;
+  // phren agent ends at once when it gets a level for a model that takes none, and every installed app sends one when it knows no levels.
+  const wantsEffort = role === "conductor" || data.effort !== undefined;
+  const levels = own ? own.efforts : kind === "phren" && wantsEffort ? await phrenModelEfforts(model, !!data.resumeSession, options.models) : undefined;
+  const reasoning = wantsEffort && levels?.length !== 0 ? effortArgs(kind, effort) : [];
   const modelFlag: Partial<Record<(typeof launchKinds)[number], string>> = { codex: "--model", claude: "--model", opencode: "--model", copilot: "--model", phren: "--model" };
   let workspace = data.workspaceId === undefined ? undefined : id.parse(data.workspaceId);
   // Herdr 0.9.1 refuses a start timeout of 3000 ms or less (invalid_agent_timeout).
@@ -532,8 +549,8 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // conductor's name; it gets its own workspace instead.
   const conductorHere = role === "agent" && workspace ? await conductorPane(server, before) : undefined;
   if (conductorHere && conductorHere.workspace_id === workspace) workspace = undefined;
-  const args = role === "conductor" ? [...await prepareConductor(kind, effort, model, ownServer), ...(kind === "phren" ? phrenArgs : [])]
-    : [...(kind === "phren" ? [...PHREN_AGENT_ARGS, ...phrenArgs] : []), ...(model && kind === "phren" ? ownServer ?? phrenModelArgs(model) : model && modelFlag[kind] ? [modelFlag[kind], model] : []), ...(data.effort === undefined ? [] : effortArgs(kind, effort)),
+  const args = role === "conductor" ? [...await prepareConductor(kind, effort, reasoning, model, ownServer), ...(kind === "phren" ? phrenArgs : [])]
+    : [...(kind === "phren" ? [...PHREN_AGENT_ARGS, ...phrenArgs] : []), ...(model && kind === "phren" ? ownServer ?? phrenModelArgs(model) : model && modelFlag[kind] ? [modelFlag[kind], model] : []), ...reasoning,
       ...(permissionMode && kind === "claude" ? ["--permission-mode", CLAUDE_NAMES[permissionMode]] : []), ...(resumeClaude ? ["--resume", resumeClaude] : []), ...(permissionMode && kind === "codex" ? codexModeFlags(permissionMode) : []), ...(permissionMode && kind === "copilot" ? copilotModeFlags(permissionMode) : [])];
   if (data.idempotencyKey) assertKeyedLaunchArgs(kind, args);
   // A Codex worker runs on a Phren-owned app-server (codex-servers.ts): the
@@ -801,12 +818,13 @@ export async function workspaceAction(server: string, operation: string, data: J
   else if (pane && operation === "focus") await terminalProvider().focusPane(server, pane);
   else if (pane && operation === "close") {
     const row = objects(s.panes).find(p => p.pane_id === pane)!;
-    // `shell` closes a plain shell only: "idle" at its prompt, "any" with a command running. Without it any pane closes.
+    // `shell` closes a plain shell only: "idle" at its prompt and without jobs, "any" whatever it runs. Without it any pane closes.
     const shell = data.shell === undefined ? undefined : z.enum(["idle", "any"]).parse(data.shell);
     if (shell) {
       const running = await terminalProvider().processes(server, pane, true);
       if (row.agent || running.agent || codexServers.forPane(server, pane)) throw new BridgeError(409, "An agent runs in this pane.", { code: "agent-running" });
-      if (shell === "idle" && !await idleShell(running)) throw new BridgeError(409, "A command is running in this shell.", { code: "shell-busy" });
+      const work = shell === "idle" ? await shellWork(running) : undefined;
+      if (work) throw new BridgeError(409, work === "running" ? "A command is running in this shell." : "This shell has a job that is paused or runs in the background.", { code: "shell-busy" });
     }
     await markPaneClosed(server, row);
     await terminalProvider().closePane(server, pane);

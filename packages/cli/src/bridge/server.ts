@@ -279,7 +279,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     deliver: (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {}),
     withdraw: async (target, deliveryId, reason) => handOffs?.withdraw(deliveryId, target, reason),
     // The new agent starts in the folder an agent already ran in, so it is trusted for the new harness too.
-    launch: (server, data, options) => launches.run(() => launchSession(server, data, { trustFolder: true, ...options })),
+    launch: (server, data, options) => launches.run(() => launchSession(server, data, { trustFolder: true, models: modelCatalog, ...options })),
     inventory: () => launchCheckOff() ? Promise.resolve(undefined) : harnessInventoryWithin(2_500),
     transcript: async target => transcriptTail(await targetTranscriptPath(target)),
     usage: () => accountUsage.limits(true),
@@ -330,7 +330,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const scheduler = modules.has("schedules") ? new Scheduler({ now: () => new Date(), store: scheduleStore, runsFile: scheduleRunsFile(),
     aliases: [computerID],
     // A schedule starts in its project's folder, which the Hook resolved itself.
-    launch: createScheduleLauncher((server, data) => launchSession(server, data, { trustFolder: true }), scheduleStore,
+    launch: createScheduleLauncher((server, data) => launchSession(server, data, { trustFolder: true, models: modelCatalog }), scheduleStore,
       // `session: reuse` continues a session through the same queue a hand-off takes.
       (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {}),
       handOffs ?? undefined, (target, id) => agentHooks.deliveries.status(id, target).state === "delivered"),
@@ -365,7 +365,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     get gatewayMs() { return gatewayTiming(); } };
   // The canary launches through the same serialized launch path as the phone.
   const canary = (trigger: "manual" | "daily") => runCanary({ trigger, store: scheduleStore,
-    launch: (server, data) => launches.run(() => launchSession(server, data, { canary: true })), scheduler });
+    launch: (server, data) => launches.run(() => launchSession(server, data, { canary: true, models: modelCatalog })), scheduler });
   const old = await lstat(socketPath()).catch(() => null);
   if (old) {
     if (!old.isSocket() || (process.getuid && old.uid !== process.getuid())) throw new Error("Refusing to replace an unexpected hook socket.");

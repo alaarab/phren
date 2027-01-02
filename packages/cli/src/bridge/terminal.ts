@@ -186,12 +186,21 @@ const route = (server: string): TerminalProvider => terminalKind(server) === "tm
 
 const shellCommand = (command: string) => /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(command);
 
-/** An exec'd program can have the login shell's PID. Check the executable too. */
-export async function idleShell({ agent, shellPid, foregroundPids }: PaneProcesses): Promise<boolean> {
-  if (agent || shellPid === undefined || !foregroundPids.length || foregroundPids.some(pid => pid !== shellPid)) return false;
+/** What a pane's shell holds: "running" a command in the foreground, "waiting" jobs (paused, or in the background), or nothing. */
+export async function shellWork({ agent, shellPid, foregroundPids }: PaneProcesses): Promise<"running" | "waiting" | undefined> {
+  if (agent || shellPid === undefined || !foregroundPids.length || foregroundPids.some(pid => pid !== shellPid)) return "running";
   const { processTable } = await import("./process-tree.js");
-  return shellCommand((await processTable()).get(shellPid)?.command ?? "");
+  const table = await processTable();
+  // An exec'd program can have the login shell's PID. Check the executable too.
+  const row = table.get(shellPid);
+  // A loop of the shell's own commands has no process of its own, or only now and then: the shell itself computes.
+  if (!shellCommand(row?.command ?? "") || row?.computing) return "running";
+  for (const { parent } of table.values()) if (parent === shellPid) return "waiting";
+  return undefined;
 }
+
+/** The shell is at its prompt; it may still hold jobs (`shellWork`). */
+export async function idleShell(processes: PaneProcesses): Promise<boolean> { return await shellWork(processes) !== "running"; }
 
 /** Stop the foreground job and the separately hosted Codex server before
  * the multiplexer loses the process list. Leave the login shell to the mux. */

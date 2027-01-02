@@ -11,7 +11,8 @@ import { localSocket } from "./agent-hook-stores.js";
 import { paneChatState, paneIdentity, snapshot, validateStartingTarget, validateTarget, workspaceSnapshot } from "./herdr.js";
 import { objects } from "./protocol.js";
 import type { ApprovalPushService } from "./push.js";
-import { launchSession, localConductor, stopConductor } from "./server-launch.js";
+import { launchSession, localConductor, stopConductor, workspaceAction } from "./server-launch.js";
+import { shellWork } from "./terminal.js";
 import { conductorPane } from "./conductor-role.js";
 import { resetTmuxBinary, tmuxBinary, tmuxHealth, tmuxPaneFromEnv, tmuxServers, tmuxSnapshot, tmuxTerminal, toTmuxId } from "./terminal-tmux.js";
 import { privateTmuxServer, testSocketName } from "./tmux-test-server.js";
@@ -229,6 +230,47 @@ describe.skipIf(!binary || process.platform === "win32")("tmux provider on a rea
     const started = await until(() => tmuxSnapshot(server), s => mine(s)?.agent === "claude" && mine(s)?.cwd === odd);
     expect(mine(started)).toMatchObject({ agent: "claude", cwd: odd });
     await tmuxTerminal.groupAction(server, "close", { workspace: made!.workspace });
+  }, 60_000);
+
+  it("ends a shell as idle only without a job, asking again at that moment", async () => {
+    await tmuxTerminal.create(server, { label: "jobs", cwd: folder });
+    const found = await until(() => tmuxSnapshot(server), s => objects(s.workspaces).some(w => w.label === "jobs"));
+    const workspace = objects(found.workspaces).find(w => w.label === "jobs")!.workspace_id;
+    const pane = String(objects(found.panes).find(p => p.workspace_id === workspace)!.pane_id);
+    const work = () => tmuxTerminal.processes(server, pane, true).then(shellWork);
+    const close = () => workspaceAction(server, "close", { paneId: pane, shell: "idle" });
+    const type = (line: string) => tmuxTerminal.sendKeys(server, pane, [...line, "enter"]);
+    const refused = (message: RegExp) => expect(close()).rejects.toMatchObject({ status: 409, details: { code: "shell-busy" }, message: expect.stringMatching(message) });
+    expect(await until(work, value => value === undefined)).toBeUndefined();
+
+    // A background job.
+    await type("sleep 300 &");
+    expect(await until(work, value => value === "waiting")).toBe("waiting");
+    await refused(/background/);
+    await type("kill %1");
+    expect(await until(work, value => value === undefined)).toBeUndefined();
+
+    // A loop of the shell's own commands has no process beside the shell.
+    await type("while :; do :; done");
+    expect(await until(work, value => value === "running")).toBe("running");
+    for (let look = 0; look < 5; look++) await refused(/command is running/);
+    await tmuxTerminal.sendKeys(server, pane, ["ctrl+c"]);
+    expect(await until(work, value => value === undefined)).toBeUndefined();
+
+    // Idle when the list was drawn, busy when the button is pressed; then paused, as an editor is with Ctrl+Z.
+    await type("cat");
+    expect(await until(work, value => value === "running")).toBe("running");
+    await refused(/command is running/);
+    await tmuxTerminal.sendKeys(server, pane, ["ctrl+z"]);
+    expect(await until(work, value => value === "waiting")).toBe("waiting");
+    await refused(/paused/);
+    expect(objects((await tmuxSnapshot(server)).panes).some(p => p.pane_id === pane)).toBe(true);
+
+    // The current job: it is number 2 when the shell had not yet reported the first one as ended.
+    await type("kill -9 %%");
+    expect(await until(work, value => value === undefined)).toBeUndefined();
+    await close();
+    expect((await until(() => tmuxSnapshot(server), s => !objects(s.panes).some(p => p.pane_id === pane))).panes).not.toContainEqual(expect.objectContaining({ pane_id: pane }));
   }, 60_000);
 
   it("keeps this test's running server out of the owner's servers and reports tmux's health", async () => {

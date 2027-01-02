@@ -6,6 +6,23 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
+### Added
+
+- **End idle shells…** in the command palette lists the open shells of all your computers and ends the ones you leave ticked. A shell that runs something stays, also when it is paused or in the background. Needs phren 0.4.22 on a computer.
+
+### Changed
+
+- × on a shell asks first when its computer has an older phren than 0.4.22, which takes a paused or background job for an idle shell.
+
+### Fixed
+
+- A worktree opened under Changes shows its pull request without waiting for slow answers about other sessions.
+- A chat, its changes and Home no longer wait at the start until every Git host has answered for pull requests and checks.
+- Result and History are there at once when you switch between them, also the first time.
+- A file's changes open faster: both versions are read at the same time.
+
 ## [0.3.1] - 2027-01-01
 
 ### Added
