@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Fixed
+
+- A new chat no longer offers an effort for a model that takes none.
+
 ## [0.3.2] - 2027-01-01
 
 ### Added

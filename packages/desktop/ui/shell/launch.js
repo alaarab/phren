@@ -453,7 +453,7 @@ function renderHarness(ui) {
 
 function renderEffort(ui) {
   const state = ui.state;
-  ui.effortField.hidden = !supportsEffort(state.harness);
+  ui.effortField.hidden = !effortOffered(state);
   fillSegments(ui.effortRow, EFFORTS, state.effort, (value) => { state.effort = value; renderEffort(ui); });
 }
 
@@ -509,9 +509,10 @@ async function renderModel(ui) {
   ui.modelSelect.replaceChildren(option("", "Harness default"), ...models.map((model) => option(model.id, model.name || model.id)));
   if (!models.some((model) => model.id === state.model)) state.model = "";
   ui.modelSelect.value = state.model;
+  renderEffort(ui);
   if (!ui.modelSelect.dataset.wired) {
     ui.modelSelect.dataset.wired = "1";
-    ui.modelSelect.addEventListener("change", () => { state.model = ui.modelSelect.value; refreshLaunch(ui); });
+    ui.modelSelect.addEventListener("change", () => { state.model = ui.modelSelect.value; renderEffort(ui); refreshLaunch(ui); });
   }
   refreshLaunch(ui);
 }
@@ -604,6 +605,12 @@ function launchReady(ui) {
 // ---------------------------------------------------------------- selection
 function supportsModel(kind) { return ["codex", "claude", "copilot", "opencode"].includes(kind); }
 function supportsEffort(kind) { return ["codex", "claude", "copilot", "opencode", "phren"].includes(kind); }
+
+/** An empty list from the computer means the chosen model takes no effort level; without a list it is not known. */
+export function effortOffered({ harness, model, computer, account, models }) {
+  const chosen = model ? models.get(`${computer}|${harness}|${account}`)?.find((row) => row.id === model) : undefined;
+  return supportsEffort(harness) && chosen?.supportedReasoningEfforts?.length !== 0;
+}
 
 function firstUsable(ui, computer) {
   if (ui.state.chat) return "phren";
@@ -761,7 +768,7 @@ async function doLaunch(ui) {
   if (state.role === "conductor") body.role = "conductor";
   else Object.assign(body, { project: state.project }, launchStore(state));
   if (state.model && supportsModel(kind)) body.model = state.model;
-  if (supportsEffort(kind)) body.effort = state.effort;
+  if (effortOffered(state)) body.effort = state.effort;
   if (PERMISSION_HARNESSES.has(kind) && state.permission) body.permissionMode = state.permission;
   if (state.chat) body.mode = "chat";
   if (kind === "claude" && state.account) body.account = state.account;

@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hook:** a Codex that states no reasoning levels for a model leaves them unknown instead of saying the model takes none.
+
 ## [0.4.22] - 2027-01-01
 
 ### Changed
