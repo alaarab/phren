@@ -323,6 +323,12 @@ export class SecretAnswerError extends Error { constructor() { super("Send an id
 /** The helper, `askpass --secret-exec`: asks the Hook, writes the payload to
  * stdout (the command's stdin pipe), and wipes its copy. */
 export async function secretAskpass(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const code = await askAndDeliver(env);
+  if (env[SECRET_TOLD_ENV]) try { writeSync(3, code === 0 ? "1" : "0"); } catch { return 1; }
+  return code;
+}
+
+async function askAndDeliver(env: NodeJS.ProcessEnv): Promise<number> {
   let spec: SecretSpec | undefined;
   try { spec = secretSpec(JSON.parse(env[SECRET_SPEC_ENV] ?? "")); } catch { spec = undefined; }
   if (!spec) { process.stderr.write("phren secret-exec: invalid request.\n"); return 1; }
@@ -358,7 +364,6 @@ export async function secretAskpass(env: NodeJS.ProcessEnv = process.env): Promi
     try {
       await new Promise<void>((resolve, reject) => process.stdout.write(payload, error => error ? reject(error) : resolve()));
     } catch { process.stderr.write("phren secret-exec: the command closed its input.\n"); return 1; } finally { payload.fill(0); }
-    if (env[SECRET_TOLD_ENV]) try { writeSync(3, "1"); } catch { return 1; }
     return 0;
   } finally { listener?.close(); }
 }
@@ -400,6 +405,9 @@ const SECRET_PIPELINE = "{ unset NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PA
   + `exec /bin/sh "$0" ${SECRET_FLAG} </dev/null 3>"$${SECRET_TOLD_ENV}"; } `
   + `| { unset ${SECRET_SPEC_ENV} ${SECRET_TOLD_ENV}; exec "$@"; }; exit $?`;
 
+export const SECRET_HELPER_SILENT = "phren secret-exec: counted as failed, because Phren Hook's helper did not say whether the secret was given. "
+  + "If the Hook is older than this phren, update it: phren bridge update\n";
+
 /** `phren secret-exec`. Exits with the command's status, or 1 when the
  * secret was not given (the command is stopped then). */
 export async function runSecretExec(args: string[], options: { script?: string } = {}): Promise<number> {
@@ -412,7 +420,7 @@ export async function runSecretExec(args: string[], options: { script?: string }
   try {
     await exec("mkfifo", ["-m", "600", told], { timeout: 5_000 });
     // Waits until the helper opens it, and answers once the helper has let go.
-    const helped = readFile(told, "utf8").then(said => said === "1", () => false);
+    const helped = readFile(told, "utf8").catch(() => "0");
     const child = spawn("/bin/sh", ["-c", SECRET_PIPELINE, script, ...command], { stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, [SECRET_SPEC_ENV]: JSON.stringify(spec), [SECRET_TOLD_ENV]: told } });
     const exited = new Promise<number>(resolve => {
@@ -421,7 +429,9 @@ export async function runSecretExec(args: string[], options: { script?: string }
     });
     // A shell that ended before the helper opened the named pipe would leave that read waiting for good.
     void exited.then(() => open(told, constants.O_RDWR | constants.O_NONBLOCK)).then(file => file.close()).catch(() => undefined);
-    const given = await helped;
+    const said = await helped, given = said === "1";
+    // A helper from before this pipe says nothing at all, whatever the phone answered.
+    if (!said && child.pid) process.stderr.write(SECRET_HELPER_SILENT);
     if (!given && child.exitCode === null && child.signalCode === null) await stopTree(child.pid);
     const code = await exited;
     return given ? code : 1;
