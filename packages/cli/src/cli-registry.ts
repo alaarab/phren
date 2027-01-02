@@ -361,8 +361,8 @@ export const REGISTRY: Command[] = [
   },
   {
     name: "screen", topic: "core", standalone: true,
-    usage: "phren screen on [--phone <mark>[=<name>]]... | off | status",
-    summary: "Let your paired phone view this Mac's whole screen, without mouse or keyboard (off by default). Switching it on asks for the password at the computer",
+    usage: "phren screen on [--control] [--phone <mark>[=<name>]]... | off | status",
+    summary: "Let your paired phone view this computer's whole screen, with --control also use its mouse and keyboard (off by default). Switching it on asks for the password at the computer",
     run: async args => (await import("./bridge/screen-command.js")).runScreen(args),
   },
   {

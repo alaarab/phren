@@ -13,8 +13,8 @@ import type { ViewerClient } from "./browser-owner.js";
 import { OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
-import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
-  SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenPermissionFix, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
+import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_KEYS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
+  SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenControlFix, screenPermissionFix, screenStatus, screenTarget, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
 import { serve } from "./server.js";
 
@@ -43,7 +43,7 @@ class FakeHelper extends EventEmitter {
   });
   onPull?: (line: string) => void;
   private micros = 0;
-  constructor(readonly display: string, readonly phoneName: string) { super(); }
+  constructor(readonly display: string, readonly phoneName: string, readonly mode = "view") { super(); }
   kill(signal: NodeJS.Signals) { this.signals.push(signal); return true; }
   say(bytes: Buffer) { this.stdout.emit("data", bytes); }
   ready() { this.say(record(3)); }
@@ -68,24 +68,24 @@ class FakePhone extends EventEmitter {
 const KEY = Buffer.alloc(32, 7).toString("base64"), OTHER = Buffer.alloc(32, 9).toString("base64");
 const MONITORS = [{ id: "4", name: "Side", width: 1920, height: 1080, main: false }, { id: "1", name: "Built-in", width: 3024, height: 1964, main: true }];
 
-describe("the whole screen, view only", () => {
+describe("the whole screen", () => {
   let root: string, policy: ScreenPolicy | undefined, paired: Set<string>, probe: ScreenProbe, helpers: FakeHelper[], restore: () => void, probes: number;
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), "phren-screen-"));
     vi.stubEnv("PHREN_BRIDGE_HOME", root);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
     policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }]); paired = new Set([KEY, OTHER]);
-    probe = { screenRecording: true, locked: false, displays: MONITORS }; helpers = []; probes = 0;
+    probe = { screenRecording: true, input: true, locked: false, displays: MONITORS }; helpers = []; probes = 0;
     restore = setScreenDeps({ supported: () => true, policy: async () => policy, paired: async () => paired, helper: async () => "/unused", now: () => Date.now(),
       probe: async () => { probes++; return probe; },
-      spawn: (_binary, display, phoneName) => { const helper = new FakeHelper(display, phoneName); helpers.push(helper); return helper as unknown as ChildProcess; } });
+      spawn: (_binary, display, phoneName, mode) => { const helper = new FakeHelper(display, phoneName, mode); helpers.push(helper); return helper as unknown as ChildProcess; } });
   });
   afterEach(async () => { resetScreenViews(); restore(); vi.useRealTimers(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
-  const open = (display = "1", key = KEY) => { const phone = new FakePhone(); void viewScreen(phone as unknown as ViewerClient, display, key); return phone; };
+  const open = (display = "1", key = KEY, mode: "view" | "control" = "view") => { const phone = new FakePhone(); void viewScreen(phone as unknown as ViewerClient, { mode, display }, key); return phone; };
   /** A phone that watches, with the first PULL waiting. */
-  const watching = async (display?: string) => {
-    const phone = open(display), count = helpers.length;
+  const watching = async (display?: string, mode?: "view" | "control") => {
+    const phone = open(display, KEY, mode), count = helpers.length;
     await vi.waitFor(() => expect(helpers).toHaveLength(count + 1));
     const helper = helpers.at(-1)!;
     helper.ready();
@@ -103,12 +103,12 @@ describe("the whole screen, view only", () => {
 
   describe("status", () => {
     it("lists the monitors, the main one first, when everything is in place", async () => {
-      expect(await screenStatus(KEY)).toEqual({ version: 1, state: "ready", modes: ["view"], displays: [MONITORS[1], MONITORS[0]], retryAt: null, fix: null, protection: "mistakes", idleMinutes: 10 });
+      expect(await screenStatus(KEY)).toEqual({ version: 1, state: "ready", modes: ["view"], displays: [MONITORS[1], MONITORS[0]], retryAt: null, fix: null, controlFix: "phren screen on --control", protection: "mistakes", idleMinutes: 10 });
     });
     it("says why there is nothing to see, and finds nothing out for a phone that may not look", async () => {
       const state = async (key = KEY) => { resetScreenViews(); const answer = await screenStatus(key); expect(answer.displays).toEqual([]); return answer; };
       probe = { ...probe, displays: [] }; expect((await state()).state).toBe("no-display");
-      probe = { screenRecording: false, locked: false, displays: MONITORS }; expect(await state()).toMatchObject({ state: "permission-missing", fix: screenPermissionFix() });
+      probe = { screenRecording: false, input: true, locked: false, displays: MONITORS }; expect(await state()).toMatchObject({ state: "permission-missing", fix: screenPermissionFix() });
       probe = { ...probe, locked: true }; expect((await state()).state).toBe("locked");
       const seen = probes;
       expect(await state(OTHER)).toMatchObject({ state: "phone-not-allowed", fix: "phren screen on" });
@@ -424,10 +424,11 @@ describe("the whole screen, view only", () => {
   it("tells the phones once each time it is switched on", async () => {
     const notify = vi.fn(async () => true);
     await announceScreenPolicy(notify); await announceScreenPolicy(notify);
-    expect(notify).toHaveBeenCalledExactlyOnceWith("Sample phone");
-    policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }]);
+    expect(notify).toHaveBeenCalledExactlyOnceWith("Sample phone", false);
+    policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }], undefined, true);
     await announceScreenPolicy(notify);
     expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith("Sample phone", true);
   });
 
   it("tells again later when the notice did not go out", async () => {
@@ -438,6 +439,76 @@ describe("the whole screen, view only", () => {
     notify.mockResolvedValue(true);
     await announceScreenPolicy(notify); await vi.advanceTimersByTimeAsync(ANNOUNCE_RETRY_MS); await announceScreenPolicy(notify);
     expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  describe("with mouse and keyboard", () => {
+    const allow = () => { policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }], undefined, true); };
+    const input = (id: number, act: Record<string, unknown>) => ({ type: "input", id, do: act });
+    /** A phone in control that has its first picture. */
+    const using = async () => { allow(); const both = await watching("1", "control"); both.helper.answer(); return both; };
+
+    it("is offered only where it is switched on and the computer takes input", async () => {
+      allow();
+      expect(await screenStatus(KEY)).toMatchObject({ state: "ready", modes: ["view", "control"], controlFix: null });
+      resetScreenViews(); probe = { ...probe, input: false };
+      expect(await screenStatus(KEY)).toMatchObject({ state: "ready", modes: ["view"], controlFix: screenControlFix() });
+    });
+    it("never begins with a switch for viewing only, and ends when that is all that is left", async () => {
+      const phone = open("1", KEY, "control");
+      await vi.waitFor(() => expect(phone.closed).toEqual([1008, "control-off"]));
+      expect(helpers).toHaveLength(0);
+      const started = await using();
+      expect(started.helper.mode).toBe("control");
+      policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }]);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(started.phone.closed).toEqual([1008, "control-off"]);
+    });
+    it("passes each act on in the helper's words and says whether it was done", async () => {
+      const { phone, helper } = await using();
+      const acts: [Record<string, unknown>, string][] = [
+        [{ act: "move", x: 0, y: 65_535 }, "move 0 65535"], [{ act: "click", x: 1, y: 2, button: "right", count: 2 }, "click 1 2 right 2"],
+        [{ act: "drag", x: 1, y: 2, phase: "down" }, "drag 1 2 down"], [{ act: "scroll", x: 1, y: 2, dx: 0, dy: -40 }, "scroll 1 2 0 -40"],
+        [{ act: "text", text: "héllo\nthere 😀" }, `text ${Buffer.from("héllo\nthere 😀").toString("base64")}`], [{ act: "key", key: "c", mods: ["cmd", "shift"] }, "key c 9"],
+      ];
+      for (const [index, [act, line]] of acts.entries()) { phone.say(input(index + 1, act)); expect(helper.said.at(-1)).toBe(`INPUT ${index + 1} ${line}`); }
+      helper.say(record(5, Buffer.from([0, 0, 0, 1, 1]))); helper.say(record(5, Buffer.from([0, 0, 0, 2, 0])));
+      expect(phone.text.slice(-2)).toEqual([{ type: "did", id: 1, ok: true }, { type: "did", id: 2, ok: false }]);
+      expect(phone.text[0]).toMatchObject({ type: "start", mode: "control" });
+      phone.close();
+      await vi.waitFor(async () => expect((await logRows()).map(row => [row.event, row.mode])).toEqual([["start", "control"], ["end", "control"]]));
+      expect(await readFile(path.join(root, "screen", "log.jsonl"), "utf8")).not.toMatch(/llo|click|key c/);
+    });
+    it("presses nothing before the first picture or when too much waits", async () => {
+      allow();
+      const { phone, helper } = await watching("1", "control"), act = { act: "move", x: 1, y: 1 };
+      phone.say(input(1, act));
+      expect(phone.text).toEqual([{ type: "did", id: 1, ok: false }]);
+      helper.answer();
+      for (let id = 1; id <= 33; id++) phone.say(input(id, act));
+      expect(helper.said.filter(line => line.startsWith("INPUT"))).toHaveLength(32);
+      expect(phone.text.at(-1)).toEqual({ type: "did", id: 33, ok: false });
+    });
+    it("ends on anything that is no act, and a view takes none at all", async () => {
+      const click = { act: "click", x: 1, y: 1, button: "left", count: 1 };
+      for (const act of [{ act: "run", text: "x" }, { ...click, x: 65_536 }, { ...click, x: 0.5 }, { ...click, count: 4 }, { ...click, more: 1 }, { act: "key", key: "c 9\nSTOP", mods: [] }, { act: "text", text: "\u001b[A" }, { act: "text", text: "\ud800" }, { act: "text", text: "x".repeat(501) }]) {
+        resetScreenViews(); const { phone, helper } = await using(), said = helper.said.length;
+        phone.say(input(1, act));
+        expect(phone.closed, JSON.stringify(act)).toEqual([1008, "bad-control"]);
+        expect(helper.said.slice(said)).toEqual(["STOP"]);
+      }
+      resetScreenViews(); const { phone, helper } = await watching(); helper.answer();
+      phone.say(input(1, click));
+      expect(phone.closed).toEqual([1008, "bad-control"]);
+    });
+    it("counts as use, and a missing permission has its own word", async () => {
+      const { phone, helper } = await using();
+      phone.say({ type: "ack", seq: 1 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      phone.say(input(1, { act: "move", x: 1, y: 1 }));
+      expect(phone.text.some(message => message.type === "idle")).toBe(false);
+      helper.exit(12);
+      expect(phone.closed).toEqual([1008, "control-permission-missing"]);
+    });
   });
 
   it.runIf(process.platform !== "win32")("sees Stop and a killed sign from a real process", async () => {
@@ -473,21 +544,23 @@ describe("a picture from the helper", () => {
 
 describe("the helper's source", () => {
   const file = path.join(import.meta.dirname, "native", "screenview.swift");
-  it("neither asks macOS for a permission nor knows an input event", async () => {
-    expect(await readFile(file, "utf8")).not.toMatch(/CGRequestScreenCaptureAccess|AXIsProcessTrusted|CGEvent|tccutil/);
+  it("never asks macOS for a permission", async () => {
+    expect(await readFile(file, "utf8")).not.toMatch(/CGRequest\w*Access|AXIsProcessTrusted|tccutil/);
   });
   it("reads the switch where the command stores it", async () => {
     expect(await readFile(file, "utf8")).toContain(`let policyFolder = "${path.posix.dirname(policyPlace(501, "darwin").file)}"`);
     expect(await readFile(path.join(path.dirname(file), "screenview-linux.py"), "utf8")).toContain(`POLICY_FOLDER = "${path.posix.dirname(policyPlace(1000, "linux").file)}"`);
   });
-  it("says the same to the Hook on Linux: records, limits and exit codes, and no input", async () => {
+  it("says the same to the Hook on Linux: records, limits and exit codes, keys", async () => {
     const linux = await readFile(path.join(path.dirname(file), "screenview-linux.py"), "utf8"), mac = await readFile(file, "utf8");
-    expect(linux).toContain("USAGE, PERMISSION, FAILURE, DISPLAY_GONE, OFF, SIGN, STOP, LOCKED = 2, 3, 4, 5, 6, 9, 10, 11");
-    expect(mac).toContain("usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11");
+    expect(linux).toContain("USAGE, PERMISSION, FAILURE, DISPLAY_GONE, OFF, SIGN, STOP, LOCKED, NO_INPUT = 2, 3, 4, 5, 6, 9, 10, 11, 12");
+    expect(mac).toContain("usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11, noInput: Int32 = 12");
     const tiers = [...linux.matchAll(/\((\d+), (\d+), ([\d_]+)\)/g)].slice(0, 4).map(row => [Number(row[1]), Number(row[2]), row[3]]);
     expect(tiers).toEqual([...mac.matchAll(/Tier\(size: (\d+), fps: (\d+), bitrate: ([\d_]+)\)/g)].map(row => [Number(row[1]), Number(row[2]), row[3]]));
     expect(tiers.map(([size, fps]) => ({ size, fps }))).toEqual([...SCREEN_TIERS]);
-    expect(linux).not.toMatch(/virtual_pointer|virtual_keyboard|uinput|wtype|ydotool|dispatch/);
+    // One way in for input each, behind the checks; no other program is started for it.
+    expect(linux).not.toMatch(/uinput|wtype|ydotool|dispatch/);
+    for (const key of SCREEN_KEYS.filter(key => !/^f\d/.test(key))) { expect(linux, key).toContain(`"${key}": `); expect(mac, key).toContain(`"${key}": `); }
   });
   it.runIf(process.platform === "darwin")("passes the compiler's type check, which builds and runs nothing", () => { execFileSync("/usr/bin/swiftc", ["-typecheck", file], { stdio: "pipe" }); }, 180_000);
 });
@@ -508,7 +581,7 @@ describe("only the owner's paired phone gets in", () => {
     await mkdir(path.join(home, ".ssh"), { recursive: true });
     await writeFile(path.join(home, ".ssh", "authorized_keys"), line(phone.raw));
     const policy = newScreenPolicy([{ key: phone.raw.toString("base64"), name: "Sample phone" }]);
-    restores.push(setScreenDeps({ supported: () => true, policy: async () => policy, helper: async () => "/unused", probe: async () => ({ screenRecording: true, locked: false, displays: MONITORS }),
+    restores.push(setScreenDeps({ supported: () => true, policy: async () => policy, helper: async () => "/unused", probe: async () => ({ screenRecording: true, input: true, locked: false, displays: MONITORS }),
       spawn: (_binary, display, phoneName) => new FakeHelper(display, phoneName) as unknown as ChildProcess }));
   });
   afterEach(async () => { resetScreenViews(); while (restores.length) restores.pop()!(); vi.unstubAllEnvs(); for (const folder of [root, home]) await rm(folder, { recursive: true, force: true }); });
@@ -573,11 +646,14 @@ describe("only the owner's paired phone gets in", () => {
       const one = "/v1/screen/view/1";
       expect(await answer(one)).toBe(403);
       expect(await answer(one, signed("GET", "/v1/screen/view/4"))).toBe(403);
+      // A signature for looking never opens control, nor the other way round.
+      expect(await answer("/v1/screen/control/1", signed("GET", one))).toBe(403);
+      expect(await answer(one, signed("GET", "/v1/screen/control/1"))).toBe(403);
       expect(await answer(one, signed("POST", one))).toBe(403);
       expect(await answer(one, signed("GET", one, "", device()))).toBe(403);
       for (const origin of ["agent", "peer"]) expect(await answer(one, { ...signed("GET", one), "x-phren-origin": origin })).toBe(403);
       expect(await answer(`${one}?display=4`, signed("GET", one))).toBe(400);
-      for (const other of ["/v1/screen/control/1", "/v1/screen/view", "/v1/screen/view/1/2", "/v1/screen/view/a.b"]) expect(await answer(other, signed("GET", other))).toBe("cut");
+      for (const other of ["/v1/screen/input/1", "/v1/screen/view", "/v1/screen/view/1/2", "/v1/screen/view/a.b"]) expect(await answer(other, signed("GET", other))).toBe("cut");
       const headers = signed("GET", one);
       expect(await answer(one, headers)).toBe("open");
       expect(await answer(one, headers)).toBe(403);

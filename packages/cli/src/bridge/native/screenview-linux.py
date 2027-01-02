@@ -1,31 +1,34 @@
 #!/usr/bin/python3 -I
-# The whole screen of a Hyprland desktop, view only, for the phone's screen
-# view (screen-view.ts): the same program as screenview.swift is on a Mac,
+# The whole screen of a Hyprland desktop for the phone's screen view, and its
+# mouse and keyboard where the owner switched that on too (screen-view.ts): the same program as screenview.swift is on a Mac,
 # with the same commands, records and exit codes.
 #
 # One process holds both the red sign and the capture: without the sign there
-# is no picture, and when this process ends both are gone. It knows no input
-# at all. Pictures live in memory (this process, the compositor, ffmpeg) and
+# is no picture and no input, and when this process ends all are gone. `view`
+# refuses every input. Typed text goes to the desktop and nowhere else. Pictures live in memory (this process, the compositor, ffmpeg) and
 # leave on stdout only. Hyprland says whether the desktop is locked; on a
 # desktop that cannot say so there is no picture.
 #
 #   screenview check           whether everything it needs is installed
 #   screenview status          one JSON line: grant, locked, displays
-#   screenview view <display>  the sign, then PULL <tier> <reset> / STOP on stdin
+#   screenview view <display>     the sign, then PULL <tier> <reset> / STOP on stdin
+#   screenview control <display>  the same, and INPUT <id> <act> ... (see Hands)
 #
 # stdout records of `view`: 4 bytes length, 1 byte tag, body. Tags: 0 nothing
 # new, 1 picture, 2 picture over the size limit, 3 the sign is visible, 4 the
-# first picture of a new encoder.
+# first picture of a new encoder, 5 an input's number and 1 when it was done.
 # Exit codes: 0 ended, 2 usage, 3 the desktop gives no pictures, 4 failure,
 # 5 display gone, 6 not switched on for this user, 9 no sign, 10 Stop was
-# pressed, 11 locked.
+# pressed, 11 locked, 12 the desktop takes no input.
 import array
+import base64
 import json
 import mmap
 import os
 import queue
 import re
 import select
+import signal
 import socket
 import stat
 import struct
@@ -36,7 +39,7 @@ import time
 import unicodedata
 import uuid
 
-USAGE, PERMISSION, FAILURE, DISPLAY_GONE, OFF, SIGN, STOP, LOCKED = 2, 3, 4, 5, 6, 9, 10, 11
+USAGE, PERMISSION, FAILURE, DISPLAY_GONE, OFF, SIGN, STOP, LOCKED, NO_INPUT = 2, 3, 4, 5, 6, 9, 10, 11, 12
 POLICY_FOLDER = "/etc/phren"
 NAMESPACE = "phren-screen-view"
 FFMPEG = "/usr/bin/ffmpeg"
@@ -45,8 +48,14 @@ LIMIT = 262_144
 TIERS = [(640, 4, 200_000), (960, 8, 500_000), (1280, 10, 1_000_000), (1920, 12, 2_000_000)]
 
 
+# What still has to be let go of before this process ends: a pressed button outlives it.
+LET_GO = []
+
+
 def finish(code, message=""):
     """Ends at once from any thread, also while a write to stdout waits."""
+    for release in LET_GO:
+        release()
     if message:
         try:
             os.write(2, (message + "\n").encode())
@@ -144,14 +153,14 @@ def read_file(path, limit, check=None):
 
 
 def stored_policy():
-    """(id, names), or None when there is none or this user could have written it."""
+    """(id, names, control), or None when there is none or this user could have written it."""
     try:
         for folder in ("/", "/etc", POLICY_FOLDER):
             info = os.lstat(folder)
             if not stat.S_ISDIR(info.st_mode) or not root_only(info):
                 return None
         policy = json.loads(read_file(f"{POLICY_FOLDER}/screen-{os.getuid()}.json", 65_536, root_only))
-        if set(policy) != {"version", "id", "since", "uid", "phones"} or policy["version"] != 1 or policy["uid"] != os.getuid():
+        if set(policy) - {"control"} != {"version", "id", "since", "uid", "phones"} or policy.get("control", True) is not True or policy["version"] != 1 or policy["uid"] != os.getuid():
             return None
         uuid.UUID(policy["id"])
         names = []
@@ -159,7 +168,7 @@ def stored_policy():
             if set(phone) != {"key", "name"} or not phone["name"] or phone["name"] != shown_name(phone["name"]):
                 return None
             names.append(phone["name"])
-        return (policy["id"], names) if 1 <= len(names) <= 16 else None
+        return (policy["id"], names, "control" in policy) if 1 <= len(names) <= 16 else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -290,6 +299,7 @@ class Desktop:
 
     def __init__(self, path):
         self.way = way = Wayland(path)
+        self.hands = (0, 0, 0)
         self.outputs, self.gone = {}, set()
         registry = way.new(self.registry)
         way.send(1, 1, struct.pack("=I", registry))
@@ -300,6 +310,9 @@ class Desktop:
             self.manager = way.bind(registry, numbers["zwlr_screencopy_manager_v1"], 3, lambda *_: None)
         if "wl_shm" in numbers:
             self.shm = way.bind(registry, numbers["wl_shm"], 1, lambda *_: None)
+        wanted = (("wl_seat", 1), ("zwlr_virtual_pointer_manager_v1", 2), ("zwp_virtual_keyboard_manager_v1", 1))
+        if all(name in numbers and way.globals[numbers[name]][1] >= version for name, version in wanted):
+            self.hands = tuple(way.bind(registry, numbers[name], version, lambda *_: None) for name, version in wanted)
         for number, (name, version) in list(way.globals.items()):
             if name == "wl_output" and version >= 4:
                 output = Output(number)
@@ -532,15 +545,19 @@ class Encoder:
         return sync, body
 
 
+WRITING = threading.Lock()
+
+
 def write_record(tag, body=b""):
     data = memoryview(struct.pack(">IB", 1 + len(body), tag) + body)
-    while data:
-        try:
-            data = data[os.write(1, data):]
-        except InterruptedError:
-            continue
-        except OSError:
-            finish(FAILURE, "stdout")
+    with WRITING:
+        while data:
+            try:
+                data = data[os.write(1, data):]
+            except InterruptedError:
+                continue
+            except OSError:
+                finish(FAILURE, "stdout")
 
 
 class SignState:
@@ -618,11 +635,237 @@ class Streamer(threading.Thread):
         write_record(tag, body)
 
 
-def read_commands(streamer):
+# Mouse and keyboard
+
+# Linux's number of each key on a US keyboard; the second list is what shift makes of the first.
+PLAIN = {c: 2 + i for i, c in enumerate("1234567890-=")} | {c: 16 + i for i, c in enumerate("qwertyuiop[]")} \
+    | {c: 30 + i for i, c in enumerate("asdfghjkl;'`")} | {c: 43 + i for i, c in enumerate("\\zxcvbnm,./")} | {" ": 57, "\n": 28, "\t": 15}
+SHIFTED = {b: PLAIN[a] for a, b in zip("1234567890-=[];'`\\,./", '!@#$%^&*()_+{}:"~|<>?')} | {c.upper(): PLAIN[c] for c in "qwertyuiopasdfghjklzxcvbnm"}
+KEYS = {"return": 28, "escape": 1, "tab": 15, "delete": 14, "forwarddelete": 111, "space": 57, "up": 103, "down": 108, "left": 105, "right": 106,
+        "home": 102, "end": 107, "pageup": 104, "pagedown": 109} | {f"f{i}": 58 + i for i in range(1, 11)} | {"f11": 87, "f12": 88} \
+    | {c: PLAIN[c] for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
+# The Hook's bit for each modifier: its key and the desktop's own bit for it.
+MODIFIERS = {1: (42, 1), 2: (29, 4), 4: (56, 8), 8: (125, 64)}
+BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
+LETTERS = [PLAIN[c] for c in "qwertyuiopasdfghjklzxcvbnm"]
+NUMBER = r"(-?\d{1,5})"
+ACTS = re.compile(rf"INPUT (\d{{1,10}}) (?:(move) {NUMBER} {NUMBER}|(click) {NUMBER} {NUMBER} (left|right|middle) ([123])|(drag) {NUMBER} {NUMBER} (down|move|up)"
+                  rf"|(scroll) {NUMBER} {NUMBER} {NUMBER} {NUMBER}|(text) ([A-Za-z0-9+/]+=*)|(key) ([a-z0-9]{{1,13}}) (\d{{1,2}}))")
+US_KEYBOARD = """xkb_keymap {
+xkb_keycodes { include "evdev+aliases(qwerty)" };
+xkb_types { include "complete" };
+xkb_compat { include "complete" };
+xkb_symbols { include "pc+us+inet(evdev)" };
+};"""
+
+
+def keyboard_for(characters):
+    """A keyboard whose letter keys write these characters, for what no US keyboard has."""
+    codes = " ".join(f"<K{code}> = {code + 8};" for code in LETTERS[:len(characters)])
+    symbols = " ".join(f"key <K{code}> {{ [ U{ord(c):04X} ] }};" for code, c in zip(LETTERS, characters))
+    return f"""xkb_keymap {{
+xkb_keycodes {{ minimum = 8; maximum = 255; {codes} }};
+xkb_types {{ include "complete" }};
+xkb_compat {{ include "complete" }};
+xkb_symbols {{ {symbols} }};
+}};"""
+
+
+class Hands(threading.Thread):
+    """The phone's mouse and keyboard, one act at a time, on a connection of
+    their own. The lock and the sign are asked before each press. A button that
+    is held is let go when this process ends, and when no move comes for a while."""
+
+    HELD_FOR = 3
+
+    def __init__(self, found, name, sign):
+        super().__init__(daemon=True)
+        self.found, self.name, self.sign, self.acts = found, name, sign, queue.Queue()
+        self.desktop = desktop = Desktop(found[1])
+        self.output = next((row for row in desktop.listed() if row.name == name), None)
+        if not self.output:
+            finish(DISPLAY_GONE, "display")
+        seat, pointers, keyboards = desktop.hands
+        if not seat:
+            finish(NO_INPUT, "input")
+        way = self.way = desktop.way
+        self.pointer, self.keyboard = way.new(lambda *_: None), way.new(lambda *_: None)
+        way.send(pointers, 2, struct.pack("=III", seat, self.output.id, self.pointer))
+        way.send(keyboards, 0, struct.pack("=II", seat, self.keyboard))
+        self.held, self.wire, self.layout = None, threading.RLock(), None
+        self.use(US_KEYBOARD)
+        way.round_trip()
+        LET_GO.append(self.let_go)
+
+    def now(self):
+        return time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
+
+    def use(self, layout):
+        if layout == self.layout:
+            return
+        data = layout.encode() + b"\0"
+        file = os.memfd_create("phren-keys", os.MFD_CLOEXEC)
+        try:
+            os.write(file, data)
+            self.way.send(self.keyboard, 0, struct.pack("=II", 1, len(data)), [file])
+        finally:
+            os.close(file)
+        self.layout = layout
+
+    def ready(self):
+        """Everything that must still hold right before anything is pressed."""
+        if is_locked(self.found):
+            finish(LOCKED)
+        if not self.sign.fresh():
+            finish(SIGN, "sign")
+        if self.output.number in self.desktop.gone:
+            finish(DISPLAY_GONE, "display")
+
+    def button(self, code, down):
+        self.way.send(self.pointer, 2, struct.pack("=III", self.now(), code, down))
+        self.way.send(self.pointer, 4)
+
+    def let_go(self):
+        # Another thread may be in the middle of a message; the end does not wait for it for long.
+        if self.wire.acquire(timeout=0.3):
+            try:
+                if self.held:
+                    self.held = None
+                    self.button(BUTTONS["left"], 0)
+            except (OSError, struct.error):
+                pass
+            finally:
+                self.wire.release()
+
+    def point(self, x, y):
+        """Moves there, and says whether the desktop's pointer really is there: the
+        person at the computer may be moving it too."""
+        self.way.send(self.pointer, 1, struct.pack("=IIIII", self.now(), x, y, 65_535, 65_535))
+        self.way.send(self.pointer, 4)
+        self.way.round_trip()
+        monitor = next(row for row in hyprland(self.found, "monitors") if row["name"] == self.name)
+        width, height = (side / monitor["scale"] for side in (monitor["width"], monitor["height"]))
+        if monitor["transform"] % 2:
+            width, height = height, width
+        at = hyprland(self.found, "cursorpos")
+        return abs(monitor["x"] + x / 65_535 * width - at["x"]) < 4 and abs(monitor["y"] + y / 65_535 * height - at["y"]) < 4
+
+    def press(self, code, bits=0):
+        keys = [MODIFIERS[bit] for bit in MODIFIERS if bits & bit]
+        mask, done = 0, []
+        try:
+            for key, bit in keys:
+                mask |= bit
+                done.append((key, bit))
+                self.key(key, 1, mask)
+            done.append((code, 0))
+            self.key(code, 1, mask)
+        finally:
+            for key, bit in reversed(done):
+                mask &= ~bit
+                self.key(key, 0, mask)
+
+    def key(self, code, down, mask):
+        self.way.send(self.keyboard, 1, struct.pack("=III", self.now(), code, down))
+        self.way.send(self.keyboard, 2, struct.pack("=IIII", mask, 0, 0, 0))
+
+    def write(self, said):
+        """Runs of US characters on a US keyboard, the rest on keyboards made for them."""
+        for plain, run in self.runs(said):
+            self.ready()
+            if plain:
+                self.use(US_KEYBOARD)
+                for c in run:
+                    self.press(PLAIN[c] if c in PLAIN else SHIFTED[c], 0 if c in PLAIN else 1)
+            else:
+                known = list(dict.fromkeys(run))
+                self.use(keyboard_for(known))
+                for c in run:
+                    self.press(LETTERS[known.index(c)])
+            self.way.round_trip()
+        self.use(US_KEYBOARD)
+
+    @staticmethod
+    def runs(said):
+        run, plain = "", True
+        for c in said:
+            usual = c in PLAIN or c in SHIFTED
+            if run and (usual != plain or not plain and c not in run and len(set(run)) >= len(LETTERS) or len(run) >= 40):
+                yield plain, run
+                run = ""
+            run, plain = run + c, usual
+        if run:
+            yield plain, run
+
+    def act(self, words):
+        """Whether it was done. Each kind of act has its own group in ACTS."""
+        kind, *rest = [word for word in words if word is not None]
+        if kind in ("text", "key"):
+            if kind == "text":
+                self.write(base64.b64decode(rest[0], validate=True).decode())
+                return True
+            if rest[0] not in KEYS or int(rest[1]) > 15:
+                finish(USAGE, "command")
+            self.use(US_KEYBOARD)
+            self.press(KEYS[rest[0]], int(rest[1]))
+            return True
+        x, y = int(rest[0]), int(rest[1])
+        if not (0 <= x <= 65_535 and 0 <= y <= 65_535):
+            finish(USAGE, "command")
+        if kind == "drag" and rest[2] != "down" and not self.held:
+            return False
+        there = self.point(x, y)
+        if kind == "move":
+            return there
+        if kind == "drag":
+            if rest[2] == "up":
+                self.let_go()
+            elif rest[2] == "down":
+                if not there or self.held:
+                    return False
+                self.held = (x, y)
+                self.button(BUTTONS["left"], 1)
+            return there
+        if not there or self.held:
+            return False
+        if kind == "click":
+            for _ in range(int(rest[3])):
+                self.button(BUTTONS[rest[2]], 1)
+                self.button(BUTTONS[rest[2]], 0)
+            return True
+        # Wayland counts down and right as more, the phone up and left.
+        self.way.send(self.pointer, 5, struct.pack("=I", 2))
+        for axis, amount in ((0, -int(rest[3])), (1, -int(rest[2]))):
+            if amount:
+                self.way.send(self.pointer, 3, struct.pack("=IIi", self.now(), axis, amount * 256))
+        self.way.send(self.pointer, 4)
+        return True
+
+    def run(self):
+        try:
+            while True:
+                try:
+                    number, *words = self.acts.get(timeout=self.HELD_FOR if self.held else None)
+                except queue.Empty:
+                    self.let_go()
+                    continue
+                self.ready()
+                with self.wire:
+                    done = self.act(words)
+                    self.way.round_trip()
+                write_record(5, struct.pack(">IB", int(number), done))
+        except BaseException as error:  # noqa: BLE001 - whatever it is, nothing may stay pressed
+            if is_locked(self.found):
+                finish(LOCKED)
+            finish(FAILURE, type(error).__name__)
+
+
+def read_commands(streamer, hands):
     """The Hook holds stdin open for the session: its end means the Hook is gone."""
+    longest = 4_096 if hands else 8
     line = b""
     while True:
-        part = os.read(0, 256)
+        part = os.read(0, 4_096)
         if not part:
             finish(0)
         line += part
@@ -630,10 +873,14 @@ def read_commands(streamer):
             said, line = line.split(b"\n", 1)
             if said == b"STOP":
                 finish(0)
+            act = hands and ACTS.fullmatch(said.decode("latin1"))
+            if act:
+                hands.acts.put(act.groups())
+                continue
             if not re.fullmatch(rb"PULL [0-3] [01]", said):
                 finish(USAGE, "command")
             streamer.pulls.put((int(said[5:6]), said[7:8] == b"1"))
-        if len(line) > 8:
+        if len(line) > longest:
             finish(USAGE, "command")
 
 
@@ -667,8 +914,8 @@ window.phren-sign { background: transparent; }
 class Sign:
     """A red sign with Stop on every monitor, above everything but a lock screen."""
 
-    def __init__(self, found, display, phone, state):
-        self.found, self.name, self.phone, self.state = found, display, phone, state
+    def __init__(self, found, display, phone, state, control):
+        self.found, self.name, self.phone, self.state, self.control = found, display, phone, state, control
         self.gdk, self.glib, self.gtk, self.shell = toolkit(found[1])
         if not self.gtk.init_check():
             finish(SIGN, "sign")
@@ -698,7 +945,7 @@ class Sign:
         shell.set_anchor(window, shell.Edge.TOP, True)
         shell.set_margin(window, shell.Edge.TOP, 6)
         shell.set_keyboard_mode(window, shell.KeyboardMode.NONE)
-        label = gtk.Label(label=f"● {self.phone} is viewing this screen")
+        label = gtk.Label(label=f"● {self.phone} is {'using' if self.control else 'viewing'} this screen")
         # A long name gives way, never Stop.
         label.set_ellipsize(3)
         label.set_max_width_chars(70)
@@ -738,7 +985,8 @@ class Sign:
                 finish(SIGN, "sign")
             return True
         if self.checks % 4 == 0:
-            if not active_policy():
+            policy = active_policy()
+            if not policy or self.control and not policy[2]:
                 finish(OFF, "off")
             if screen_saver(self.found):
                 finish(LOCKED)
@@ -759,10 +1007,13 @@ class Sign:
             finish(DISPLAY_GONE, "display")
         if not desktop.manager or not desktop.shm:
             finish(PERMISSION, "screencopy")
+        hands = Hands(self.found, self.name, self.state) if self.control else None
         self.streamer = Streamer(self.found, desktop, output, self.state)
         write_record(3)
         self.streamer.start()
-        threading.Thread(target=read_commands, args=(self.streamer,), daemon=True).start()
+        if hands:
+            hands.start()
+        threading.Thread(target=read_commands, args=(self.streamer, hands), daemon=True).start()
 
     def checked(self):
         try:
@@ -789,19 +1040,27 @@ def check():
 def status():
     found = find_desktop()
     locked = not found or is_locked(found) or screen_saver(found)
-    rows, grant = [], True
+    rows, grant, hands = [], True, False
     if not locked:
         desktop = Desktop(found[1])
-        grant = bool(desktop.manager and desktop.shm)
+        grant, hands = bool(desktop.manager and desktop.shm), bool(desktop.hands[0])
         for index, row in enumerate(desktop.listed()):
             width, height = row.shown()
             rows.append({"id": row.name, "name": row.label or row.name, "width": width, "height": height, "main": index == 0})
-    print(json.dumps({"screenRecording": grant, "locked": locked, "displays": rows}))
+    print(json.dumps({"screenRecording": grant, "input": hands, "locked": locked, "displays": rows}))
 
 
-def view(display):
+def ended_by_hand(number, _):
+    """Lets go of a button, then ends as the signal says, which the Hook has to see."""
+    for release in LET_GO:
+        release()
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+
+
+def view(display, control):
     policy = active_policy()
-    if not policy:
+    if not policy or control and not policy[2]:
         finish(OFF, "off")
     found = find_desktop()
     # Before the sign: nobody at a locked computer needs to see one flash.
@@ -809,7 +1068,10 @@ def view(display):
         finish(LOCKED)
     # Only a phone that may view is named; anything else could make the sign say what it likes.
     given = shown_name(os.environ.get("PHREN_SCREEN_PHONE", ""))
-    Sign(found, display, given if given in policy[1] else "A phone", SignState()).run()
+    if control:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+            signal.signal(number, ended_by_hand)
+    Sign(found, display, given if given in policy[1] else "A phone", SignState(), control).run()
 
 
 if __name__ == "__main__":
@@ -819,9 +1081,9 @@ if __name__ == "__main__":
             check()
         elif words == ["status"]:
             status()
-        elif len(words) == 2 and words[0] == "view" and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", words[1]):
-            view(words[1])
+        elif len(words) == 2 and words[0] in ("view", "control") and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", words[1]):
+            view(words[1], words[0] == "control")
         else:
-            finish(USAGE, "usage: screenview check | status | view <display>")
+            finish(USAGE, "usage: screenview check | status | view <display> | control <display>")
     except Exception as error:  # noqa: BLE001
         finish(FAILURE, type(error).__name__)

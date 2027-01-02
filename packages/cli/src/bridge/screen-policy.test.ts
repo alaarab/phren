@@ -42,7 +42,7 @@ describe.runIf(process.platform !== "win32")("the switch for the screen view", (
   });
 
   it("ignores a file it does not understand completely", async () => {
-    for (const change of [{ version: 2 }, { phones: [] }, { control: true }, { phones: [{ key: "x", name: "Sample phone" }] }, { phones: [{ key: ONE.key, name: "two\nlines" }] }]) {
+    for (const change of [{ version: 2 }, { phones: [] }, { control: false }, { phones: [{ key: "x", name: "Sample phone" }] }, { phones: [{ key: ONE.key, name: "two\nlines" }] }]) {
       await writeFile(place.file, JSON.stringify({ ...policy(), ...change }));
       expect(await readScreenPolicy(place), JSON.stringify(change)).toBeUndefined();
     }
@@ -103,6 +103,15 @@ describe.runIf(process.platform !== "win32")("the switch for the screen view", (
       expect(said.join("\n")).toContain("not a lock");
       expect(await run(["off"])).toBe(0);
       expect(await activeScreenPolicy(place)).toBeUndefined();
+    });
+    it("adds mouse and keyboard only when that is asked for, and says so before the password", async () => {
+      expect(await run(["on"])).toBe(0);
+      expect((await activeScreenPolicy(place))?.control).toBeUndefined();
+      expect(await run(["on", "--control"])).toBe(0);
+      expect((await activeScreenPolicy(place))?.control).toBe(true);
+      expect(prompts.map(prompt => prompt.includes("mouse and keyboard"))).toEqual([false, true]);
+      await run(["status"]);
+      expect(said.at(-1)).toContain("can do here what you can");
     });
     it("changes nothing when the prompt is cancelled, claims to work or the store is unsafe", async () => {
       expect(await run(["on"], { admin: async () => "cancelled" })).toBe(1);

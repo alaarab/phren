@@ -1352,12 +1352,13 @@ compiled CLI). Their commands and exit codes:
 ### The whole screen of a Mac
 
 The paired phone can watch the whole screen of a Mac live, one monitor at a time.
-View only: there is no route and no message for a mouse or a keyboard. It is off
-until the owner switches it on at that Mac.
+It is off until the owner switches it on at that Mac. That allows viewing only;
+mouse and keyboard are a second switch, `--control`.
 
 ```bash
 phren screen on       # macOS asks for the login password in its own window
 phren screen on --phone 1a2b3c4d="Sample phone"   # with several paired phones, or to name one
+phren screen on --control    # also mouse and keyboard; `on` without it takes that back
 phren screen status
 phren screen off      # at once; the password is only asked to remove the file too
 ```
@@ -1382,7 +1383,18 @@ press +, then Shift-Command-G, and enter
 `~/.local/share/phren/bridge/native/screenview` (with `PHREN_BRIDGE_HOME` set,
 `native/screenview` there; the phone and the command name the real place). It is a helper of its own so
 that Macs which already allowed `wincap` are not asked for that one again. A
-rebuilt helper needs the permission again.
+rebuilt helper needs the permission again. For mouse and keyboard the same helper
+also needs Accessibility, added in the same way; without it the phone can still view.
+
+**Mouse and keyboard.** With `--control` a phone can do at this computer what you can
+do there, and the prompt, the command and the notice say so. A phone asks for
+"view" or "control" anew each time, and that word is signed: a view can never turn
+into control. The sign then says "is using this screen". Before every press the
+helper checks again that the computer is not locked and that its sign is there, and
+it is the same process that shows the sign, so without the sign nothing is pressed.
+Nothing is pressed before the phone had its first picture. A button that is held is
+let go on every way out, and after three seconds without a move. What is typed is
+passed on and written nowhere, neither in the log nor in an error. There is no clipboard.
 
 **The sign.** While somebody watches, every monitor shows a red sign above other
 windows with the phone's name and Stop, and the menu bar has the same Stop. The
@@ -1400,7 +1412,7 @@ switched off or the phone is unpaired. A locked Mac, or one with a screen saver
 running, shows nothing, and the phone cannot unlock it.
 
 **What is kept.** `<bridge>/screen/log.jsonl` (folder 0700, file 0600) gets one
-line at the start and one at the end: time, phone, `view`. No picture is written
+line at the start and one at the end: time, phone, `view` or `control`. No picture is written
 anywhere, and no monitor or window is named. Without its line in the log nothing
 is shown.
 
@@ -1410,9 +1422,14 @@ answer and may be asked again. `WS /v1/screen/view/<display id>` is the
 picture: H.264 in the binary layout of the Mac window stream with the magic
 `SCV1`, at most 262,144 bytes per message, the next one only after the phone's
 `ack`. The phone may send `ack`, `keyframe`, `set` (quality 0 to 3) and `use`;
-anything else ends the view. The capability is `screenView: 1`, on every system,
+anything else ends the view. `WS /v1/screen/control/<display id>` is the same and also
+takes `{type: "input", id, do}`, where `do` is `move`, `click` (`button`, `count`), `drag`
+(`phase` down, move or up), `scroll` (`dx`, `dy`), each with `x` and `y` from 0 to 65535 on
+the monitor, `text` (up to 500 characters) or `key` (`key`, `mods`); each is answered with
+`{type: "did", id, ok}`. The status names the allowed `modes`, and in `controlFix` what is
+missing for control. The capability is `screenView: 1`, on every system,
 so the phone can also show `unsupported`. Every request, the first included,
-needs a signature of the paired phone. The monitor and `view` are part of the
+needs a signature of the paired phone. The monitor and `view` or `control` are part of the
 signed path, a query is refused, and a signature works once.
 
 **What this protects against, and what not.** The switch and the keys of the
@@ -1434,9 +1451,9 @@ not a lock, and the phone and the command say so.
 
 `screenview status` prints one JSON line (grant, locked, monitors).
 `screenview view <display>` shows the sign, then takes `PULL <tier> <reset>` and
-`STOP` on stdin; it exits 2 on bad usage, 3 without the grant, 4 on another
-failure, 5 when the monitor is gone, 6 when viewing is not switched on, 9 without its sign, 10 on Stop and 11 when
-the Mac is locked.
+`STOP` on stdin; `screenview control <display>` also takes `INPUT <id> <act>`. It exits 2 on bad usage, 3 without the grant, 4 on another
+failure, 5 when the monitor is gone, 6 when viewing is not switched on, 9 without its sign, 10 on Stop, 11 when
+the Mac is locked and 12 without the Accessibility grant.
 
 The tests run the Hook against a stand-in for `screenview`, and on macOS the
 compiler checks its types. They do not show that the sign, the switch and lock
@@ -1446,7 +1463,7 @@ work: that takes a Mac.
 ### The whole screen of a Linux desktop
 
 The same view works on a Linux computer that runs Hyprland, with the same switch,
-routes and rules as on a Mac. View only. Another desktop, or a Hook inside WSL, says
+routes and rules as on a Mac, mouse and keyboard included. Another desktop, or a Hook inside WSL, says
 "unsupported".
 
 - **Switching on.** `phren screen on` asks for the password in the desktop's own
@@ -1458,6 +1475,9 @@ routes and rules as on a Mac. View only. Another desktop, or a Hook inside WSL, 
   helper asks Hyprland each second whether it is still there. It cannot be moved.
 - **Locked.** Hyprland itself says whether the desktop is locked. When it does not
   answer, the desktop counts as locked. A window whose class names a screen saver counts too.
+- **Mouse and keyboard** use the desktop's own virtual pointer and keyboard. Before a click
+  the helper asks Hyprland whether the pointer really is where the phone meant it; when the
+  person at the computer moved it meanwhile, nothing is pressed.
 - **Any program of the user can already take a picture of a Hyprland desktop** unless
   Hyprland's own permissions are switched on. These rules guard the way through Phren
   and do not make the desktop itself safer.

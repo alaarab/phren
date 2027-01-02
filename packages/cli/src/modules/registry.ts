@@ -102,7 +102,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
         "/v1/approvals/answer", "/v1/questions/answer", "/v1/subagents/resume", "/v1/subagents/stop", "/v1/subagents/archive-finished", "/v1/canary",
         "/v1/speech", "/v1/sudo/answer", "/v1/secrets/answer", "/v1/owner-confirms/answer", "/v1/jobs/cleanup",
       ]),
-      ...routes("WS", ["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream", "/v1/screen/view/:display"]),
+      ...routes("WS", ["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream", "/v1/screen/view/:display", "/v1/screen/control/:display"]),
     ],
     capabilities: [
       "hook", "transcript", "progress", "images", "prompt", "stop", "terminal", "shell", "paneTerminal", "paneLayout", "deskPresence", "herdr", "terminalResolve", "terminalAddresses", "issues",

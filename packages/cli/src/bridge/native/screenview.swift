@@ -1,18 +1,22 @@
-// The whole screen, view only, for the phone's screen view (screen-view.ts).
-// One process holds both the red sign and the capture: without the sign there
-// is no picture, and when this process ends both are gone. It knows no input
-// events at all. It never asks macOS for Screen Recording: every use of
-// ScreenCaptureKit comes after CGPreflightScreenCaptureAccess, which only
-// reads the grant. Pictures live in memory and leave on stdout only.
+// The whole screen for the phone's screen view, and its mouse and keyboard
+// where the owner switched that on too (screen-view.ts).
+// One process holds the red sign, the capture and the input: without the sign
+// there is neither, and when this process ends all are gone. `view` refuses
+// every input. Typed text goes to macOS and nowhere else. It never asks macOS
+// for a permission: every use of ScreenCaptureKit comes after
+// CGPreflightScreenCaptureAccess and every input after
+// CGPreflightPostEventAccess, which only read the grants. Pictures live in memory and leave on stdout only.
 //
 //   screenview status          one JSON line: grant, locked, displays
-//   screenview view <display>  the sign, then PULL <tier> <reset> / STOP on stdin
+//   screenview view <display>     the sign, then PULL <tier> <reset> / STOP on stdin
+//   screenview control <display>  the same, and INPUT <id> <act> ... (see Hands)
 //
 // stdout records of `view`: 4 bytes length, 1 byte tag, body. Tags: 0 nothing
 // new, 1 picture, 2 picture over the size limit, 3 the sign is visible, 4 the
-// first picture of a new encoder (its size may be the same as before).
+// first picture of a new encoder (its size may be the same as before), 5 an input's number and 1 when it was done.
 // Exit codes: 0 ended, 2 usage, 3 no Screen Recording grant, 4 failure,
-// 5 display gone, 6 not switched on for this user, 9 no sign, 10 Stop was pressed, 11 locked.
+// 5 display gone, 6 not switched on for this user, 9 no sign, 10 Stop was pressed, 11 locked,
+// 12 no Accessibility grant.
 //
 // A helper of its own rather than a change to wincap: a rebuilt binary loses
 // its grant, and Macs that already allowed wincap would be asked again.
@@ -25,10 +29,11 @@ import Foundation
 import ScreenCaptureKit
 import VideoToolbox
 
-enum Code { static let usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11 }
+enum Code { static let usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11, noInput: Int32 = 12 }
 
 /// `_exit` ends at once from any thread, also while a write to stdout waits.
 func finish(_ code: Int32, _ message: String = "") -> Never {
+    heldButton.release()
     if !message.isEmpty { _ = (message + "\n").withCString { write(STDERR_FILENO, $0, strlen($0)) } }
     _exit(code)
 }
@@ -78,6 +83,7 @@ func shownName(_ name: String) -> String {
 struct Policy {
     let id: String
     let names: [String]
+    let control: Bool
 }
 
 func storedPolicy() -> Policy? {
@@ -93,7 +99,8 @@ func storedPolicy() -> Policy? {
     guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, rootOnly(info), info.st_size <= 65_536,
           let data = try? handle.readToEnd(),
           let policy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          Set(policy.keys) == ["version", "id", "since", "uid", "phones"],
+          Set(policy.keys).subtracting(["control"]) == ["version", "id", "since", "uid", "phones"],
+          policy["control"] == nil || policy["control"] as? Bool == true,
           policy["version"] as? Int == 1, policy["uid"] as? Int == Int(uid), policy["since"] is String,
           let id = policy["id"] as? String, UUID(uuidString: id) != nil,
           let phones = policy["phones"] as? [[String: Any]], (1...16).contains(phones.count) else { return nil }
@@ -103,7 +110,7 @@ func storedPolicy() -> Policy? {
               let name = phone["name"] as? String, isName(name) else { return nil }
         names.append(name)
     }
-    return Policy(id: id, names: names)
+    return Policy(id: id, names: names, control: policy["control"] != nil)
 }
 
 /// The Hook asks the same before it starts this program. It is asked here too,
@@ -134,6 +141,7 @@ struct DisplayRow: Encodable {
 }
 struct Status: Encodable {
     let screenRecording: Bool
+    let input: Bool
     let locked: Bool
     let displays: [DisplayRow]
 }
@@ -150,7 +158,7 @@ struct Status: Encodable {
                                    main: CGDisplayIsMain(id) != 0))
         }
     }
-    guard var line = try? JSONEncoder().encode(Status(screenRecording: CGPreflightScreenCaptureAccess(), locked: locked, displays: rows))
+    guard var line = try? JSONEncoder().encode(Status(screenRecording: CGPreflightScreenCaptureAccess(), input: CGPreflightPostEventAccess(), locked: locked, displays: rows))
     else { finish(Code.failure, "status") }
     line.append(0x0a)
     FileHandle.standardOutput.write(line)
@@ -207,11 +215,16 @@ final class SignState: @unchecked Sendable {
 }
 let signState = SignState()
 
+/// Pictures and the answers to inputs come from two queues.
+let writing = NSLock()
+
 func writeRecord(tag: UInt8, body: Data = Data()) {
     var record = Data()
     appendBE(&record, UInt32(1 + body.count))
     record.append(tag)
     record.append(body)
+    writing.lock()
+    defer { writing.unlock() }
     record.withUnsafeBytes { bytes in
         var offset = 0
         while offset < bytes.count {
@@ -506,6 +519,190 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 }
 
+// MARK: - mouse and keyboard
+
+/// The left button while the phone holds it down. It outlives this process, so
+/// every way out lets go of it first.
+final class HeldButton: @unchecked Sendable {
+    private let lock = NSLock()
+    private var point: CGPoint?
+    private var turn = 0
+    var isDown: Bool { lock.lock(); defer { lock.unlock() }; return point != nil }
+    /// Presses at `start`, or drags on when it is down already; the button goes up by itself after 3 s without another call.
+    func drag(to next: CGPoint, press: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard press == (point == nil), let event = CGEvent(mouseEventSource: nil, mouseType: press ? .leftMouseDown : .leftMouseDragged,
+                                                         mouseCursorPosition: next, mouseButton: .left) else { return false }
+        point = next
+        turn += 1
+        let mine = turn
+        event.post(tap: .cghidEventTap)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) { self.release(ifStill: mine) }
+        return true
+    }
+    func release(ifStill expected: Int? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let last = point, expected == nil || expected == turn else { return }
+        point = nil
+        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+}
+let heldButton = HeldButton()
+
+/// The phone's mouse and keyboard, one act at a time. The lock, the sign and
+/// the grant are asked before each one.
+final class Hands: @unchecked Sendable {
+    private let display: CGDirectDisplayID
+    private let queue = DispatchQueue(label: "phren.screenview.hands")
+    init(display: CGDirectDisplayID) { self.display = display }
+
+    /// A US keyboard's places; text does not come through here.
+    private static let keys: [String: CGKeyCode] = [
+        "return": 36, "escape": 53, "tab": 48, "delete": 51, "forwarddelete": 117, "space": 49, "up": 126, "down": 125, "left": 123, "right": 124,
+        "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+        "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4, "i": 34, "j": 38, "k": 40, "l": 37, "m": 46, "n": 45, "o": 31, "p": 35,
+        "q": 12, "r": 15, "s": 1, "t": 17, "u": 32, "v": 9, "w": 13, "x": 7, "y": 16, "z": 6,
+        "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
+    ]
+
+    /// Takes one line; false when it is none.
+    func take(_ line: String) -> Bool {
+        let words = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        guard words.count >= 4, words[0] == "INPUT", let number = UInt32(words[1]) else { return false }
+        queue.async {
+            self.ready()
+            guard let done = self.act(words[2], Array(words[3...])) else { finish(Code.usage, "command") }
+            var body = Data()
+            appendBE(&body, number)
+            body.append(done ? 1 : 0)
+            writeRecord(tag: 5, body: body)
+        }
+        return true
+    }
+
+    private func ready() {
+        if sessionLocked() { finish(Code.locked) }
+        guard signState.fresh else { finish(Code.sign, "sign") }
+        guard CGPreflightPostEventAccess() else { finish(Code.noInput, "accessibility") }
+        guard CGDisplayIsActive(display) != 0 else { finish(Code.displayGone, "display") }
+    }
+
+    private func point(_ x: String, _ y: String) -> CGPoint? {
+        guard let x = Int(x), let y = Int(y), (0...65_535).contains(x), (0...65_535).contains(y) else { return nil }
+        let area = CGDisplayBounds(display)
+        return CGPoint(x: area.minX + CGFloat(x) / 65_535 * (area.width - 1), y: area.minY + CGFloat(y) / 65_535 * (area.height - 1))
+    }
+
+    private func post(_ event: CGEvent?) -> Bool {
+        event?.post(tap: .cghidEventTap)
+        return event != nil
+    }
+
+    private func move(to point: CGPoint) -> Bool {
+        post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
+    }
+
+    /// Whether it was done; nil when it is no act.
+    private func act(_ kind: String, _ rest: [String]) -> Bool? {
+        switch kind {
+        case "text":
+            guard rest.count == 1, let data = Data(base64Encoded: rest[0]), let text = String(data: data, encoding: .utf8) else { return nil }
+            return type(text)
+        case "key":
+            guard rest.count == 2, let code = Self.keys[rest[0]], let bits = Int(rest[1]), (0...15).contains(bits) else { return nil }
+            var flags: CGEventFlags = []
+            for (bit, flag) in [(1, CGEventFlags.maskShift), (2, .maskControl), (4, .maskAlternate), (8, .maskCommand)] where bits & bit != 0 { flags.insert(flag) }
+            return press(code, flags: flags)
+        default:
+            guard rest.count >= 2, let point = point(rest[0], rest[1]) else { return nil }
+            return mouse(kind, point, Array(rest[2...]))
+        }
+    }
+
+    private func mouse(_ kind: String, _ point: CGPoint, _ rest: [String]) -> Bool? {
+        switch kind {
+        case "move" where rest.isEmpty:
+            return !heldButton.isDown && move(to: point)
+        case "drag" where rest == ["down"]:
+            return !heldButton.isDown && move(to: point) && heldButton.drag(to: point, press: true)
+        case "drag" where rest == ["move"]:
+            return heldButton.drag(to: point, press: false)
+        case "drag" where rest == ["up"]:
+            let held = heldButton.drag(to: point, press: false)
+            heldButton.release()
+            return held
+        case "click":
+            guard rest.count == 2, let count = Int(rest[1]), (1...3).contains(count) else { return nil }
+            let kinds: [String: (CGMouseButton, CGEventType, CGEventType)] = [
+                "left": (.left, .leftMouseDown, .leftMouseUp), "right": (.right, .rightMouseDown, .rightMouseUp), "middle": (.center, .otherMouseDown, .otherMouseUp),
+            ]
+            guard let (button, down, up) = kinds[rest[0]] else { return nil }
+            guard !heldButton.isDown, move(to: point) else { return false }
+            usleep(20_000)
+            for turn in 1...count {
+                // Both exist before anything is pressed, so a press always gets its release.
+                guard let pressed = CGEvent(mouseEventSource: nil, mouseType: down, mouseCursorPosition: point, mouseButton: button),
+                      let released = CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: point, mouseButton: button) else { return false }
+                for event in [pressed, released] { event.setIntegerValueField(.mouseEventClickState, value: Int64(turn)); event.post(tap: .cghidEventTap) }
+                usleep(20_000)
+            }
+            return true
+        case "scroll":
+            guard rest.count == 2, let dx = Int32(rest[0]), let dy = Int32(rest[1]), (-2_000...2_000).contains(dx), (-2_000...2_000).contains(dy) else { return nil }
+            guard !heldButton.isDown, move(to: point),
+                  let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return false }
+            wheel.location = point
+            return post(wheel)
+        default: return nil
+        }
+    }
+
+    private func press(_ code: CGKeyCode, flags: CGEventFlags = []) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        usleep(8_000)
+        return true
+    }
+
+    /// As Unicode, at most 20 UTF-16 units at a time and no character split; a line break is Return, a tab Tab.
+    private func type(_ text: String) -> Bool {
+        var chunk: [UniChar] = []
+        func flush() -> Bool {
+            guard !chunk.isEmpty else { return true }
+            ready()
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return false }
+            for event in [down, up] {
+                event.flags = []
+                event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                event.post(tap: .cghidEventTap)
+            }
+            usleep(8_000)
+            chunk.removeAll()
+            return true
+        }
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" || scalar == "\t" {
+                guard flush() else { return false }
+                ready()
+                guard press(scalar == "\n" ? 36 : 48) else { return false }
+                continue
+            }
+            let units = Array(String(scalar).utf16)
+            if chunk.count + units.count > 20, !flush() { return false }
+            chunk.append(contentsOf: units)
+        }
+        return flush()
+    }
+}
+
 // MARK: - the sign
 
 final class SignView: NSView {
@@ -529,6 +726,7 @@ struct Sign {
 @MainActor final class SignController: NSObject, NSApplicationDelegate {
     private let display: CGDirectDisplayID
     private let phone: String
+    private let control: Bool
     private let streamer: ScreenStreamer
     private var signs: [Sign] = []
     private var checks = 0
@@ -536,9 +734,10 @@ struct Sign {
     private var timer: Timer?
     private var activity: NSObjectProtocol?
 
-    init(display: CGDirectDisplayID, phone: String, streamer: ScreenStreamer) {
+    init(display: CGDirectDisplayID, phone: String, control: Bool, streamer: ScreenStreamer) {
         self.display = display
         self.phone = phone
+        self.control = control
         self.streamer = streamer
     }
 
@@ -546,6 +745,7 @@ struct Sign {
         // Before the sign: nobody at a locked computer needs to see one flash.
         if sessionLocked() { finish(Code.locked) }
         guard CGPreflightScreenCaptureAccess() else { finish(Code.permission, "screen-recording") }
+        if control, !CGPreflightPostEventAccess() { finish(Code.noInput, "accessibility") }
         guard CGDisplayIsActive(display) != 0 else { finish(Code.displayGone, "display") }
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Showing the screen on the phone")
 
@@ -591,7 +791,7 @@ struct Sign {
         // Once a second: switched off meanwhile, or a screen saver nobody announced.
         checks += 1
         if checks % 4 == 0 {
-            if activePolicy() == nil { finish(Code.off, "off") }
+            guard let policy = activePolicy(), !control || policy.control else { finish(Code.off, "off") }
             if screenSaverRunning() { finish(Code.locked) }
         }
         let screens = NSScreen.screens
@@ -616,7 +816,7 @@ struct Sign {
             .foregroundColor: NSColor.systemRed, .font: NSFont.systemFont(ofSize: 14),
         ])
         let menu = NSMenu()
-        let who = NSMenuItem(title: "\(phone) is viewing this screen", action: nil, keyEquivalent: "")
+        let who = NSMenuItem(title: "\(phone) is \(control ? "using" : "viewing") this screen", action: nil, keyEquivalent: "")
         who.isEnabled = false
         menu.addItem(who)
         let entry = NSMenuItem(title: "Stop", action: #selector(stop), keyEquivalent: "")
@@ -635,7 +835,7 @@ struct Sign {
     private func makePanel(for screen: NSScreen) -> NSPanel {
         let area = screen.visibleFrame
         let height: CGFloat = 30, padding: CGFloat = 14, gap: CGFloat = 10
-        let label = NSTextField(labelWithString: "● \(phone) is viewing this screen")
+        let label = NSTextField(labelWithString: "● \(phone) is \(control ? "using" : "viewing") this screen")
         label.font = NSFont.boldSystemFont(ofSize: 13)
         label.textColor = .white
         label.sizeToFit()
@@ -675,7 +875,8 @@ struct Sign {
 }
 
 /// The Hook holds stdin open for the session: its end means the Hook is gone.
-func readCommands(_ streamer: ScreenStreamer) {
+func readCommands(_ streamer: ScreenStreamer, _ hands: Hands?) {
+    let longest = hands == nil ? 8 : 4_096
     var line: [UInt8] = []
     var buffer = [UInt8](repeating: 0, count: 256)
     while true {
@@ -684,11 +885,16 @@ func readCommands(_ streamer: ScreenStreamer) {
         if count <= 0 { finish(0) }
         for byte in buffer.prefix(count) {
             if byte != 10 {
-                guard line.count < 8 else { finish(Code.usage, "command") }
+                guard line.count < longest else { finish(Code.usage, "command") }
                 line.append(byte)
                 continue
             }
             if line == Array("STOP".utf8) { finish(0) }
+            if let hands, line.starts(with: Array("INPUT ".utf8)) {
+                guard hands.take(String(decoding: line, as: UTF8.self)) else { finish(Code.usage, "command") }
+                line.removeAll()
+                continue
+            }
             guard line.count == 8, line.starts(with: Array("PULL ".utf8)), (48...51).contains(line[5]), line[6] == 32,
                   line[7] == 48 || line[7] == 49 else { finish(Code.usage, "command") }
             let tier = Int(line[5] - 48), reset = line[7] == 49
@@ -698,27 +904,42 @@ func readCommands(_ streamer: ScreenStreamer) {
     }
 }
 
+/// Lets go of a held button, then ends as the signal says, which the Hook has to see.
+func releaseOn(_ number: Int32) -> DispatchSourceSignal {
+    _ = signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+    source.setEventHandler {
+        heldButton.release()
+        _ = signal(number, SIG_DFL)
+        kill(getpid(), number)
+    }
+    source.resume()
+    return source
+}
+
 /// The program lives as long as the application runs; the delegate is not retained by it.
-@MainActor func runView(display: CGDirectDisplayID) {
+@MainActor func runView(display: CGDirectDisplayID, control: Bool) {
     _ = signal(SIGPIPE, SIG_IGN)
-    guard let policy = activePolicy() else { finish(Code.off, "off") }
+    guard let policy = activePolicy(), !control || policy.control else { finish(Code.off, "off") }
     // Only a phone that may view is named; anything else could make the sign say what it likes.
     let given = shownName(ProcessInfo.processInfo.environment["PHREN_SCREEN_PHONE"] ?? "")
     let streamer = ScreenStreamer(display: display)
-    let controller = SignController(display: display, phone: policy.names.contains(given) ? given : "A phone", streamer: streamer)
-    Thread.detachNewThread { readCommands(streamer) }
+    let controller = SignController(display: display, phone: policy.names.contains(given) ? given : "A phone", control: control, streamer: streamer)
+    let hands = control ? Hands(display: display) : nil
+    let endings = control ? [SIGTERM, SIGINT, SIGHUP, SIGQUIT].map(releaseOn) : []
+    Thread.detachNewThread { readCommands(streamer, hands) }
     let application = NSApplication.shared
     _ = application.setActivationPolicy(.accessory)
     application.delegate = controller
-    withExtendedLifetime(controller) { application.run() }
+    withExtendedLifetime((controller, endings)) { application.run() }
 }
 
 // A program starts on the main thread; the compiler has to be told.
 let arguments = CommandLine.arguments
 if arguments.count == 2, arguments[1] == "status" {
     MainActor.assumeIsolated { printStatus() }
-} else if arguments.count == 3, arguments[1] == "view", let display = UInt32(arguments[2]) {
-    MainActor.assumeIsolated { runView(display: display) }
+} else if arguments.count == 3, ["view", "control"].contains(arguments[1]), let display = UInt32(arguments[2]) {
+    MainActor.assumeIsolated { runView(display: display, control: arguments[1] == "control") }
 } else {
-    finish(Code.usage, "usage: screenview status | view <display>")
+    finish(Code.usage, "usage: screenview status | view <display> | control <display>")
 }

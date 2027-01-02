@@ -8,7 +8,8 @@ import type { PairedPhone } from "./owner-proof.js";
 import { atomicInPrivateDir, bridgeRoot } from "./protocol.js";
 
 /**
- * Whether phones may view this computer's whole screen, and which. Switched on
+ * Whether phones may view this computer's whole screen, which ones, and whether
+ * they may also use its mouse and keyboard (`control`). Switched on
  * with `phren screen on` at the computer, behind the system's own password prompt,
  * and kept in a file that belongs to root: a program of the same user can
  * neither write it, replace it nor add a phone to it without root.
@@ -26,6 +27,7 @@ const phoneName = z.string().min(1).max(40).refine(value => !/[\p{Cc}\p{Cf}\p{Zl
 const policySchema = z.object({
   version: z.literal(1), id: z.string().uuid(), since: z.string().datetime(), uid: z.number().int().min(0),
   phones: z.array(z.object({ key: z.string().regex(/^[A-Za-z0-9+/]{43}=$/), name: phoneName }).strict()).min(1).max(16),
+  control: z.literal(true).optional(),
 }).strict();
 export type ScreenPolicy = z.infer<typeof policySchema>;
 export type ScreenPhone = ScreenPolicy["phones"][number];
@@ -107,8 +109,8 @@ export function phoneMark(key: string): string {
 }
 export const defaultPhoneName = (phone: PairedPhone) => phone.kind === "iphone" ? "iPhone" : "Android phone";
 
-export function newScreenPolicy(phones: ScreenPhone[], place = policyPlace(), now = Date.now()): ScreenPolicy {
-  return policySchema.parse({ version: 1, id: randomUUID(), since: new Date(now).toISOString(), uid: place.uid, phones });
+export function newScreenPolicy(phones: ScreenPhone[], place = policyPlace(), control = false): ScreenPolicy {
+  return policySchema.parse({ version: 1, id: randomUUID(), since: new Date().toISOString(), uid: place.uid, phones, ...(control ? { control: true } : {}) });
 }
 
 const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;

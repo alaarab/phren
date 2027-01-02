@@ -42,7 +42,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { relayLiveSpeech } from "./speech-live.js";
 import { streamSimulator } from "./simulator-stream.js";
 import { logMacWindowStreamRefusal, macWindowStreamSupported, stopMacWindows } from "./mac-windows.js";
-import { announceScreenPolicy, closeScreenViews, screenViewDisplay, viewScreen } from "./screen-view.js";
+import { announceScreenPolicy, closeScreenViews, screenTarget, viewScreen } from "./screen-view.js";
 import { closeMacWindowStreams, streamMacWindow } from "./mac-window-stream.js";
 import { bodyDigest } from "./owner-proof.js";
 import { ownerRequest } from "./request-origin.js";
@@ -443,10 +443,10 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     socket.on("error", () => socket.destroy());
     try {
       const url = new URL(request.url || "/", "http://phren.local");
-      if (!["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/git/watch", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream"].includes(url.pathname) && screenViewDisplay(url.pathname) === undefined || url.origin !== "http://phren.local") { socket.destroy(); return; }
-      // The monitor is part of the signed path; the signature leaves out a query.
-      const screenDisplay = screenViewDisplay(url.pathname);
-      requireRoute(modules, "WS", screenDisplay === undefined ? url.pathname : "/v1/screen/view/:display");
+      if (!["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/git/watch", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream"].includes(url.pathname) && !screenTarget(url.pathname) || url.origin !== "http://phren.local") { socket.destroy(); return; }
+      // The monitor and "view" or "control" are part of the signed path; the signature leaves out a query.
+      const screen = screenTarget(url.pathname);
+      requireRoute(modules, "WS", screen ? `/v1/screen/${screen.mode}/:display` : url.pathname);
       const macWindow = url.pathname === "/v1/mac/windows/stream";
       const ownBrowser = url.pathname === "/v1/browser/owner/stream";
       if (macWindow || ownBrowser) {
@@ -461,7 +461,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         }
       }
       let screenPhone: string | undefined;
-      if (screenDisplay !== undefined) {
+      if (screen) {
         const refuse = (status: string) => { if (!socket.destroyed) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
         if (request.method === "GET" && ownerRequest(request, {})) screenPhone = await ownerProof.signer(request, url.pathname, {}, bodyDigest(Buffer.alloc(0))).catch(() => undefined);
         if (screenPhone === undefined) { refuse("403 Forbidden"); return; }
@@ -494,7 +494,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         if (ownBrowser) { ownerBrowser.stream(client, url.searchParams); return; }
         if (url.pathname === "/v1/simulators/stream") { void streamSimulator(client, url.searchParams).catch(() => client.close(1011, "Simulator stream unavailable")); return; }
         if (macWindow) { void streamMacWindow(client, url.searchParams, true).catch(() => client.close(1011, "capture-failed")); return; }
-        if (screenDisplay !== undefined && screenPhone !== undefined) { void viewScreen(client, screenDisplay, screenPhone).catch(() => client.close(1011, "capture-failed")); return; }
+        if (screen && screenPhone !== undefined) { void viewScreen(client, screen, screenPhone).catch(() => client.close(1011, "capture-failed")); return; }
         if (url.pathname === "/v1/speech/live") { void relayLiveSpeech(client, url.searchParams).catch(() => client.close(1011, "Spoken replies unavailable")); return; }
         void stream(client, url).catch(() => client.close(1011, "Conversation unavailable; refresh"));
       });
@@ -597,8 +597,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       void mover.reconcile().catch(() => {});
       void succession?.reconcile().catch(() => {});
       void returns?.tick();
-      void announceScreenPolicy(phones => agentHooks.push.notifyMachineHealth({ computer: hostname(), id: "screen-view", title: "Screen view was switched on",
-        detail: `These phones may now view its screen: ${phones}.`, fix: "Not you? Run `phren screen off` there." })).catch(() => {});
+      void announceScreenPolicy((phones, control) => agentHooks.push.notifyMachineHealth({ computer: hostname(), id: "screen-view", title: control ? "Screen control was switched on" : "Screen view was switched on",
+        detail: `These phones may now ${control ? "view its screen and use its mouse and keyboard" : "view its screen"}: ${phones}.`, fix: "Not you? Run `phren screen off` there." })).catch(() => {});
       void inbox?.tick().then(items => inboxPush?.observe(items)).catch(() => {});
     })().finally(() => { recording = false; }).catch(() => {});
   }, 5000);

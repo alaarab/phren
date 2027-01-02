@@ -3,7 +3,7 @@ import { verifiedHelper } from "./native-helpers.js";
 import { activeScreenPolicy, defaultPhoneName, endScreenPolicy, installCommand, newScreenPolicy, phoneMark, policyPlace, readScreenPolicy, removeCommand,
   runAsAdmin, type AdminResult, type PolicyPlace, type ScreenPhone } from "./screen-policy.js";
 import { screenSupported, screenWords } from "./screen-platform.js";
-import { screenPermissionFix } from "./screen-view.js";
+import { screenControlFix, screenPermissionFix } from "./screen-view.js";
 
 export interface ScreenCommandDeps {
   supported: () => boolean;
@@ -13,7 +13,9 @@ export interface ScreenCommandDeps {
   place: PolicyPlace;
   env: NodeJS.ProcessEnv;
 }
-const USAGE = "Usage: phren screen on [--phone <mark>[=<name>]]... | off | status";
+const USAGE = "Usage: phren screen on [--control] [--phone <mark>[=<name>]]... | off | status";
+const VIEW_ONLY = "View only, no mouse or keyboard.";
+const WITH_CONTROL = "With mouse and keyboard: whoever holds such a phone can do here what you can.";
 const NOT_A_LOCK = "This protects against mistakes. It is not a lock: a hostile program running as you could go around it.";
 
 const listed = (phones: PairedPhone[]) => phones.map(phone => `  ${phoneMark(phone.key)}  ${defaultPhoneName(phone)}`).join("\n");
@@ -43,7 +45,7 @@ function chosen(args: string[], paired: PairedPhone[]): ScreenPhone[] | string {
 
 /**
  * `phren screen on|off|status`: whether paired phones may view this computer's
- * whole screen. `on` works only at the computer: the system asks for the login
+ * whole screen, and with `--control` also use its mouse and keyboard. `on` works only at the computer: the system asks for the login
  * password there. It never asks macOS for Screen Recording itself.
  */
 export async function runScreen(args: string[], overrides: Partial<ScreenCommandDeps> = {}): Promise<number> {
@@ -60,7 +62,7 @@ export async function runScreen(args: string[], overrides: Partial<ScreenCommand
     const policy = await activeScreenPolicy(deps.place);
     console.log(`Screen view: ${policy ? `on since ${policy.since}` : "off"}`);
     for (const phone of policy?.phones ?? []) console.log(`  ${phoneMark(phone.key)}  ${phone.name}`);
-    if (policy) console.log(`View only, no mouse or keyboard. ${NOT_A_LOCK}${process.platform === "darwin" ? "\nWhether macOS allows Screen Recording is shown on the phone." : ""}`);
+    if (policy) console.log(`${policy.control ? WITH_CONTROL : VIEW_ONLY} ${NOT_A_LOCK}${process.platform === "darwin" ? "\nWhether macOS allows Screen Recording is shown on the phone." : ""}`);
     return 0;
   }
   if (verb === "off") {
@@ -81,13 +83,15 @@ export async function runScreen(args: string[], overrides: Partial<ScreenCommand
     console.error("Run this at the computer itself, not over SSH: the password is asked for on its own screen.");
     return 1;
   }
-  const phones = chosen(rest, await deps.phones());
+  const control = rest.includes("--control");
+  const phones = chosen(rest.filter(word => word !== "--control"), await deps.phones());
   if (typeof phones === "string") { console.error(phones); return 1; }
   let policy;
-  try { policy = newScreenPolicy(phones, deps.place); } catch { console.error("A phone's name is 1 to 40 characters without control characters."); return 1; }
+  try { policy = newScreenPolicy(phones, deps.place, control); } catch { console.error("A phone's name is 1 to 40 characters without control characters."); return 1; }
   const who = phones.map(phone => `${phone.name} (${phoneMark(phone.key)})`).join(", ");
-  console.log(`These phones may then view this computer's whole screen: ${who}\nView only, no mouse or keyboard. A red sign with Stop shows while somebody watches.\n${NOT_A_LOCK}\n${words.asks}`);
-  const result = await deps.admin(installCommand(policy, deps.place), `Phren wants to let these phones view this computer's whole screen: ${who}.`);
+  const may = control ? "view and use" : "view";
+  console.log(`These phones may then ${may} this computer's whole screen: ${who}\n${control ? WITH_CONTROL : VIEW_ONLY} A red sign with Stop shows while somebody watches.\n${NOT_A_LOCK}\n${words.asks}`);
+  const result = await deps.admin(installCommand(policy, deps.place), `Phren wants to let these phones ${may} this computer's whole screen${control ? ", with mouse and keyboard" : ""}: ${who}.`);
   if (result === "cancelled") { console.error("Cancelled. Nothing changed."); return 1; }
   if ((await activeScreenPolicy(deps.place))?.id !== policy.id) {
     console.error(`The setting could not be stored safely, so viewing stays as it was. ${deps.place.file} and the folders above it must belong to root and be writable only by root.`);
@@ -98,6 +102,9 @@ export async function runScreen(args: string[], overrides: Partial<ScreenCommand
     console.error(`${error instanceof Error ? error.message : "The helper could not be built."} Install what it needs with \`${words.tools}\`, then open the screen on the phone again.`);
     return 1;
   }
-  if (process.platform === "darwin") console.log(`macOS must also allow it to see the screen. ${screenPermissionFix()}`);
+  if (process.platform === "darwin") {
+    console.log(`macOS must also allow it to see the screen. ${screenPermissionFix()}`);
+    if (control) console.log(`For the mouse and keyboard: ${screenControlFix()}`);
+  }
   return 0;
 }
