@@ -6,9 +6,15 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
 ### Added
 
 - **End idle shells…** in the command palette lists the open shells of all your computers and ends the ones you leave ticked. A shell that runs something stays, also when it is paused or in the background. Needs phren 0.4.22 on a computer.
+
+### Changed
+
+- × on a shell asks first when its computer has an older phren than 0.4.22, which takes a paused or background job for an idle shell.
 
 ### Fixed
 
