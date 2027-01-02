@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hook:** a Codex that states no reasoning levels for a model leaves them unknown instead of saying the model takes none.
+
+### Known limits
+
+- **Hook:** a shell that waits for input with its own `read` command looks idle, so ending idle shells ends it.
+
 ## [0.4.22] - 2027-01-01
 
 ### Changed

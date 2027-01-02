@@ -13,6 +13,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Fixed
 
 - The menu of a picture in the large view opened behind it.
+- A new chat no longer offers an effort for a model that takes none.
 
 ## [0.3.2] - 2027-01-01
 
