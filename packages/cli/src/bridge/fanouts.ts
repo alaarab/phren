@@ -243,21 +243,22 @@ export function linuxProcessGone(start: string, boot: string, statRow: string): 
  * belongs to another process. `ps -o lstart=` is the start identity both the
  * launchers and the Hook read with the C locale and UTC, on Linux and macOS. */
 async function processGone(pid: number, start: string): Promise<boolean> {
-  try { process.kill(pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  const unused = () => { try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; } };
+  if (unused()) return true;
   if (start.startsWith("linux:")) {
     try {
       const [boot, row] = await Promise.all([readFile("/proc/sys/kernel/random/boot_id", "utf8"), readFile(`/proc/${pid}/stat`, "utf8")]);
       return linuxProcessGone(start, boot, row);
-    } catch { return false; }
+    } catch { return unused(); }
   }
   let row: string;
   try {
     row = (await exec("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(pid)],
       { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: 2_000, maxBuffer: 4_096 })).stdout.trim();
   }
-  catch { return false; }
-  if (!row) return false;
+  // No row: it may have ended since the first look, or ps itself failed.
+  catch { return unused(); }
+  if (!row) return unused();
   const [state, ...rest] = row.split(/\s+/);
   if (state.startsWith("Z")) return true;
   if (!rest.length) return false;

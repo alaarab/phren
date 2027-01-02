@@ -5,10 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.24] - 2027-01-01
+
 ### Added
 
+- The Hook can show your paired phone the whole screen of a Mac, view only. Off until you run `phren screen on` at that Mac, where macOS asks for your password. While somebody watches, a red sign with the phone's name and Stop is on every monitor; without the sign there is no picture. A locked Mac shows nothing, and no picture is stored. Unpairing an allowed phone or uninstalling the Hook switches it off. It needs Screen Recording, which only you can allow. See `docs/phren-hook.md`. The phone apps get their screen later.
 - The Hook can show your paired phone the whole screen of a Linux desktop with Hyprland too, view only, under the same rules as on a Mac: off until you run `phren screen on` at that computer, a red sign with Stop on every monitor, and nothing while it is locked.
 - Your paired phone can also use the mouse and keyboard of a Mac or a Hyprland desktop it views. This is a switch of its own: `phren screen on --control`. The sign then says that the phone is using the screen, and nothing that is typed is stored.
+
+### Fixed
+
+- **Hook:** `phren secret-exec` works again. It was refused with "could not check where the secret goes", because the command's input was not a pipe the Hook can look up. The check itself is unchanged. When nobody answers, the message now says that the request shows only in an app connected to the same computer.
+- **Hook:** a worker that ended in the very moment it was looked up could count as still running and keep a place taken until the next look.
+- **Web UI:** dragging the edge of the graph's contents pane works from the moment the pane appears. It slid in before, and a press on its narrow edge could miss.
 
 ## [0.4.23] - 2027-01-01
 
@@ -128,7 +137,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - The Hook can offer the phone a program on this computer that makes videos: choose, start, follow, watch, stop and delete. Off until you configure it on that computer, only for your paired phone, one at a time, and a video continues after the Hook restarts. See `docs/studio.md`. The phone apps get their screen later.
-- The Hook can show your paired phone the whole screen of a Mac, view only. Off until you run `phren screen on` at that Mac, where macOS asks for your password. While somebody watches, a red sign with the phone's name and Stop is on every monitor; without the sign there is no picture. A locked Mac shows nothing, and no picture is stored. Unpairing an allowed phone or uninstalling the Hook switches it off. It needs Screen Recording, which only you can allow. See `docs/phren-hook.md`. The phone apps get their screen later.
 
 ### Changed
 

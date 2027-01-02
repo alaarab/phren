@@ -1339,6 +1339,8 @@ test.describe.serial("graph visualization e2e", () => {
 
   test("contents pane is resizable via its edge handle", async ({ page }) => {
     await openGraphTab(page);
+    // The entrance is made long and ends between measuring the handle and pressing it: the handle must not move.
+    await page.addStyleTag({ content: ".phren-project-panel{animation-duration:3s !important}" });
     const projectId = await selectNodeOfKind(page, "project");
     expect(projectId).toBeTruthy();
     const panel = page.locator(".phren-project-panel");
@@ -1346,21 +1348,10 @@ test.describe.serial("graph visualization e2e", () => {
 
     const paneWidth = async () => (await panel.boundingBox())?.width ?? 0;
 
-    // selectNode() on a project reveals this pane twice: once immediately
-    // ({transitioning:true}) and again ~900ms later ({forceOpen:true}), after
-    // the camera settles (graph/interactions.ts). Dragging across that second
-    // reveal replaces the element mid-gesture, and a single boundingBox() call
-    // then reads null — an intermittent "Cannot read properties of null
-    // (reading 'width')". Wait for the width to hold steady first.
-    await expect.poll(async () => {
-      const first = await paneWidth();
-      await page.waitForTimeout(250);
-      return first > 0 && first === (await paneWidth()) ? "settled" : "moving";
-    }, { timeout: 10_000 }).toBe("settled");
-
     const before = await paneWidth();
     const handle = panel.locator(".phren-pp-resize");
     const hb = (await handle.boundingBox())!;
+    await panel.evaluate((el) => el.getAnimations().forEach((animation) => animation.finish()));
     await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
     await page.mouse.down();
     // Clamped to stay on-screen: the handle sits on the pane's left edge, and

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -133,7 +132,7 @@ describe.skipIf(process.platform === "win32")("phren secret-exec processes", () 
   it("pipes the helper's output into the command alone and returns the command's status", async () => {
     const script = path.join(dir, "askpass"), out = path.join(dir, "got");
     // Stands in for the helper: what it prints is what the command reads.
-    await writeFile(script, `printf '%s\\n' "${SECRET}"\n`);
+    await writeFile(script, `printf '%s\\n' "${SECRET}"; printf 1 >&3\n`);
     const writes: string[] = [];
     const spy = vi.spyOn(process.stdout, "write").mockImplementation(chunk => { writes.push(String(chunk)); return true; });
     try {
@@ -165,13 +164,12 @@ describe.skipIf(process.platform === "win32")("phren secret-exec processes", () 
     await vi.waitFor(() => expect(alive()).toBe(false), { timeout: 1_000 });
   });
   it("lets the Hook see a real helper's pipe reach only the command", async () => {
-    // A real chain: a parent with two children, /bin/sh <script> --secret-exec (-> node <bundle> askpass --secret-exec)
-    // piped into the command, as runSecretExec wires it. A shell pipeline builds that shape in its own process.
+    // The chain runSecretExec itself builds: a shell with two children, /bin/sh <script> --secret-exec
+    // (-> node <bundle> askpass --secret-exec) and the command, joined by one real pipe.
     const script = path.join(dir, "askpass"), bundle = path.join(dir, "bridge-hook.mjs"), pidFile = path.join(dir, "pid"), out = path.join(dir, "got");
     await writeFile(bundle, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetTimeout(() => process.stdout.write("done\\n"), 60_000);\nprocess.on("SIGTERM", () => process.exit(1));\n`);
     await writeFile(script, `'${process.execPath}' '${bundle}' askpass "$@"\n`);
-    const parent = spawn("/bin/sh", ["-c", `/bin/sh '${script}' --secret-exec | /bin/sh -c "cat > '${out}'"`], { stdio: "ignore" });
-    const running = new Promise<number | null>(resolve => parent.on("exit", resolve));
+    const running = runSecretExec(["--", "/bin/sh", "-c", `cat > '${out}'`], { script });
     await vi.waitFor(async () => expect(await readFile(pidFile, "utf8").catch(() => "")).not.toBe(""), { timeout: 10_000 });
     const pid = Number(await readFile(pidFile, "utf8"));
     try {
@@ -183,6 +181,18 @@ describe.skipIf(process.platform === "win32")("phren secret-exec processes", () 
         node: process.execPath, bundles: [bundle], script });
       expect(tee).toEqual({ refused: "The secret must go to the command alone." });
     } finally { process.kill(pid, "SIGTERM"); }
-    expect(await running).toBe(0);
+    // The helper went away without the secret.
+    expect(await running).toBe(1);
   }, 30_000);
+  it("gives the command its own environment, and fails when it does not exist", async () => {
+    const script = path.join(dir, "askpass"), out = path.join(dir, "got");
+    await writeFile(script, "echo \"$NODE_OPTIONS|${PHREN_SECRET_SPEC:+spec}\"; printf 1 >&3\n");
+    vi.stubEnv("NODE_OPTIONS", "--no-warnings");
+    try {
+      expect(await runSecretExec(["--", "/bin/sh", "-c", `cat > '${out}'; echo "$NODE_OPTIONS|$PHREN_SECRET_SPEC|$PHREN_SECRET_TOLD" >> '${out}'`], { script })).toBe(0);
+      expect(await readFile(out, "utf8")).toBe("|spec\n--no-warnings||\n");
+      await writeFile(script, "sleep 0.2; echo late && printf 1 >&3\n");
+      expect(await runSecretExec(["--", path.join(dir, "missing")], { script })).toBe(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
 });

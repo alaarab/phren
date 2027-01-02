@@ -122,7 +122,7 @@ describe("the whole screen", () => {
       probe = { ...probe, screenRecording: false };
       expect(screenPermissionFix("darwin")).toContain(` ${path.join(root, "native", "screenview")} `);
       vi.stubEnv("PHREN_BRIDGE_HOME", ""); vi.stubEnv("HOME", homedir());
-      expect(screenPermissionFix("darwin")).toContain(" ~/.local/share/phren/bridge/native/screenview ");
+      expect(screenPermissionFix("darwin")).toContain(` ~/${path.join(".local", "share", "phren", "bridge", "native", "screenview")} `);
       expect((await screenStatus(KEY)).fix).toBe(screenPermissionFix());
     });
     it("does not wait for the helper to be built, and says when it cannot be", async () => {
