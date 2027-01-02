@@ -183,7 +183,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     boundOutputDrain(child, timing.drainMs, () => { manifest.survivingDescendants = true; });
     child.once("close", code => {
       void group.finished(false).then(() => {
-        if (!manifest.survivingDescendants && child.pid && groupRemaining(child.pid)) manifest.survivingDescendants = true;
+        if (!manifest.survivingDescendants && child.pid && groupRemaining(child.pid, false, undefined, Date.parse(manifest.startedAt))) manifest.survivingDescendants = true;
         childClosed = true;
         resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
       });
