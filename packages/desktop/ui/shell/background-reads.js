@@ -8,15 +8,16 @@ export const IN_TOTAL = 3;
 /** And at one computer: one that does not answer leaves the others their turn. */
 export const PER_COMPUTER = 2;
 
-/** Run jobs with at most `total` running and `per` per computer: `limit(computer, run)`. `first` goes ahead of the jobs still waiting. */
+/** Run jobs with at most `total` running and `per` per computer: `limit(computer, run)`. `first`, for what was just
+ * opened, goes ahead of the jobs still waiting and has one place more, so reads nobody looks at never hold it up. */
 export function createLimiter(per = PER_COMPUTER, total = IN_TOTAL) {
   let running = 0;
   const byComputer = new Map();
   const queue = [];
   function pump() {
-    for (let i = 0; i < queue.length && running < total; i++) {
-      const job = queue[i];
-      if ((byComputer.get(job.computer) ?? 0) >= per) continue;
+    for (let i = 0; i < queue.length; i++) {
+      const job = queue[i], more = job.first ? 1 : 0;
+      if (running >= total + more || (byComputer.get(job.computer) ?? 0) >= per + more) continue;
       queue.splice(i--, 1);
       running++;
       byComputer.set(job.computer, (byComputer.get(job.computer) ?? 0) + 1);
@@ -28,7 +29,7 @@ export function createLimiter(per = PER_COMPUTER, total = IN_TOTAL) {
     }
   }
   return (computer, run, { first = false } = {}) => new Promise((resolve, reject) => {
-    queue[first ? "unshift" : "push"]({ computer, run, resolve, reject });
+    queue[first ? "unshift" : "push"]({ computer, run, first, resolve, reject });
     pump();
   });
 }

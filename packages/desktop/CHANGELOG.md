@@ -18,6 +18,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- A worktree opened under Changes shows its pull request without waiting for slow answers about other sessions.
 - A chat, its changes and Home no longer wait at the start until every Git host has answered for pull requests and checks.
 - Result and History are there at once when you switch between them, also the first time.
 - A file's changes open faster: both versions are read at the same time.
