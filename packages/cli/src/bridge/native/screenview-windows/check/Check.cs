@@ -35,7 +35,6 @@ static class Check
             case "digits": return Seal.Digits(b[0], b[1], b[2], b[3], b[4][0]);
             // Two fresh sides reach the same number, and a key of Windows' key store comes back, signs, and is gone after.
             // Only whether the helper would take the words or the rights; nothing is pressed or opened.
-            case "units": { var t = (string)Words.Read(b[0], 0, 4096)["text"]; return t.Length + ":" + string.Join(",", t.Select(c => ((int)c).ToString("x4") + (char.IsControl(c) ? "c" : "") + (char.IsSurrogate(c) ? "s" : ""))); }
             case "act": return Words.Act(Words.Read(b[0], 0, 4096)) != null ? "yes" : "no";
 #if !ELSEWHERE
             case "rights":
